@@ -394,3 +394,18 @@ Conclusion: the missing piece is whatever gates the transition from the
 device/driver init (done) to application/audio init (not started). Next: trace
 the 0037 main (0xB040B258-equivalent) and the boot_flag/device-registry calls to
 find the blocking condition.
+
+### Main/thread trace (0037)
+- The 0037 main runs on T2 (entry 0xB0375000; `KRN_startTimerTask` returns into
+  0xB00975B8, the main driver-init). Driver init (SCB + FSB attach) completes;
+  "System started"/"Chorus 3 chip id" are already logged (strings present in
+  RAM).
+- `thread_create` (0x800335CC) is called **0 times**: no application/audio task
+  is created, so `audioInitialise` (0286 0xB041508C, which opens the FSB channel
+  at 0x02051000 and creates the audio task) is never reached.
+- The 0037 main's post-attach code gates the audio branch on global flags
+  (e.g. [A1GbP+0x14154]/[A1GbP+0x14150]); with the current memory those flags
+  are 0, so the audio/device init is skipped and the system idles.
+Next: identify which flag/device the 0037 main tests before audioInitialise
+(dump [A1GbP+0x14150..] and the boot_flag/query(0x20) result) and provide the
+missing device/flag so the audio branch runs.
