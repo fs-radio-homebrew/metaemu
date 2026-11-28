@@ -474,3 +474,17 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   find the 0037 application entry (the T2 main after driver init) and why it
   does not proceed to audio init — likely a missing device/event that the
   pre-audio init waits on, or a different main entry for 0037.
+
+### T2 is the only application thread; it enters the kernel loop after driver init
+- Only T2 executes the 0037 entry (0xB0375008 at insn 74); T0/T1/T3 do not.
+- T2: 0xB037504C -> 0x8001A8D8 (libc start) -> kernel init -> driver init
+  (SCB+FSB attach) -> then T2 stays in the kernel loop (0x800329xx) and never
+  returns to an application main. thread_create is never called, so no audio
+  task exists; audioInitialise (0xB041508C) and main 0xB040B258 are never run.
+- The 0037 application main is not reached after driver init: T2 is effectively
+  the kernel thread, and the 0037 firmware does not create the application/audio
+  task in this path. This is the boot blocker.
+- Next: determine the 0037 application entry (the task the kernel should create
+  after driver init) and what it waits on; likely the kernel is waiting for a
+  device/event before creating the application task, or the 0037 main entry
+  differs from 0286 and must be located in the 0037 image.
