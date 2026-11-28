@@ -527,3 +527,15 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   IRQ. Next: find what should set [0x7974] (another init path, a device event,
   or a different branch in FUN_b0375274) — likely a missing device model that
   would make [0x7974] non-zero via an IRQ/timer.
+
+### T2 blocked in a wait loop inside the 0037 main (0xB03B73D0..0xB03B73E0)
+- T2 executes the 0037 main (FUN_b0375274) through 0xB0375318 -> 0xB03751B4 ->
+  0xB03B7370 -> ... -> 0xB03B73D0 (insn 151791) -> 0xB03B73E0 (insn 151799),
+  then stops; 0xB03B7400+ is never reached even at 8M insns.
+- 0xB03B73D0 does `MOV D1Ar1,#-1 ; CALLR 0x817c4` then `CALLR 0x81664` — a
+  queue/semaphore wait with timeout -1 (wait forever). T2 is blocked waiting for
+  an event that never arrives.
+- So the 0037 boot blocker is a wait (0x817c4/0x81664) inside the 0037 main; the
+  event/queue it waits on is never posted. This is a device/event model gap, not
+  a CPU bug. Next: identify what 0x817c4/0x81664 wait on (queue id at
+  [A1GbP+0xA99C] / [A1GbP+0xA9B8]) and which device should post to it.
