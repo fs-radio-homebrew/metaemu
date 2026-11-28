@@ -250,6 +250,8 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
         let pl = p.lock().unwrap();
         pl.irq_controller()
     }).unwrap();
+    // Shared FSB engine handle, for device-frame injection from tools/tests.
+    let fsb = peripherals.iter().find_map(|p| p.lock().unwrap().fsb());
     // The EXEC record does not say which hardware thread runs each entry. The
     // image's TBI segment list does: every thread has a STACK segment
     // (id = thread<<26 | scope<<4 | 6) whose address equals that entry's A0StP.
@@ -270,6 +272,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
     };
 
     let mut cpu = MetaCpu::new(memory, irq_controller);
+    cpu.fsb = fsb;
     cpu.threads[0].running = false;
     for (idx, &(sp, pc)) in cs.threads.iter().enumerate() {
         let i = match find_thread(sp) {

@@ -44,3 +44,31 @@ fn disabled_irq_is_not_delivered_and_ack_clears() {
     irq.write32(0x0482_0010, 1 << 9).unwrap();
     assert_eq!(irq.read32(0x0482_0010).unwrap() & (1 << 9), 0);
 }
+
+// FSB engine: inject queues data, sets RX-pending, raises the IRQ; reads drain
+// the FIFO; the status pending bit tracks the FIFO.
+#[test]
+fn fsb_inject_sets_pending_and_raises_irq() {
+    use std::sync::{Arc, Mutex};
+    use metaemu_core::peripherals::{FsbEngine, SystemIrqController, FSB_RX_PENDING};
+    let irq = Arc::new(Mutex::new(SystemIrqController::new()));
+    irq.lock().unwrap().write32(0x0482_1728, 4).unwrap();   // route IRQ 37 -> trigger 4
+    irq.lock().unwrap().write32(0x0482_0038, 1 << 5).unwrap(); // enable IRQ 37
+    let mut fsb = FsbEngine::new(irq.clone());
+
+    assert_eq!(fsb.read32(0x0200_100C).unwrap() & FSB_RX_PENDING, 0);
+    fsb.inject(0, 37, &[0xAA, 0xBB]);
+    assert_ne!(fsb.read32(0x0200_100C).unwrap() & FSB_RX_PENDING, 0);
+
+    // The IRQ is now pending for delivery.
+    let mut t: Vec<metaemu_core::ThreadContext> =
+        (0..4).map(|_| metaemu_core::ThreadContext { running: true, ..Default::default() }).collect();
+    assert_eq!(irq.lock().unwrap().deliver(&mut t), 1);
+    assert_eq!(t[0].regs.tr[2], 1 << 4);
+
+    // Reads drain the FIFO; pending clears when empty.
+    assert_eq!(fsb.read32(0x0200_1000).unwrap(), 0xAA);
+    assert_eq!(fsb.read32(0x0200_1000).unwrap(), 0xBB);
+    assert_eq!(fsb.read32(0x0200_100C).unwrap() & FSB_RX_PENDING, 0);
+    assert_eq!(fsb.pending().len(), 0);
+}

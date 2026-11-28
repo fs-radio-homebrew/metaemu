@@ -120,6 +120,8 @@ pub struct MetaCpu {
     pub active_thread: u8,
     pub memory: Memory,
     pub irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>,
+    /// Shared handle to the FSB channel/message engine (for device injection).
+    pub fsb: Option<Arc<Mutex<crate::peripherals::FsbEngine>>>,
     pub cycle_count: u64,
     pub instruction_count: u64,
     pub breakpoints: HashMap<u32, Breakpoint>,
@@ -179,7 +181,7 @@ impl MetaCpu {
         let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
         threads[0].running = true;
         Self {
-            threads, active_thread: 0, memory, irq_controller, cycle_count: 0, instruction_count: 0,
+            threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
             boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),

@@ -83,3 +83,25 @@ word (and continuation words) to `0x02001000 + ch*0x20`, set RX status
 frame and dispatches it to the waiting task. Do not synthesise arbitrary data;
 build a minimal valid FSB frame (type from the `FSB_TYPE_*` table, length and
 payload per `FUN_800384fc`).
+
+## Implementation status (metaemu)
+
+`metaemu-core/src/peripherals.rs` now models the FSB engine:
+
+- `FsbEngine` maps 0x02001000 (16 channels x 0x20). Per channel: data FIFO
+  (+0x00 read pops / write captured), config (+0x04, read returns `0x10000`
+  ready), ctrl (+0x08), status (+0x0C: `0x20000` RX-pending tracks the FIFO,
+  `0x100000/0x200000` sticky, write-1-to-clear), +0x10.
+- `FsbEngine::inject(ch, irq, &words)` queues a frame, sets RX-pending and
+  raises the external IRQ through the shared `SystemIrqController`.
+- The engine is shared via `MetaCpu::fsb`; tools inject frames with
+  `metaemu-core/examples/fsbinject.rs`.
+- Unit test `fsb_inject_sets_pending_and_raises_irq` in
+  `metaemu-core/tests/irq_routing.rs`.
+
+Observed: injecting a frame on a channel runs the RX ISR down its "data" path
+(the data word is read, the FIFO drains), but boot does not yet advance — the
+specific channel and frame layout a blocked task consumes are not yet known.
+Next RE step: determine, from the 0286 frame parser `FUN_800384fc` and the
+per-channel stream-descriptor table (ctx+0x50/+0x58/+0x5c/+0x68), the exact
+frame a waiting task accepts, and which channel each class-20/43 port opens.

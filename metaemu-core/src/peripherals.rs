@@ -13,6 +13,8 @@ pub trait Peripheral: Send + Sync {
     fn irq_line(&self) -> Option<u32> { None }
     /// Optional shared handle to the system IRQ controller.
     fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { None }
+    /// Optional shared handle to the FSB channel/message engine.
+    fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { None }
 }
 
 /// Interrupt controller
@@ -593,10 +595,11 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     use std::sync::Mutex;
 
     let irq = irq_share.unwrap_or_else(|| Arc::new(Mutex::new(SystemIrqController::new())));
+    let fsb = Arc::new(Mutex::new(FsbEngine::new(irq.clone())));
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(ChipId::new(0x04830000, 0x20103, 0x20103))), // Chorus 3
         Arc::new(Mutex::new(IrqShare(irq.clone()))),
-        Arc::new(Mutex::new(McpController0037::new())),
+        Arc::new(Mutex::new(FsbShare(fsb))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x04000040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x04000100))),
     ];
@@ -794,41 +797,118 @@ impl Peripheral for SystemIrqController {
     fn size(&self) -> u32 { 0x3800 }
 }
 
-/// Minimal 0037 controller at 0x02001000: four 32-byte channel blocks.
-/// Status and enable are modelled; receive/transmit data remains zero until
-/// the protocol is identified. No synthetic device data is generated.
-#[derive(Default)]
-pub struct McpController0037 {
-    status: [u32; 4],
-    enabled: u128,
+/// FSB (Frontier Streaming Bus) channel/message engine at 0x02001000.
+///
+/// The META core and the audio DSP/MCP exchange FSB frames through this engine;
+/// the class-20/43 ports (0x02017000/0x02019000) are endpoints on it. Layout
+/// (per channel, stride 0x20), recovered from the 0286 decompile (see
+/// docs/FSB.md):
+///   +0x00  data word    (RX: read pops the FIFO; TX: write captured)
+///   +0x04  config/ctrl  (status bit 0x10000 = ready/idle)
+///   +0x08  extra ctrl
+///   +0x0C  status       (0x20000 = RX data pending; 0x100000/0x200000 flags;
+///                        read-masked to those three bits; value 0x32 = error)
+///   +0x10  cleared at init
+/// A received frame is a run of data words terminated as the firmware's frame
+/// parser (FUN_800384fc) expects. `inject` pushes a frame onto a channel, sets
+/// the RX-pending status and raises the owning IRQ; nothing is synthesised on
+/// its own.
+pub const FSB_RX_PENDING: u32 = 0x20000;
+pub const FSB_FLAG_100000: u32 = 0x100000;
+pub const FSB_FLAG_200000: u32 = 0x200000;
+pub const FSB_READY: u32 = 0x10000;
+
+#[derive(Default, Clone)]
+struct FsbChannel {
+    config: u32,
+    ctrl: u32,
+    status: u32,
+    reg10: u32,
+    rx: std::collections::VecDeque<u32>,
+    tx_last: u32,
 }
 
-impl McpController0037 {
-    pub fn new() -> Self { Self::default() }
+pub struct FsbEngine {
+    chans: Vec<FsbChannel>,
+    irq: Arc<Mutex<SystemIrqController>>,
+}
+
+impl FsbEngine {
+    pub fn new(irq: Arc<Mutex<SystemIrqController>>) -> Self {
+        // 0x02001000..0x02001200 spans 16 channels of 0x20 bytes.
+        Self { chans: vec![FsbChannel::default(); 16], irq }
+    }
+
     fn index(addr: u32) -> Option<(usize, usize)> {
         if !(0x0200_1000..0x0200_1200).contains(&addr) { return None; }
-        let o = (addr - 0x1000) as usize;
-        (o % 4 == 0).then(|| (o / 32, (o % 32) / 4))
+        let o = (addr - 0x0200_1000) as usize;
+        (o % 4 == 0).then(|| (o / 0x20, (o % 0x20) / 4))
     }
-}
 
-impl Peripheral for McpController0037 {
-    fn read32(&mut self, addr: u32) -> Result<u32, String> {
-        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid MCP register {:#x}", addr)); };
-        Ok(match reg { 0 => self.status[ch], 3 => (self.enabled >> ch) as u32, _ => 0 })
+    /// Live status: the stored sticky bits plus RX-pending while the FIFO holds
+    /// data. The firmware masks this to {0x20000, 0x100000, 0x200000}.
+    fn status(&self, ch: usize) -> u32 {
+        let c = &self.chans[ch];
+        let mut s = c.status;
+        if c.rx.is_empty() { s &= !FSB_RX_PENDING; } else { s |= FSB_RX_PENDING; }
+        s
     }
-    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
-        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid MCP register {:#x}", addr)); };
+
+    pub fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid FSB register {:#x}", addr)); };
+        Ok(match reg {
+            0 => self.chans[ch].rx.pop_front().unwrap_or(0), // RX data word
+            1 => self.chans[ch].config | FSB_READY,          // ready/idle
+            2 => self.chans[ch].ctrl,
+            3 => self.status(ch),
+            4 => self.chans[ch].reg10,
+            _ => 0,
+        })
+    }
+
+    pub fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid FSB register {:#x}", addr)); };
+        let c = &mut self.chans[ch];
         match reg {
-            0 => self.status[ch] = val,
-            3 => self.enabled = (self.enabled & !(0xF << (ch * 4))) | ((val as u128 & 0xF) << (ch * 4)),
+            0 => c.tx_last = val, // TX data word (captured; no DSP model yet)
+            1 => c.config = val,
+            2 => c.ctrl = val,
+            // +0x0C is write-1-to-clear for the sticky flags; RX-pending is
+            // driven by the FIFO and cannot be cleared while data remains.
+            3 => c.status &= !(val & (FSB_FLAG_100000 | FSB_FLAG_200000 | FSB_RX_PENDING)),
+            4 => c.reg10 = val,
             _ => {}
         }
         Ok(())
     }
-    fn name(&self) -> &str { "0037 MCP controller" }
+
+    /// Push an FSB frame (`words`) onto channel `ch`, mark RX data pending and
+    /// raise external IRQ `irq`. Returns the number of words queued.
+    pub fn inject(&mut self, ch: usize, irq: u32, words: &[u32]) -> usize {
+        if ch >= self.chans.len() { return 0; }
+        let c = &mut self.chans[ch];
+        c.rx.extend(words.iter().copied());
+        c.status |= FSB_RX_PENDING;
+        self.irq.lock().unwrap().trigger(irq);
+        debug!("FSB inject ch{} irq{} ({} words)", ch, irq, words.len());
+        words.len()
+    }
+
+    /// Channels with data still queued (for diagnostics/tests).
+    pub fn pending(&self) -> Vec<usize> {
+        (0..self.chans.len()).filter(|&c| !self.chans[c].rx.is_empty()).collect()
+    }
+}
+
+/// MMIO mapping of the FSB engine at 0x02001000; forwards to the shared engine.
+struct FsbShare(Arc<Mutex<FsbEngine>>);
+impl Peripheral for FsbShare {
+    fn read32(&mut self, a: u32) -> Result<u32, String> { self.0.lock().unwrap().read32(a) }
+    fn write32(&mut self, a: u32, v: u32) -> Result<(), String> { self.0.lock().unwrap().write32(a, v) }
+    fn name(&self) -> &str { "FSB channel engine" }
     fn base_addr(&self) -> u32 { 0x0200_1000 }
     fn size(&self) -> u32 { 0x200 }
+    fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { Some(self.0.clone()) }
 }
 
 /// Shared handle used by the loader and the optional IRQ test source.
