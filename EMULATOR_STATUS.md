@@ -459,3 +459,18 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   in the emulator. Next: model whatever 0xB0438CA8 waits on (likely a timer
   tick or a device-ready event) so [A1GbP+0x7974] is set and the main proceeds
   to audioInitialise.
+
+### Final: T2 never reaches audio init even at 50M insns
+- 0xB0375340 (audio/device init) and audioInitialise (0xB041508C) are never
+  hit even at 50M instructions; thread_create/KRN_initTask are never called.
+- T2's last PCs are in the kernel code/queue/timer region (0x800329xx); T2 is
+  running the MEOS kernel (scheduler/timer), not halted.
+- The 0037 main (T2) completes the driver init, then T2 goes into the kernel
+  loop and never returns to the application main to run the audio init. The
+  0037 firmware's main flow differs from 0286 (main 0xB040B258 / boot_mode_init
+  / audioInitialise are never executed).
+- This is the boot blocker: the 0037 application main is not reached after the
+  driver init; the kernel runs but no application/audio task is created. Next:
+  find the 0037 application entry (the T2 main after driver init) and why it
+  does not proceed to audio init — likely a missing device/event that the
+  pre-audio init waits on, or a different main entry for 0037.
