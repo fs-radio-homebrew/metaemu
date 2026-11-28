@@ -539,3 +539,17 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   event/queue it waits on is never posted. This is a device/event model gap, not
   a CPU bug. Next: identify what 0x817c4/0x81664 wait on (queue id at
   [A1GbP+0xA99C] / [A1GbP+0xA9B8]) and which device should post to it.
+
+### T2 completes main 0037 up to 0xB03B73E0, then enters kernel loop
+- T2 executes the 0037 main (FUN_b0375274) through 0xB03751B4 -> 0xB03B7370 ->
+  ... -> 0xB03B73E0 (insn 151799), then enters the kernel loop (0x800329xx) and
+  never returns to the application main; 0xB03B7400+ is never reached.
+- The wait functions (0x817c4/0x81664) are veneers to 0x800313D4 (a return
+  wrapper), so 0xB03B73D0 does not block; T2 simply returns to the kernel after
+  finishing the 0037 main's pre-audio init.
+- The 0037 main (FUN_b0375274) does its pre-audio init and returns; the audio
+  init (0xB041508C-equivalent) is never called from this path. T2 then idles in
+  the kernel. The boot blocker is that the 0037 main returns before the audio
+  init; the audio init must be invoked elsewhere (a task the kernel should
+  create, or a different main path). Next: find what should call the 0037 audio
+  init after FUN_b0375274 returns (thread_create / a timer task / an IRQ).
