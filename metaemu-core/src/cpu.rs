@@ -962,6 +962,26 @@ impl MetaCpu {
             debug!("blackbox: set [A1GbP+0x7974/0x7978] for T{} (gbp={:#x})", t, gbp);
         }
     }
+
+    /// Blackbox direct call (opt-in): invoke `addr` on the given hardware thread
+    /// with a return to a halt loop. WORKAROUND: runs the 0037 audio init
+    /// directly, bypassing the main. Saves/restores the thread context.
+    pub fn blackbox_call(&mut self, thread: usize, addr: u32) {
+        if thread >= self.threads.len() { return; }
+        let saved = self.threads[thread].regs.clone();
+        // Return to a tight B-loop at 0x80020000 (kernel idle-ish); the caller
+        // can stop after a bounded number of instructions.
+        let ret = 0x8002_0000u32;
+        let r = &mut self.threads[thread].regs;
+        r.pc = addr;
+        r.d1[4] = ret; // D1RtP
+        r.a0[0] = saved.a0[0]; // keep A0StP
+        r.a0[1] = saved.a0[1]; // keep A0FrP
+        r.a1[0] = saved.a1[0]; // keep A1GbP
+        self.threads[thread].running = true;
+        self.active_thread = thread as u8;
+        debug!("blackbox: call {:#x} on T{} (ret {:#x})", addr, thread, ret);
+    }
     pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
     pub fn enable_single_step(&mut self) { self.single_step = true; }
     pub fn stop_reason(&self) -> StopReason { self.stop_reason }

@@ -591,3 +591,15 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
 - The blackbox must instead inject an event that makes the kernel spawn the audio
   task (or directly invoke the 0037 audio init). Next: extend the blackbox to
   post an event/IRQ or call the audio init entry directly.
+
+### Blackbox direct call (opt-in) — explores audio init, not a full unblock
+- Added MetaCpu::blackbox_call(thread, addr): saves T2 context, sets PC=addr with
+  return to 0x80020000, runs. Example bbcall/bbcall2.
+- Calling 0xB0411E7C -> +465 PCs; 0xB0415F84 -> +2560 PCs (the 0037 audio init
+  candidate). T2 returns to the scheduler loop (0x80021ea0) afterwards.
+- The audio init alone does not advance the boot to display/UI: total coverage
+  stays ~8094 PCs and T2 idles. So the blackbox call is a exploration tool, not
+  a full unblock. A real unblock needs the full 0037 audio/app task chain (the
+  kernel must spawn the audio task and the display/UI init must run).
+- The blackbox (flag set + direct call) is committed as opt-in tooling
+  (METAEMU_BLACKBOX=1, bbcall examples); it does not alter normal boot.
