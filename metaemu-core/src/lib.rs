@@ -15,4 +15,4 @@ pub use cpu::{MetaCpu, RegisterFile, ThreadContext, StopReason, Breakpoint, Exce
 pub use flash::{At45dbFlash, BootChain, BootRecord, Stage3Info, parse_boot_script, parse_stage3};
 pub use loader::{create_cpu_0037, create_cpu_0286, load_homebrew_elf, load_core_image, create_cpu_from_flash};
 pub use memory::{Memory, MemRegion, Perms, MemError};
-pub use peripherals::{Peripheral, IrqController, FsbEngine, FsbMsg, fsb_type_name, create_peripherals_0037, create_peripherals_0286};
+pub use peripherals::{Peripheral, IrqController, FsbEngine, FsbMsg, fsb_type_name, BlackboxDevice, create_peripherals_0037, create_peripherals_0286};

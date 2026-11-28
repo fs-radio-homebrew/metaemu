@@ -949,6 +949,19 @@ impl MetaCpu {
     pub fn add_breakpoint(&mut self, addr: u32) {
         self.breakpoints.insert(addr, Breakpoint { address: addr, enabled: true, hit_count: 0 });
     }
+
+    /// Blackbox unblock (opt-in, METAEMU_BLACKBOX=1): set the 0037 pre-audio
+    /// flag [A1GbP+0x7974] (and +0x7978) so FUN_b0375274 proceeds to the audio
+    /// init. WORKAROUND, not a faithful device model.
+    pub fn blackbox_unblock(&mut self) {
+        for t in 0..self.threads.len() {
+            let gbp = self.threads[t].regs.gbp();
+            if gbp == 0 { continue; }
+            let _ = self.memory.write32(gbp + 0x7974, 1);
+            let _ = self.memory.write32(gbp + 0x7978, 1);
+            debug!("blackbox: set [A1GbP+0x7974/0x7978] for T{} (gbp={:#x})", t, gbp);
+        }
+    }
     pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
     pub fn enable_single_step(&mut self) { self.single_step = true; }
     pub fn stop_reason(&self) -> StopReason { self.stop_reason }

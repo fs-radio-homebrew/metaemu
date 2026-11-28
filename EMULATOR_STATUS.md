@@ -580,3 +580,14 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   (a different main entry, a kernel init that is missing, or a device event
   that triggers the spawn). The 0037 image's main/audio path differs from 0286
   and must be traced from the 0037 entry (0xB0375000) through the kernel.
+
+### Blackbox device (opt-in, METAEMU_BLACKBOX=1) — insufficient alone
+- Added BlackboxDevice (MMIO 0x0209_0000) + MetaCpu::blackbox_unblock() that
+  sets [A1GbP+0x7974]/[A1GbP+0x7978] after a 2M settle; wired into run_flash.
+- Test (bpblack): with blackbox, 0xB03753D8 (the [0x7974] read in FUN_b0375274)
+  and the 0037 audio init candidates (0xB0411E7C/0xB0415F84) are still never
+  reached. The main 0037 stops at 0xB03B73E0 (kernel) before reading [0x7974],
+  so setting the flag does not help.
+- The blackbox must instead inject an event that makes the kernel spawn the audio
+  task (or directly invoke the 0037 audio init). Next: extend the blackbox to
+  post an event/IRQ or call the audio init entry directly.
