@@ -1,4 +1,3 @@
-use crate::memory::MemError;
 use anyhow::Result;
 use log::{debug, trace, warn};
 use std::collections::HashMap;
@@ -12,6 +11,8 @@ pub trait Peripheral: Send + Sync {
     fn base_addr(&self) -> u32;
     fn size(&self) -> u32;
     fn irq_line(&self) -> Option<u32> { None }
+    /// Optional shared handle to the system IRQ controller.
+    fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { None }
 }
 
 /// Interrupt controller
@@ -587,15 +588,22 @@ impl Peripheral for McpHostPort {
 /// Peripherals for the 0037 flash boot. Only blocks whose behaviour is known are
 /// modelled; every other MMIO access goes to the CPU's generic register store
 /// (logged on first access). The 0286 front-panel model is not used here.
-pub fn create_peripherals_0037() -> Vec<Arc<Mutex<dyn Peripheral>>> {
+pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    vec![
+    let irq = irq_share.unwrap_or_else(|| Arc::new(Mutex::new(SystemIrqController::new())));
+    let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(ChipId::new(0x04830000, 0x20103, 0x20103))), // Chorus 3
+        Arc::new(Mutex::new(IrqShare(irq.clone()))),
+        Arc::new(Mutex::new(McpController0037::new())),
         Arc::new(Mutex::new(MeosThreadControl::new(0x04000040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x04000100))),
-    ]
+    ];
+    if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
+        peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
+    }
+    peripherals
 }
 
 /// UART peripheral for serial debug output
@@ -659,6 +667,173 @@ impl Peripheral for Uart {
     fn size(&self) -> u32 { 0x100 }
 }
 
-pub fn create_peripherals_0286() -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    create_peripherals_0037() // Same for now
+pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
+    create_peripherals_0037(irq_share)
+}
+/// System interrupt/trigger controller at 0x04820000.
+/// Register layout from Linux arch/metag/include/asm/metag_mem.h.
+/// External trigger n (IRQ n) becomes META trigger 4+n on the thread selected
+/// by HWVECnEXT. Level triggers stay pending until acknowledged; edge triggers
+/// latch until acknowledged. Without a source they never fire on their own.
+#[derive(Default)]
+pub struct SystemIrqController {
+    /// Pending external triggers: IRQ n is bit n (128 sources).
+    pending: u128,
+    /// Level source state, indexed by IRQ number.
+    level: u128,
+    level_sense: u128,
+    enabled: u128,
+    /// HWVECnEXT: trigger vector (low 4 bits) and target thread (bits 31:16).
+    vector: Vec<u32>,
+    meta_status: [u32; 4],
+}
+
+impl SystemIrqController {
+    pub fn new() -> Self {
+        Self { vector: vec![0; 128], ..Default::default() }
+    }
+
+    /// Assert an external IRQ from a device. `level` holds the source active
+    /// until `set_level(irq, false)`; edge sources pulse it.
+    pub fn trigger(&mut self, irq: u32) { self.set_level(irq, true); }
+    pub fn set_level(&mut self, irq: u32, active: bool) {
+        if irq >= 128 { return; }
+        if active && (!self.level & (1u128 << irq) != 0 || self.level_sense & (1u128 << irq) == 0) {
+            self.pending |= 1u128 << irq;
+        }
+        self.level = (self.level & !(1u128 << irq)) | ((active as u128) << irq);
+    }
+    fn bank_mask(&self, bank: usize) -> u32 {
+        let lo = (bank * 32) as u128;
+        ((self.pending | self.level) >> lo) as u32
+    }
+    fn set_bank(&mut self, bank: usize, v: u32, is_pending: bool) {
+        let lo = (bank * 32) as u128;
+        let mask = (v as u128) << lo;
+        if is_pending { self.pending &= !mask; } // write-1-to-clear
+        else { self.level = (self.level & !mask) | mask; }
+    }
+
+    pub fn selftest_ready(&self) -> bool {
+        self.enabled & 0b100 != 0 && self.vector.get(33).copied().unwrap_or(0) & 0xF == 37
+    }
+    /// Deliver enabled, pending triggers to their META threads.
+    pub fn deliver(&self, threads: &mut [crate::ThreadContext]) -> usize {
+        let mut delivered = 0;
+        for irq in 0..128u32 {
+            if self.pending & (1u128 << irq) == 0 || self.enabled & (1u128 << irq) == 0 { continue; }
+            let v = self.vector[irq as usize];
+            if v & 0xFF != 4 + irq { continue; }
+            let thread = (v >> 16) as usize;
+            if thread >= threads.len() || !threads[thread].running { continue; }
+            let trig = 4 + irq;
+            threads[thread].regs.tr[(trig / 32) as usize] |= 1u32 << (trig % 32);
+            delivered += 1;
+        }
+        delivered
+    }
+}
+
+impl Peripheral for SystemIrqController {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let v = match addr {
+            0x0482_0000 => self.meta_status.iter().enumerate().fold(0, |v, (i, &s)| v | s << (i * 4)),
+            0x0482_0010..=0x0482_0028 => self.bank_mask(((addr - 0x0482_0010) / 8) as usize),
+            0x0482_0030..=0x0482_0048 => (self.level_sense >> (((addr - 0x0482_0030) / 8) * 32)) as u32,
+            0x0482_0050..=0x0482_0068 => (self.enabled >> (((addr - 0x0482_0050) / 8) * 32)) as u32,
+            0x0482_0700..=0x0482_37FC => {
+                if (addr - 0x0482_0700) % 8 != 0 { return Err("unaligned HWVECnEXT".into()); }
+                self.vector[((addr - 0x0482_0700) / 8) as usize]
+            }
+            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+        };
+        trace!("system IRQ read [{:#x}] -> {:#x}", addr, v);
+        Ok(v)
+    }
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        match addr {
+            0x0482_0000 => {
+                for t in 0..4 { self.meta_status[t] = (self.meta_status[t] & !(0xF << (t * 4))) | ((val >> (t * 4)) & 0xF); }
+            }
+            0x0482_0010..=0x0482_0028 => self.set_bank(((addr - 0x0482_0010) / 8) as usize, val, true),
+            0x0482_0030..=0x0482_0048 => {
+                let bank = ((addr - 0x0482_0030) / 8) as usize;
+                self.level_sense = (self.level_sense & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+            }
+            0x0482_0050..=0x0482_0068 => {
+                let bank = ((addr - 0x0482_0050) / 8) as usize;
+                self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+            }
+            0x0482_0700..=0x0482_37FC => {
+                if (addr - 0x0482_0700) % 8 != 0 { return Err("unaligned HWVECnEXT".into()); }
+                self.vector[((addr - 0x0482_0700) / 8) as usize] = val & 0xFFFF_00FF;
+                debug!("IRQ {} routed: trigger {} thread {}", (addr - 0x0482_0700) / 8, val & 0xF, (val >> 16) & 0xF);
+            }
+            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+        }
+        Ok(())
+    }
+    fn name(&self) -> &str { "System interrupt controller" }
+    fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { None }
+    fn base_addr(&self) -> u32 { 0x0482_0000 }
+    fn size(&self) -> u32 { 0x3800 }
+}
+
+/// Minimal 0037 controller at 0x02001000: four 32-byte channel blocks.
+/// Status and enable are modelled; receive/transmit data remains zero until
+/// the protocol is identified. No synthetic device data is generated.
+#[derive(Default)]
+pub struct McpController0037 {
+    status: [u32; 4],
+    enabled: u128,
+}
+
+impl McpController0037 {
+    pub fn new() -> Self { Self::default() }
+    fn index(addr: u32) -> Option<(usize, usize)> {
+        if !(0x0200_1000..0x0200_1200).contains(&addr) { return None; }
+        let o = (addr - 0x1000) as usize;
+        (o % 4 == 0).then(|| (o / 32, (o % 32) / 4))
+    }
+}
+
+impl Peripheral for McpController0037 {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid MCP register {:#x}", addr)); };
+        Ok(match reg { 0 => self.status[ch], 3 => (self.enabled >> ch) as u32, _ => 0 })
+    }
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid MCP register {:#x}", addr)); };
+        match reg {
+            0 => self.status[ch] = val,
+            3 => self.enabled = (self.enabled & !(0xF << (ch * 4))) | ((val as u128 & 0xF) << (ch * 4)),
+            _ => {}
+        }
+        Ok(())
+    }
+    fn name(&self) -> &str { "0037 MCP controller" }
+    fn base_addr(&self) -> u32 { 0x0200_1000 }
+    fn size(&self) -> u32 { 0x200 }
+}
+
+/// Shared handle used by the loader and the optional IRQ test source.
+struct IrqShare(Arc<Mutex<SystemIrqController>>);
+impl Peripheral for IrqShare {
+    fn read32(&mut self, _: u32) -> Result<u32, String> { Ok(0) }
+    fn write32(&mut self, _: u32, _: u32) -> Result<(), String> { Ok(()) }
+    fn name(&self) -> &str { "System interrupt controller" }
+    fn base_addr(&self) -> u32 { 0 }
+    fn size(&self) -> u32 { 0 }
+    fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { Some(self.0.clone()) }
+}
+
+/// Opt-in test source; the CPU pulses IRQ 33 once after routing is enabled.
+pub struct IrqSelfTest;
+impl IrqSelfTest { pub fn new() -> Self { Self } }
+impl Peripheral for IrqSelfTest {
+    fn read32(&mut self, _: u32) -> Result<u32, String> { Ok(0) }
+    fn write32(&mut self, _: u32, _: u32) -> Result<(), String> { Ok(()) }
+    fn name(&self) -> &str { "IRQ self-test" }
+    fn base_addr(&self) -> u32 { 0 }
+    fn size(&self) -> u32 { 0 }
 }

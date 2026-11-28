@@ -4,3 +4,17 @@
 - Create a shell script to build the Windows binary.
 - Create a shell script to build the Linux binary.
 - Translate all Markdown files and source-code comments to English.
+
+## Interrupt controller and boot diagnosis
+
+- [x] Model the 0037 system interrupt controller (`0x04820000`), including
+      pending/level/enable/vector registers and IRQ n -> META trigger 4+n.
+- [x] Identify the attached IRQs in 0037: 5, 33, 34, 60, 8 and 72.
+      IRQ 33/34 handlers access the MCP controller at `0x02001000`.
+- [ ] Verify why the self-test IRQ does not unblock MEOS. Capture the target
+      thread PC/TXSTAT/TXPOLL before and after delivery; check whether the
+      thread is enabled and whether a higher-priority trigger is active.
+- [ ] Identify the devices behind IRQ 5, 8, 60 and 72 from their handlers.
+      IRQ 37 and 81 are not attached by this 0037 image.
+- [ ] Implement the MCP controller protocol only after identifying its data
+      format; do not synthesize serial or panel data to force boot.

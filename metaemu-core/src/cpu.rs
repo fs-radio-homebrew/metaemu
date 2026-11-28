@@ -15,7 +15,7 @@
 
 use crate::isa::{DecodeCache, Enc, InsnType, Template};
 use crate::memory::{MemError, Memory};
-use crate::peripherals::IrqController;
+use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use log::{debug, trace, warn};
 use std::collections::{HashMap, HashSet};
@@ -119,7 +119,7 @@ pub struct MetaCpu {
     pub threads: [ThreadContext; NUM_HW_THREADS],
     pub active_thread: u8,
     pub memory: Memory,
-    pub irq_controller: IrqController,
+    pub irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>,
     pub cycle_count: u64,
     pub instruction_count: u64,
     pub breakpoints: HashMap<u32, Breakpoint>,
@@ -146,6 +146,7 @@ pub struct MetaCpu {
     /// Simulated microseconds skipped while all threads were idle.
     pub idle_us: u64,
     idle_skip_pause: u32,
+    irq_selftest_done: bool,
     /// (pc, vector) of ROM calls, for HLE development (METAEMU_ROM_TRACE=1).
     pub rom_trace: Vec<(u32, u32)>,
     /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
@@ -174,7 +175,7 @@ enum Flow { Next, Jump(u32), Stop(String) }
 macro_rules! bail { ($($t:tt)*) => { return Ok(Flow::Stop(format!($($t)*))) } }
 
 impl MetaCpu {
-    pub fn new(memory: Memory, irq_controller: IrqController) -> Self {
+    pub fn new(memory: Memory, irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>) -> Self {
         let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
         threads[0].running = true;
         Self {
@@ -193,6 +194,7 @@ impl MetaCpu {
             mmio_regs: HashMap::new(),
             idle_us: 0,
             idle_skip_pause: 0,
+            irq_selftest_done: false,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
@@ -207,6 +209,24 @@ impl MetaCpu {
         let mut s = String::new();
         for ((pc, vec), n) in v { s.push_str(&format!("ROM {:08X} vec={:08X} x{}\n", pc, vec, n)); }
         s
+    }
+    /// Deliver device IRQs to the META trigger registers of their target threads.
+    pub fn deliver_irqs(&mut self) -> usize {
+        let irq = self.irq_controller.lock().unwrap();
+        let n = irq.deliver(&mut self.threads);
+        if n != 0 { debug!("delivered {} external IRQ triggers", n); }
+        n
+    }
+    /// Call once per instruction to run the optional IRQ 33 self-test after the
+    /// MCP controller has enabled and routed its interrupt.
+    pub fn tick_irq_sources(&mut self) {
+        if self.irq_selftest_done { return; }
+        let ready = self.irq_controller.lock().unwrap().selftest_ready();
+        if ready {
+            self.irq_controller.lock().unwrap().trigger(33);
+            self.irq_selftest_done = true;
+            warn!("IRQ self-test: pulsed IRQ 33 (META trigger 37) once; no device data");
+        }
     }
     pub fn active_regs(&mut self) -> &mut RegisterFile { &mut self.threads[self.active_thread as usize].regs }
     pub fn active_regs_ref(&self) -> &RegisterFile { &self.threads[self.active_thread as usize].regs }
@@ -395,6 +415,8 @@ impl MetaCpu {
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
         self.schedule();
+        self.tick_irq_sources();
+        self.deliver_irqs();
         self.tick_timers();
         self.check_triggers();
         let t = self.active_thread as usize;

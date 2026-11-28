@@ -1,4 +1,5 @@
-use crate::{Memory, MetaCpu, IrqController, create_peripherals_0037, create_peripherals_0286};
+use crate::{Memory, MetaCpu, create_peripherals_0037, create_peripherals_0286};
+use std::sync::{Arc, Mutex};
 use crate::flash::{At45dbFlash, lzo1x_decompress};
 use anyhow::{anyhow, Result};
 use log::debug;
@@ -16,8 +17,8 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
     let mut memory = Memory::new();
     load_core_image(&mut memory, map_path)?;
 
-    let irq_controller = IrqController::new();
-    let peripherals = create_peripherals_0037();
+    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
+    let peripherals = create_peripherals_0037(None);
 
     for p in &peripherals {
         let p_locked = p.lock().unwrap();
@@ -46,8 +47,8 @@ pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
     let mut memory = Memory::new();
     load_core_image(&mut memory, map_path)?;
 
-    let irq_controller = IrqController::new();
-    let peripherals = create_peripherals_0286();
+    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
+    let peripherals = create_peripherals_0286(None);
 
     for p in &peripherals {
         let p_locked = p.lock().unwrap();
@@ -60,6 +61,11 @@ pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
         memory.add_region(region);
     }
 
+    // Share the controller with the IRQ test source (if enabled).
+    let irq_controller = peripherals.iter().find_map(|p| {
+        let pl = p.lock().unwrap();
+        pl.irq_controller()
+    }).unwrap_or(irq_controller);
     let mut cpu = MetaCpu::new(memory, irq_controller);
 
     cpu.active_regs().a0[0] = 0xB0AA5000;
@@ -74,8 +80,8 @@ pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
 /// Load homebrew ELF firmware
 pub fn load_homebrew_elf(elf_path: &str) -> Result<(MetaCpu, u32)> {
     let mut memory = Memory::new();
-    let irq_controller = IrqController::new();
-    let peripherals = create_peripherals_0286();
+    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
+    let peripherals = create_peripherals_0286(None);
 
     for p in &peripherals {
         let p_locked = p.lock().unwrap();
@@ -88,6 +94,11 @@ pub fn load_homebrew_elf(elf_path: &str) -> Result<(MetaCpu, u32)> {
         memory.add_region(region);
     }
 
+    // Share the controller with the IRQ test source (if enabled).
+    let irq_controller = peripherals.iter().find_map(|p| {
+        let pl = p.lock().unwrap();
+        pl.irq_controller()
+    }).unwrap_or(irq_controller);
     let mut cpu = MetaCpu::new(memory, irq_controller);
     let entry = cpu.memory.load_elf(elf_path)?;
 
@@ -228,11 +239,17 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
     }
     println!("[BOOT] {} VA spans loaded ({} outside the RAM banks)", spans.len(), separate);
 
-    for p in &create_peripherals_0037() {
+    let peripherals = create_peripherals_0037(None);
+    for p in &peripherals {
         let pl = p.lock().unwrap();
         memory.add_region(crate::memory::MemRegion::mmio(pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()));
     }
 
+    // All loaders share the system interrupt controller created by the factory.
+    let irq_controller = peripherals.iter().find_map(|p| {
+        let pl = p.lock().unwrap();
+        pl.irq_controller()
+    }).unwrap();
     // The EXEC record does not say which hardware thread runs each entry. The
     // image's TBI segment list does: every thread has a STACK segment
     // (id = thread<<26 | scope<<4 | 6) whose address equals that entry's A0StP.
@@ -252,7 +269,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
         None
     };
 
-    let mut cpu = MetaCpu::new(memory, IrqController::new());
+    let mut cpu = MetaCpu::new(memory, irq_controller);
     cpu.threads[0].running = false;
     for (idx, &(sp, pc)) in cs.threads.iter().enumerate() {
         let i = match find_thread(sp) {

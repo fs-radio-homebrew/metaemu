@@ -1,6 +1,6 @@
 # metaemu — META CPU emulator for Frontier Silicon FS2026
 
-**Status:** Experimental boot of the 0037 firmware from a flash dump. MEOS reaches the wait state for external interrupts. A complete boot and serial output have not been verified.
+**Status:** Experimental boot of the 0037 firmware from a flash dump. The system IRQ controller is modelled, but complete boot and serial output remain unverified. A complete boot and serial output have not been verified.
 **Date:** 2026-11-28
 **Directory:** `/home/eddi/Technisat DigitRadio 580/metaemu/`
 
@@ -39,6 +39,46 @@ metaemu/
 │   ├── src/main.rs                     # run0037/run0286/runelf and breakpoints
 │   └── Cargo.toml
 ```
+
+---
+
+## Interrupt controller (0037)
+
+`SystemIrqController` at `0x04820000` implements the register layout from
+Linux `arch/metag/include/asm/metag_mem.h`:
+
+- `HWSTATEXTn` at `+0x10 + n*8`: pending external triggers, write-1-to-clear.
+- `HWLEVELEXTn` at `+0x30 + n*8`: edge (0) or level (1) sense.
+- `HWMASKEXTn` at `+0x50 + n*8`: source enable.
+- `HWVECnEXT` at `+0x700 + irq*8`: target thread in bits 31:16, trigger
+  number in bits 3:0. An IRQ n is delivered as META trigger **4+n**.
+
+The CPU delivers enabled pending triggers every instruction. No device event
+is generated automatically: the boot test still stalls in the MEOS wait loop.
+The `0x02001000` MCP controller has only status/enable and zero data registers.
+
+### IRQ identification from the 0037 image
+
+`IRQ_ATTACH` is `0x8003BD70` on 0037 (not the 0286 address `0x8003BBC0`).
+The attached IRQs and handlers are:
+
+| IRQ | Trigger | Handler | Identification |
+|-----|---------|---------|----------------|
+| 5 | 9 | `0xB00994D4` | SCB/system controller; exact source unconfirmed |
+| 33 (`0x21`) | 37 | `0xB009A8D8` | MCP channel; reads `0x02001000 + channel*0x20` |
+| 34 (`0x22`) | 38 | `0xB009B338` | MCP channel; reads `0x02001000 + channel*0x20` |
+| 60 (`0x3C`) | 64 | `0xB009D358` | Device not yet identified |
+| 8 | 12 | `0xB03B431C` | SPI/DMA-related; exact source unconfirmed |
+| 72 (`0x48`) | 76 | `0xB0833120` | Device not yet identified |
+
+IRQs 37 and 81 are **not attached in this 0037 image**. IRQ 13 is also absent.
+The MCP receive/transmit protocol is not yet emulated.
+
+### Opt-in interrupt test
+
+`METAEMU_IRQ_SELFTEST=1` pulses IRQ 33 once after enable/routing, without
+device data. It does not complete boot. `METAEMU_IRQ_SELFTEST` must not be
+treated as evidence of normal firmware operation.
 
 ---
 
