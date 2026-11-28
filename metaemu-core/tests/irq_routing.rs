@@ -72,3 +72,23 @@ fn fsb_inject_sets_pending_and_raises_irq() {
     assert_eq!(fsb.read32(0x0200_100C).unwrap() & FSB_RX_PENDING, 0);
     assert_eq!(fsb.pending().len(), 0);
 }
+
+// FSB wire decoding (from the SDK commit b428747): type/stream/len from the
+// header word + 3 payload words, and the full 0xB065D2C0 type table.
+#[test]
+fn fsb_msg_decode_and_type_names() {
+    use metaemu_core::peripherals::{FsbMsg, fsb_type_name};
+    let hdr: u32 = 0x0004_0014; // type 0x14, stream 0, len 4
+    let m = FsbMsg::decode(hdr, 0x11223344, 0x55667788, 0x99aabbcc);
+    assert_eq!(m.wire_type, 0x14);
+    assert_eq!(m.stream, 0);
+    assert_eq!(m.len, 4);
+    assert_eq!(&m.payload[0..4], &[0x44, 0x33, 0x22, 0x11]);
+    assert_eq!(m.name(), "FSB_TYPE_DATA_PCM");
+    assert_eq!(fsb_type_name(0x14), "FSB_TYPE_DATA_PCM");
+    assert_eq!(fsb_type_name(0x21), "FSB_TYPE_DATA_MP4");
+    assert_eq!(fsb_type_name(0x84), "FSB_TYPE_CMD_END");
+    assert_eq!(fsb_type_name(0x86), "FSB_TYPE_CMD_STREAM_PARAMS");
+    assert_eq!(fsb_type_name(0x00), "FSB_TYPE_INVALID");
+    assert_eq!(fsb_type_name(0x99), "FSB_TYPE_UNKNOWN");
+}
