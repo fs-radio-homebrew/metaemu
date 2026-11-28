@@ -514,3 +514,16 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   unpack/ram_0037/functions.tsv + vs0286.tsv for 0037 function identification.
 - Next: model what 0xB0438CA8 (the queue/timer init) waits on so [A1GbP+0x7974]
   is set and FUN_b0375274 proceeds to the audio init.
+
+### Deadlock: [A1GbP+0x7974] never set; 0xB0438CA8 never executed
+- 0xB0438CA8 (the queue/timer init that would set [A1GbP+0x7974]) is **never
+  executed** in the 0037 boot (0 hits at 5M insns).
+- FUN_b0375274 (0037 main) reads [A1GbP+0x7974]; if 0 it branches to 0xB0375254
+  and skips the call to 0xB0438CA8 (at 0xB037524c). 0xB0438CA8 is only called
+  when [0x7974]!=0 (and [0x7978]!=0). So the flag is never set because the only
+  code that sets it is gated on the flag itself: a self-referential deadlock.
+- The 0037 boot is stuck because [A1GbP+0x7974] is never set; the init that
+  sets it (0xB0438CA8) is never reached. This is the true blocker, not a device
+  IRQ. Next: find what should set [0x7974] (another init path, a device event,
+  or a different branch in FUN_b0375274) — likely a missing device model that
+  would make [0x7974] non-zero via an IRQ/timer.
