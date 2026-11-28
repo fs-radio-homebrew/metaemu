@@ -1,15 +1,17 @@
 # MetaEmulator — META CPU Emulator for Frontier Silicon FS2026
 
-Emulatore cross-platform per CPU **Imagination META** (metag), target **Frontier Silicon FS2026-0500** (Chorus 3 / Venice 6.5).
+Cross-platform emulator for the **Imagination META** (metag) CPU, targeting **Frontier Silicon FS2026-0500** (Chorus 3 / Venice 6.5).
 
-## Caratteristiche
+All Markdown documentation and source-code comments in this repository must be written in English.
 
-- **CPU META**: thread META con modello di interrupt/TBX sperimentale; registri D0/D1/A0/A1
-- **Memoria**: RAM virtuale + MMIO; accessi non modellati registrati e memorizzati separatamente
-- **Boot sperimentale**: esecuzione del core 0037 dal dump AT45DB; caricamento stage-3 in Rust (HLE), non ancora emulazione META dell'intero bootloader
-- **GUI SDL3**: OLED 128x64, input simulato, debug overlay (registri, disasm, memory, peripherals)
-- **CLI headless**: Per test automatizzati, single-step, breakpoint, dump registri
-- **Cross-platform**: Linux + Windows (x86_64-pc-windows-gnu)
+## Features
+
+- **META CPU**: META threads with an experimental interrupt/TBX model; D0/D1/A0/A1 registers
+- **Memory**: virtual RAM and MMIO; unmodelled accesses are logged and stored separately
+- **Experimental boot**: executes the 0037 core from an AT45DB dump; stage-3 loading is implemented in Rust (HLE), not yet as emulated META bootloader code
+- **SDL3 GUI**: 128x64 OLED, simulated input, debug overlay (registers, disassembly, memory, peripherals)
+- **Headless CLI**: automated tests, single-step, breakpoints, register dumps
+- **Cross-platform**: Linux and Windows (x86_64-pc-windows-gnu)
 
 ## Build
 
@@ -31,86 +33,85 @@ cd metaemu
 
 ### CLI
 ```bash
-# Flash boot mode (da dump AT45DB raw)
+# Flash boot mode (raw AT45DB dump)
 cargo run --release --bin metaemu-cli -- run-flash --flash "../dump/Roberts istream2 at45db 528 22nov24.BIN" --max-instr 1000 --dump-regs
 
 # RAM image mode
-metaemu-cli.exe run0037 --map unpack/ram_0037/map.json --max-instr 1000 --dump-regs
+cargo run --release --bin metaemu-cli -- run0037 --map ../unpack/ram_0037/map.json --max-instr 1000 --dump-regs
 
-# Homebrew ELF
-metaemu-cli.exe runelf --elf firmware.elf --max-instr 10000
+# Homebrew ELF (loader is currently a stub)
+cargo run --release --bin metaemu-cli -- runelf --elf firmware.elf --max-instr 10000
 ```
 
 ### GUI
 ```bash
 # Auto-detect mode:
-# - Se il path finisce con .bin/.BIN → flash boot mode
-# - Altrimenti → RAM image mode
+# - A path ending in .bin/.BIN selects flash boot mode
+# - Otherwise RAM image mode is selected
 metaemu-ui.exe "../dump/Roberts istream2 at45db 528 22nov24.BIN" 4
 
 # Explicit RAM image:
-metaemu-ui.exe unpack/ram_0037/map.json 4
+metaemu-ui.exe ../unpack/ram_0037/map.json 4
 
 # Explicit flash dump:
 metaemu-ui.exe "../dump/flash.bin" 4
 ```
 
-## Controlli GUI
+## GUI controls
 
-| Tasto | Azione |
-|-------|--------|
-| SPACE | Pause/Resume |
+| Key | Action |
+|-----|--------|
+| SPACE | Pause/resume |
 | S | Single step |
 | R | Reset CPU |
 | F12 | Toggle debug overlay |
 | F1-F4 | Toggle debug panels (Regs, Disasm, Memory, Peripherals) |
-| PgUp/PgDn | Scroll disasm/memory |
+| PgUp/PgDn | Scroll disassembly/memory |
 | ESC | Quit |
 
-### Front Panel Input Mapping
-| Tasto | Funzione |
-|-------|----------|
+### Front-panel input mapping
+| Key | Function |
+|-----|----------|
 | F1-F5 | Preset 1-5 |
 | M | Menu |
 | I | Info |
 | Backspace | Back |
-| Arrows | Up/Down/Left/Right |
+| Arrow keys | Up/Down/Left/Right |
 | Enter/Space | Select |
-| +/- | Volume Up/Down |
-| PgUp/PgDn | Encoder CW/CCW |
-| Insert | Encoder Press |
-| Mouse wheel | Encoder CW/CCW |
+| +/- | Volume up/down |
+| PgUp/PgDn | Encoder clockwise/counter-clockwise |
+| Insert | Encoder press |
+| Mouse wheel | Encoder clockwise/counter-clockwise |
 | Mouse drag | Encoder |
 
-## Architettura
+## Architecture
 
 ```
 metaemu/
-├── metaemu-core/          # Core emulator (CPU, memory, peripherals, flash)
+├── metaemu-core/          # Emulator core (CPU, memory, peripherals, flash)
 │   └── src/
-│       ├── cpu.rs         # META CPU (4 threads, decode, execute)
-│       ├── memory.rs      # RAM + MMIO memory controller
-│       ├── peripherals.rs # GPIO, Timer, FrontPanel, MEOS, MCP/DSP
-│       ├── flash.rs       # AT45DB flash + boot chain parser
-│       └── loader.rs      # RAM image / ELF / flash boot loaders
-├── metaemu-cli/           # CLI headless
+│       ├── cpu.rs         # META CPU (threads, decode, execute)
+│       ├── memory.rs      # RAM and MMIO memory controller
+│       ├── peripherals.rs # MMIO models and generic register store
+│       ├── flash.rs       # AT45DB flash and boot-chain parser
+│       └── loader.rs      # RAM-image, ELF and flash-boot loaders
+├── metaemu-cli/           # Headless CLI
 ├── metaemu-ui/            # SDL3 GUI
-└── xtask/                 # Build automation (decoder gen)
+└── xtask/                 # Build automation (decoder generation)
 ```
 
-## Stato e limiti
+## Status and limitations
 
-Il boot sperimentale raggiunge MEOS e l'attesa di interrupt esterni; non è stato
-verificato un avvio completo o output seriale. `runelf` è ancora uno stub.
-Vedi `EMULATOR_STATUS.md` per lo stato aggiornato.
+The experimental boot reaches MEOS and waits for external interrupts. A complete boot or serial output has not been verified. `runelf` is still a stub.
+See `EMULATOR_STATUS.md` for the current status.
 
 ## TODO
 
-- [ ] Emulare il controller interrupt di sistema e collegare IRQ → trigger META
-- [ ] Identificare IRQ 9/37/38/81 e le periferiche che sbloccano i task
-- [ ] HLE UART ROM per output seriale
-- [ ] Emulazione META dei bootloader stage2/Image B/stage3
-- [ ] Completare semantica e validazione delle istruzioni META
-- [ ] Implementare ELF loader per firmware homebrew
-- [ ] Validazione OLED e input su hardware reale
-- [ ] GDB stub
+- [ ] Emulate the system interrupt controller and connect IRQs to META triggers
+- [ ] Identify IRQ 9/37/38/81 and the peripherals that unblock tasks
+- [ ] Implement ROM UART HLE for serial output
+- [ ] Emulate the stage2/Image B/stage3 bootloaders as META code
+- [ ] Complete instruction semantics and validation for META
+- [ ] Implement an ELF loader for homebrew firmware
+- [ ] Validate OLED and input behavior on real hardware
+- [ ] Add a GDB stub

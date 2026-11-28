@@ -1,7 +1,6 @@
-- implementare output audio
-- implementare interfaccia sdl come quella della radio
-- opzione da cmdline e/o riconoscimento automatico della radio e disegno dell'interfaccia
-- su doc//roberts_istream2/ c'è uno screenshot e il manuale della 0037 per generare la prima ui
-- creare una shell per compilare il binario per windows
-- creare una shell per compilare il binario per linux
-- tradurre tutti i markdown e i commenti nel codice sorgente in inglese
+- Implement an SDL interface matching the radio.
+- Add a command-line option and/or automatic radio detection and interface rendering.
+- Use the screenshot and 0037 manual in `doc/roberts_istream2/` to create the first UI.
+- Create a shell script to build the Windows binary.
+- Create a shell script to build the Linux binary.
+- Translate all Markdown files and source-code comments to English.
