@@ -508,9 +508,12 @@ impl MetaCpu {
     /// When every running thread is blocked waiting for a trigger, jump the
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
+        // A thread is blocked when it sits in the blocking TXSTAT/TXSTATI read
+        // with nothing pending and unmasked (the MEOS idle state at interrupt
+        // level, TXSTATI == 0, is the common case and must be skipped too).
         let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
             let r = &t.regs;
-            r.waiting && !(r.istat && r.tr[2] == 0)
+            r.waiting && (r.tr[2] & r.tr[3]) & 0xFFFF == 0 && (r.tr[0] & r.tr[1]) & 0xFFFF == 0
         });
         if !all_blocked { return; }
         if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
@@ -633,7 +636,15 @@ impl MetaCpu {
                         self.idle_skip();
                         return Ok(Flow::Jump(pc));
                     }
-                    self.active_regs().waiting = false;
+                    let r = self.active_regs();
+                    r.waiting = false;
+                    // The TBI wait path (0x80022808: MOV D0Ar4,TXSTATI ; MOV D1Ar3,
+                    // TXDIVTIME) takes the trigger number from IRQENC, then acks it
+                    // with LSL TXSTATI,#1,IRQENC. IRQENC must therefore describe the
+                    // trigger returned by this read, not the last interrupt entry,
+                    // otherwise a stale value acks the wrong bit forever.
+                    let bit = 31 - (pend & 0xFFFF).leading_zeros();
+                    r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
                 }
                 let Some(v) = self.rd(su, sn) else { bail!("MOV from unit {}", su) };
                 match self.wr(du, dn, v) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
@@ -810,7 +821,13 @@ impl MetaCpu {
         let sh = if imm { (w >> 9) & 31 } else { self.rd(base, (w >> 9) & 31).unwrap() & 31 };
         let n = tp.name;
         let r = if n.starts_with("LSL") { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant") };
-        if (w >> 27) & 1 != 0 { self.set_nz(r); } // ASSUME: bit 27 = S (flags) like the ALU
+        if (w >> 27) & 1 != 0 { // ASSUME: bit 27 = S (flags) like the ALU
+            // C = last bit shifted out (unchanged for a zero shift). The TBI timer
+            // routine (0x80022560: LSRS D1Ar5,D1Ar5,#1 ; MOVCS TXTIMERI,...) depends
+            // on it: without C the MEOS tick timer is never armed.
+            let c = if sh == 0 { None } else if n.starts_with("LSL") { Some((a >> (32 - sh)) & 1 != 0) } else { Some((a >> (sh - 1)) & 1 != 0) };
+            self.upd_flags(Some(r == 0), Some((r as i32) < 0), c, None);
+        }
         match self.wr(du, (w >> 19) & 31, r) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
     }
 

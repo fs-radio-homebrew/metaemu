@@ -671,10 +671,20 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
     create_peripherals_0037(irq_share)
 }
 /// System interrupt/trigger controller at 0x04820000.
-/// Register layout from Linux arch/metag/include/asm/metag_mem.h.
-/// External trigger n (IRQ n) becomes META trigger 4+n on the thread selected
-/// by HWVECnEXT. Level triggers stay pending until acknowledged; edge triggers
-/// latch until acknowledged. Without a source they never fire on their own.
+///
+/// Layout as used by the 0037 firmware (IRQ_ATTACH at 0x8003BD70, verified
+/// from its MMIO accesses):
+/// - `HWSTATEXT`  0x04820010 + bank*8: pending, write-1-to-clear;
+/// - 0x04820030 + bank*8: per-IRQ enable set by IRQ_ATTACH (IRQ 9 -> 0x30
+///   bit 9, IRQ 37/38 -> 0x38 bits 5/6, IRQ 81 -> 0x40 bit 17). Linux names
+///   this HWLEVELEXT; the firmware never touches 0x50 (HWMASKEXT), so both are
+///   treated as enables. ASSUME until the level/edge sense is identified;
+/// - `HWVECnEXT`  0x04820700 + bank*0x1000 + (irq%32)*8: the META trigger
+///   number on the owning thread. The firmware writes 4 from thread 0 and
+///   unmasks TXMASKI bit 4 on T0 / bit 6 on T2, so trigger 4+t belongs to
+///   hardware thread t.
+/// Level sources stay pending until released; edge sources latch until
+/// acknowledged. Without a device source nothing fires on its own.
 #[derive(Default)]
 pub struct SystemIrqController {
     /// Pending external triggers: IRQ n is bit n (128 sources).
@@ -715,19 +725,26 @@ impl SystemIrqController {
     }
 
     pub fn selftest_ready(&self) -> bool {
-        self.enabled & 0b100 != 0 && self.vector.get(33).copied().unwrap_or(0) & 0xF == 37
+        self.enabled & (1u128 << 33) != 0 && self.vector[33] & 0xF != 0
+    }
+    /// IRQ number for a HWVECnEXT address (banked: +0x1000 per 32 IRQs).
+    fn vec_irq(addr: u32) -> Option<usize> {
+        if !(0x0482_0700..0x0482_3800).contains(&addr) { return None; }
+        let off = addr - 0x0482_0700;
+        let (bank, within) = (off / 0x1000, off % 0x1000);
+        (within < 0x100 && within % 8 == 0).then(|| (bank * 32 + within / 8) as usize)
     }
     /// Deliver enabled, pending triggers to their META threads.
     pub fn deliver(&self, threads: &mut [crate::ThreadContext]) -> usize {
         let mut delivered = 0;
         for irq in 0..128u32 {
             if self.pending & (1u128 << irq) == 0 || self.enabled & (1u128 << irq) == 0 { continue; }
-            let v = self.vector[irq as usize];
-            if v & 0xFF != 4 + irq { continue; }
-            let thread = (v >> 16) as usize;
+            let trig = self.vector[irq as usize] & 0xF;
+            if !(4..8).contains(&trig) { continue; }
+            let thread = (trig - 4) as usize;
             if thread >= threads.len() || !threads[thread].running { continue; }
-            let trig = 4 + irq;
-            threads[thread].regs.tr[(trig / 32) as usize] |= 1u32 << (trig % 32);
+            // External triggers are interrupt-level triggers (TXSTATI).
+            threads[thread].regs.tr[2] |= 1u32 << trig;
             delivered += 1;
         }
         delivered
@@ -741,10 +758,7 @@ impl Peripheral for SystemIrqController {
             0x0482_0010..=0x0482_0028 => self.bank_mask(((addr - 0x0482_0010) / 8) as usize),
             0x0482_0030..=0x0482_0048 => (self.level_sense >> (((addr - 0x0482_0030) / 8) * 32)) as u32,
             0x0482_0050..=0x0482_0068 => (self.enabled >> (((addr - 0x0482_0050) / 8) * 32)) as u32,
-            0x0482_0700..=0x0482_37FC => {
-                if (addr - 0x0482_0700) % 8 != 0 { return Err("unaligned HWVECnEXT".into()); }
-                self.vector[((addr - 0x0482_0700) / 8) as usize]
-            }
+            a if Self::vec_irq(a).is_some() => self.vector[Self::vec_irq(a).unwrap()],
             _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
         };
         trace!("system IRQ read [{:#x}] -> {:#x}", addr, v);
@@ -759,15 +773,16 @@ impl Peripheral for SystemIrqController {
             0x0482_0030..=0x0482_0048 => {
                 let bank = ((addr - 0x0482_0030) / 8) as usize;
                 self.level_sense = (self.level_sense & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+                self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
             }
             0x0482_0050..=0x0482_0068 => {
                 let bank = ((addr - 0x0482_0050) / 8) as usize;
                 self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
             }
-            0x0482_0700..=0x0482_37FC => {
-                if (addr - 0x0482_0700) % 8 != 0 { return Err("unaligned HWVECnEXT".into()); }
-                self.vector[((addr - 0x0482_0700) / 8) as usize] = val & 0xFFFF_00FF;
-                debug!("IRQ {} routed: trigger {} thread {}", (addr - 0x0482_0700) / 8, val & 0xF, (val >> 16) & 0xF);
+            a if Self::vec_irq(a).is_some() => {
+                let irq = Self::vec_irq(a).unwrap();
+                self.vector[irq] = val;
+                debug!("IRQ {} routed to trigger {} (thread {})", irq, val & 0xF, (val & 0xF).wrapping_sub(4));
             }
             _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
         }
@@ -817,13 +832,14 @@ impl Peripheral for McpController0037 {
 }
 
 /// Shared handle used by the loader and the optional IRQ test source.
+/// It is also the MMIO mapping of the controller: accesses are forwarded.
 struct IrqShare(Arc<Mutex<SystemIrqController>>);
 impl Peripheral for IrqShare {
-    fn read32(&mut self, _: u32) -> Result<u32, String> { Ok(0) }
-    fn write32(&mut self, _: u32, _: u32) -> Result<(), String> { Ok(()) }
+    fn read32(&mut self, a: u32) -> Result<u32, String> { self.0.lock().unwrap().read32(a) }
+    fn write32(&mut self, a: u32, v: u32) -> Result<(), String> { self.0.lock().unwrap().write32(a, v) }
     fn name(&self) -> &str { "System interrupt controller" }
-    fn base_addr(&self) -> u32 { 0 }
-    fn size(&self) -> u32 { 0 }
+    fn base_addr(&self) -> u32 { 0x0482_0000 }
+    fn size(&self) -> u32 { 0x3800 }
     fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { Some(self.0.clone()) }
 }
 

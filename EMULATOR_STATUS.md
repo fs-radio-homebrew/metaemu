@@ -295,3 +295,38 @@ The firmware enabled/routed system IRQs 9, 37 (0x25), 38 (0x26) and 81 (0x51) (0
 1. System interrupt controller at 0x04820000 (HWSTAT/enable/routing to TXSTATI bit 4+n).
 2. Identify the devices behind IRQ 9/37/38/81 and what the tasks are waiting for.
 3. ROM UART vectors (0x800102F8/2FC) for console output when the firmware logs.
+---
+
+## Update 2026-11-28 (3) — MEOS tick running, IRQ controller mapped
+
+The stall at `0x80022808` (all threads idle, nothing ever pending) was present
+since the first commit, not a regression. Root causes:
+
+1. **Shift flags.** `LSRS/LSLS/ASRS` did not set C to the last bit shifted out.
+   `__TBITimer` at `0x80022560` uses `LSRS D1Ar5,D1Ar5,#1 ; MOVCS TXTIMERI,D0Ar2`,
+   so the MEOS tick (`TXTIMERI = -1000`) was never armed.
+2. **IRQENC on the wait path.** The TBI wait (`MOV D0Ar4,TXSTATI ; MOV D1Ar3,
+   TXDIVTIME`) dispatches and acks the trigger named by IRQENC. IRQENC was only
+   updated on interrupt entry, so a stale value (kick) acked the wrong bit and
+   the timer trigger stayed pending forever. The blocking TXSTAT/TXSTATI read now
+   latches IRQENC for the trigger it returns.
+3. **Idle skip** ignored the normal idle state (waiting at interrupt level with
+   TXSTATI == 0); it now skips whenever every thread waits with nothing pending.
+   About 100 s of simulated time take about 30 s of host time.
+4. **System IRQ controller** was never mapped (only a zero-sized share handle).
+   It is now mapped at `0x04820000` with the layout the firmware uses:
+   `HWVECnEXT = 0x04820700 + bank*0x1000 + (irq%32)*8`, value = META trigger
+   number, trigger `4+t` = hardware thread `t`; per-IRQ enable at
+   `0x04820030 + bank*8` (ASSUME, see peripherals.rs).
+
+### Where it stands
+MEOS runs with a 1 ms tick, timer callbacks and the watchdog refresh
+(`0x02000010 = 0xABCD1234`, `0x02000014 = 0x4321DCBA`). IRQs 9, 37, 38 and 81
+are attached to thread 0 trigger 4. Tasks then wait for device events: no
+device model raises those IRQs yet, and no SPI/OLED or ROM UART activity occurs.
+
+### Next
+1. Identify the devices behind IRQ 9/37/38/81 from their handlers
+   (0x04000000 receives the handler addresses during IRQ_ATTACH) and what the
+   blocked tasks wait for.
+2. Model those devices from their driver code, without synthesizing data.

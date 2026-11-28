@@ -1,20 +1,46 @@
 use metaemu_core::peripherals::{Peripheral, SystemIrqController};
 
-// IRQ n routes to META trigger 4+n on the selected thread. Level sources stay
-// pending after acknowledge until the device releases the source.
+fn threads() -> Vec<metaemu_core::ThreadContext> {
+    (0..4).map(|_| metaemu_core::ThreadContext { running: true, ..Default::default() }).collect()
+}
+
+// Sequence written by the 0037 IRQ_ATTACH for IRQ 37: HWVEC (bank 1) = 4,
+// enable bit 5 at 0x04820038. Trigger 4 is the external trigger of thread 0.
 #[test]
-fn irq_routes_to_selected_meta_thread() {
+fn irq_attach_sequence_from_0037_routes_to_thread0_trigger4() {
     let mut irq = SystemIrqController::new();
-    irq.write32(0x0482_0700 + 33 * 8, (1 << 16) | 37).unwrap();
-    irq.write32(0x0482_0058, 1 << 1).unwrap();
-    irq.write32(0x0482_0038, 1 << 1).unwrap();
-    irq.trigger(33);
-    let mut threads: Vec<metaemu_core::ThreadContext> =
-        (0..4).map(|_| metaemu_core::ThreadContext { running: true, ..Default::default() }).collect();
-    assert_eq!(irq.deliver(&mut threads), 1);
-    assert_eq!(threads[1].regs.tr[1], 1u32 << 5);
-    irq.write32(0x0482_0018, 1 << 1).unwrap();
-    assert_ne!(irq.read32(0x0482_0018).unwrap() & (1 << 1), 0);
-    irq.set_level(33, false);
-    assert_eq!(irq.read32(0x0482_0018).unwrap() & (1 << 1), 0);
+    irq.write32(0x0482_1728, 4).unwrap();
+    irq.write32(0x0482_0038, 1 << 5).unwrap();
+    assert_eq!(irq.read32(0x0482_1728).unwrap(), 4);
+    irq.trigger(37);
+    let mut t = threads();
+    assert_eq!(irq.deliver(&mut t), 1);
+    assert_eq!(t[0].regs.tr[2], 1 << 4);
+}
+
+// Trigger 6 belongs to hardware thread 2 (T2 unmasks TXMASKI bit 6).
+#[test]
+fn trigger_number_selects_hardware_thread() {
+    let mut irq = SystemIrqController::new();
+    irq.write32(0x0482_2788, 6).unwrap(); // IRQ 81 = bank 2, index 17
+    irq.write32(0x0482_0040, 1 << 17).unwrap();
+    irq.trigger(81);
+    let mut t = threads();
+    assert_eq!(irq.deliver(&mut t), 1);
+    assert_eq!(t[2].regs.tr[2], 1 << 6);
+    assert_eq!(t[0].regs.tr[2], 0);
+}
+
+// Disabled or unrouted sources are not delivered; pending is write-1-to-clear.
+#[test]
+fn disabled_irq_is_not_delivered_and_ack_clears() {
+    let mut irq = SystemIrqController::new();
+    irq.write32(0x0482_0748, 4).unwrap(); // IRQ 9
+    irq.trigger(9);
+    let mut t = threads();
+    assert_eq!(irq.deliver(&mut t), 0);
+    assert_ne!(irq.read32(0x0482_0010).unwrap() & (1 << 9), 0);
+    irq.set_level(9, false);
+    irq.write32(0x0482_0010, 1 << 9).unwrap();
+    assert_eq!(irq.read32(0x0482_0010).unwrap() & (1 << 9), 0);
 }

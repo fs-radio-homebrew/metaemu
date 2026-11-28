@@ -287,7 +287,7 @@ fn run_flash(
         let mut v: Vec<_> = p.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
         println!("Hottest PCs:");
-        for ((t, pc), n) in v.iter().take(25) {
+        for ((t, pc), n) in v.iter().take(std::env::var("METAEMU_PROFILE_N").ok().and_then(|s| s.parse().ok()).unwrap_or(25)) {
             let w = cpu.memory.read32(*pc).unwrap_or(0);
             let name = metaemu_core::isa::lookup(w).map(|t| t.name).unwrap_or("?");
             println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
