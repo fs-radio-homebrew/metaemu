@@ -339,3 +339,17 @@ device model raises those IRQs yet, and no SPI/OLED or ROM UART activity occurs.
 - HW 81 (logical 77): error interrupt of the class-20 port (+0x88 per channel).
 - Second-level enable: 0x02000070 + (irq/32)*4 (system block, class 24).
 Tool: `metaemu-core/examples/tracecall.rs <flash> <max> <pc,...>` (TC_DUMP=addr:len).
+
+### Probe result: bare IRQ pulses do not unblock boot
+`examples/irqprobe.rs` (pulse each line once) and `examples/irqdrive.rs` (pulse
+one line periodically) were run on the 0037 flash. Pulsing a HW line (9, 37, 38
+or 81) makes its ISR run once (+130..270 new PCs, the driver path), then the
+coverage plateaus with no further progress. The ISRs read the device status
+register (0x0200100C + ch*0x20 for the class-20 port), find it 0, treat the
+interrupt as spurious and return without posting the event the blocked task
+waits for. The logical numbers (5, 33, 34, 77) do nothing: only the routed HW
+lines (logical+4) are enabled.
+Conclusion: the core is in the normal MEOS idle waiting for *device data*, not
+for a bare interrupt. Unblocking requires modelling a device that presents real
+data (e.g. a message on the class-20 port, or an SCB/I2C transaction result),
+not synthetic IRQs.
