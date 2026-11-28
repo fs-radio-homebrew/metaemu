@@ -360,3 +360,18 @@ The class-20/43 ports (0x02017000 / 0x02019000) are Frontier Streaming Bus
 The blocked boot task waits for a real FSB message, not a bare interrupt.
 Full write-up (handler cross-reference, register layout, message types, next
 step): see docs/FSB.md.
+
+### Memory inspection: the FSB channels are never opened before the stall
+`examples/fsbdump.rs` (dump channel regs + context RAM) and
+`examples/idlepcs.rs` (dump idle PCs) were added. Findings on the 0037 flash:
+- `tracecall` shows `IRQ_ATTACH` registers the FSB ISRs with contexts
+  0xB00CC108 (class-20, base 0x02017000) and 0xB00CC2C4 (class-43, base
+  0x02019000), but the channel factory `0x800317b8`, `0x80037fe0` (config),
+  `0x800381a8` (enable) and `0x800380d4` (ack) are **never called** during the
+  2M-instruction boot.
+- The contexts exist but `+0x0c` (callback) and `+0x150` (channel) are still 0;
+  the channel-engine registers are all 0.
+So the boot stalls **before** any FSB channel is opened; the blocked task is not
+yet waiting on an FSB message. The next RE step is to find which earlier driver
+init blocks (the SCB/I2C port 0 at 0x02045400, IRQ 9, is the prime suspect) by
+tracing the last driver call before the idle loop.
