@@ -375,3 +375,22 @@ So the boot stalls **before** any FSB channel is opened; the blocked task is not
 yet waiting on an FSB message. The next RE step is to find which earlier driver
 init blocks (the SCB/I2C port 0 at 0x02045400, IRQ 9, is the prime suspect) by
 tracing the last driver call before the idle loop.
+
+### Root-cause of the boot stall (memory + trace evidence)
+- Only 5 IRQ_ATTACH calls happen (2x SCB/I2C port0 IRQ5, FSB IRQ33/34/77);
+  after ~40k instructions no further driver/device activity occurs.
+- Both hardware threads end in the MEOS idle: T0 in the TBI wait (0x80022808),
+  T2 in the scheduler loop (0x80021E8C..0x80021EA0) polling the ready queue
+  (empty). No task is runnable and no event arrives.
+- Injecting FSB frames (IRQ 37/38) or the SCB IRQ (9) runs the ISR once
+  (+145..270 PCs) but no task wakes; T0 returns to idle, T2 does not move.
+- The FSB channels are never opened (factory 0x800317b8 never called), so the
+  stall is *before* the audio/FSB subsystem starts, not a missing FSB message.
+- Idle-PC distribution: kernel 0x800xxxxx, drivers 0xB00xxxxx, app 0xB03xxxxx;
+  **no code in the audio region 0xB04xxxxx-0xB05xxxxx runs**. Per the 0286
+  BOOT_MAIN.md order (MEOS -> audioSyncInit -> spotifyInit -> audioInitialise ->
+  USB -> device registry), the 0037 boot stops before audio subsystem init.
+Conclusion: the missing piece is whatever gates the transition from the
+device/driver init (done) to application/audio init (not started). Next: trace
+the 0037 main (0xB040B258-equivalent) and the boot_flag/device-registry calls to
+find the blocking condition.
