@@ -488,3 +488,16 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   after driver init) and what it waits on; likely the kernel is waiting for a
   device/event before creating the application task, or the 0037 main entry
   differs from 0286 and must be located in the 0037 image.
+
+### __libc_start runs on T0; main 0037 (0xB0375070) never reached
+- 0x8001A8D8 (__libc_start) runs on T0 (insn 27), then init thunk 0x8003D2E8
+  (T0 insn 447) / 0x8003D2E0 (T0 insn 58). After the init thunks, T0 does not
+  return to the 0037 main (0xB0375070, the return address) — it enters the
+  kernel. T2 likewise enters the kernel after its init.
+- The 0037 main (0xB0375070) and 0286-style main (0xB040B258) are never
+  executed; no application/audio task is created (thread_create never called).
+- So the 0037 boot reaches the kernel after __libc_start/init thunks but never
+  runs the application main. The kernel is not creating the application task.
+  Next: find where the 0037 kernel should create the application task (the
+  main 0xB0375070) — likely a kernel init that is stuck or a missing device
+  event before the task is spawned.
