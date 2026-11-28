@@ -258,6 +258,8 @@ dependencies = [
  "log",
  "metaemu-core",
  "sdl3",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

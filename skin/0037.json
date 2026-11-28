@@ -1,0 +1,161 @@
+{
+  "id": "0037",
+  "source_file": "0037.png",
+  "type": "panel",
+  "description": "",
+  "dimensions": {
+    "width": 800,
+    "height": 514
+  },
+  "pixel_mode": "RGB",
+  "normalized_size": {
+    "width": 800,
+    "height": 514
+  },
+  "key_mapping": {
+    "escape": 1,
+    "f1": 16,
+    "f2": 17,
+    "f3": 18,
+    "f4": 19,
+    "f5": 20,
+    "m": 32,
+    "i": 33,
+    "backspace": 34,
+    "up": 48,
+    "down": 49,
+    "left": 50,
+    "right": 51,
+    "return": 52,
+    "space": 52,
+    "equals": 64,
+    "-": 65,
+    "mute": 66,
+    "pageup": 128,
+    "pagedown": 129,
+    "insert": 130
+  },
+  "buttons": [
+    {
+      "button_id": "Power",
+      "keycode": "escape",
+      "description": ""
+    },
+    {
+      "button_id": "Preset1",
+      "keycode": "f1",
+      "description": ""
+    },
+    {
+      "button_id": "Preset2",
+      "keycode": "f2",
+      "description": ""
+    },
+    {
+      "button_id": "Preset3",
+      "keycode": "f3",
+      "description": ""
+    },
+    {
+      "button_id": "Preset4",
+      "keycode": "f4",
+      "description": ""
+    },
+    {
+      "button_id": "Preset5",
+      "keycode": "f5",
+      "description": ""
+    },
+    {
+      "button_id": "Menu",
+      "keycode": "m",
+      "description": ""
+    },
+    {
+      "button_id": "Info",
+      "keycode": "i",
+      "description": ""
+    },
+    {
+      "button_id": "Back",
+      "keycode": "backspace",
+      "description": ""
+    },
+    {
+      "button_id": "Up",
+      "keycode": "up",
+      "description": ""
+    },
+    {
+      "button_id": "Down",
+      "keycode": "down",
+      "description": ""
+    },
+    {
+      "button_id": "Left",
+      "keycode": "left",
+      "description": ""
+    },
+    {
+      "button_id": "Right",
+      "keycode": "right",
+      "description": ""
+    },
+    {
+      "button_id": "Select",
+      "keycode": "return",
+      "description": ""
+    },
+    {
+      "button_id": "Select",
+      "keycode": "space",
+      "description": ""
+    },
+    {
+      "button_id": "VolumeUp",
+      "keycode": "equals",
+      "description": ""
+    },
+    {
+      "button_id": "VolumeDown",
+      "keycode": "-",
+      "description": ""
+    },
+    {
+      "button_id": "Mute",
+      "keycode": "mute",
+      "description": ""
+    },
+    {
+      "button_id": "EncoderCw",
+      "keycode": "pageup",
+      "description": ""
+    },
+    {
+      "button_id": "EncoderCcw",
+      "keycode": "pagedown",
+      "description": ""
+    },
+    {
+      "button_id": "EncoderPress",
+      "keycode": "insert",
+      "description": ""
+    }
+  ],
+  "rotary_buttons": [],
+  "volume_up_keycode": 64,
+  "volume_down_keycode": 65,
+  "mute_keycode": 66,
+  "encoder_cw_keycode": 128,
+  "encoder_ccw_keycode": 129,
+  "encoder_press_keycode": 130,
+  "return_keycode": 52,
+  "space_keycode": 53,
+  "insert_keycode": 131,
+  "display_region": {
+    "x0": 0.348,
+    "y0": 0.177,
+    "x1": 0.647,
+    "y1": 0.389
+  }
+}

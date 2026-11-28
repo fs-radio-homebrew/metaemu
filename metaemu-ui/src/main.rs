@@ -93,9 +93,10 @@ impl EmulatorApp {
 
         let canvas = window.into_canvas();
 
-        // Load the skin (reference photo) after the canvas exists.
+        // Load the skin after the canvas exists. `skin_path` is the `<id>.json`
+        // metadata file; the background image comes from its `source_file`.
         let skin = match skin_path {
-            Some(p) => Some(Skin::load(&p)?),
+            Some(p) => Some(Skin::load_from_json(&p)?),
             None => None,
         };
 
@@ -329,18 +330,61 @@ fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
 
-    // Optional skin image (reference photo) via --skin <path>.
-    let mut skin_path: Option<String> = None;
+    // Optional skin via --skin <id> (e.g. --skin 0286). The emulator looks for
+    // the metadata file <id>.json inside the skin directory; the background
+    // image is taken from the JSON's `source_file` field. Search order:
+    //   1. METAEMU_SKIN_DIR, if set
+    //   2. <exe_dir>/skin/   (next to the executable)
+    //   3. <cwd>/skin/       (current working directory)
+    let mut skin_id: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         if a == "--skin" {
-            skin_path = it.next().cloned();
+            skin_id = it.next().cloned();
         } else {
             positional.push(a.clone());
         }
     }
     let args: Vec<String> = std::iter::once(String::new()).chain(positional).collect();
+
+    // Resolve the skin id to its <id>.json metadata path.
+    let skin_path: Option<String> = match skin_id {
+        None => None,
+        Some(id) => {
+            let id = id.trim().replace('\\', "").replace('/', "");
+            // Candidate skin directories, in priority order.
+            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(dir) = std::env::var("METAEMU_SKIN_DIR") {
+                dirs.push(std::path::PathBuf::from(dir));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    dirs.push(parent.join("skin"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                dirs.push(cwd.join("skin"));
+            }
+
+            let mut found: Option<String> = None;
+            for dir in &dirs {
+                let json = dir.join(format!("{id}.json"));
+                if json.exists() {
+                    found = Some(json.to_string_lossy().into_owned());
+                    break;
+                }
+            }
+            if found.is_none() {
+                eprintln!(
+                    "Skin '{id}' not found. Searched for {id}.json in: {}",
+                    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+                );
+                std::process::exit(1);
+            }
+            found
+        }
+    };
 
     // Determine boot mode from arguments
     let (boot_mode, path, scale) = if args.len() > 1 {

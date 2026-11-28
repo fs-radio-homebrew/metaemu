@@ -133,6 +133,13 @@ cp "$SDL3_DIR/lib/SDL3.dll" "$DIST_DIR"/ 2>/dev/null || true
 # Copy SDL3_image.dll if exists
 cp "$SDL3_DIR/lib/SDL3_image.dll" "$DIST_DIR"/ 2>/dev/null || true
 
+# Copy normalized skins into $DIST_DIR/skin
+if [[ -d "$PROJECT_DIR/skin" ]]; then
+    mkdir -p "$DIST_DIR/skin"
+    cp -r "$PROJECT_DIR/skin/"* "$DIST_DIR/skin/" 2>/dev/null || true
+fi
+
+
 echo ""
 echo "Distribution package: $DIST_DIR"
 ls -la "$DIST_DIR"
