@@ -330,3 +330,12 @@ device model raises those IRQs yet, and no SPI/OLED or ROM UART activity occurs.
    (0x04000000 receives the handler addresses during IRQ_ATTACH) and what the
    blocked tasks wait for.
 2. Model those devices from their driver code, without synthesizing data.
+
+### IRQ sources identified (see sdk/docs/IRQ_MAP.md, section "Core 0037")
+- HW 9 (logical 5): SCB/I2C port 0 at 0x02045400.
+- HW 37 / 38 (logical 33 / 34): message receive from the class-20 / class-43
+  ports (0x02017000 / 0x02019000); channel status at 0x0200100C + ch*0x20,
+  data at 0x02001000 + ch*0x20. FSB audio messages from the media co-processor.
+- HW 81 (logical 77): error interrupt of the class-20 port (+0x88 per channel).
+- Second-level enable: 0x02000070 + (irq/32)*4 (system block, class 24).
+Tool: `metaemu-core/examples/tracecall.rs <flash> <max> <pc,...>` (TC_DUMP=addr:len).
