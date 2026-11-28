@@ -433,3 +433,15 @@ device-registry entry) must be provided to take the audio branch.
 So the 0037 main is stuck in a pre-audio init loop around 0xB0375220..0x0375318;
 audioInitialise (0xB041508C) is never reached. Next: identify the device/service
 the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
+
+### T2 is not halted; it loops in the pre-audio main
+- `t2trace` (unique T2 PCs): T2 executes ~1.39M unique PCs (kernel 0x800,
+  app 0xB03B5x, drivers) and ends in the kernel region 0x800329xx; it is
+  **running**, not halted.
+- Even with 10M instructions, T2 never reaches 0xB0375340 (the post-0x0375318
+  audio/device init chain) nor audioInitialise (0xB041508C).
+- So the 0037 main (T2) loops in 0xB0375220..0xB0375318 (calling 0xB03751B4 ->
+  0xB03B7258 three times, then returning) and never advances to the audio init.
+  The loop is a wait/poll in the pre-audio main; the condition to exit it is the
+  missing piece. Next: identify what 0xB03751B4 / 0xB03B7258 poll (a device
+  ready bit, a queue, or a flag) so the main can proceed.
