@@ -501,3 +501,16 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   Next: find where the 0037 kernel should create the application task (the
   main 0xB0375070) — likely a kernel init that is stuck or a missing device
   event before the task is spawned.
+
+### 0037 main located: FUN_b0375274 (from unpack/ram_0037/functions.tsv)
+- The 0037 application main is FUN_b0375274 (636 bytes, in 0xB0375xxx), not the
+  0286 main 0xB040B258. It does the pre-audio init (code/timer at 0xB07CCE18,
+  name 0xB06C0D7) and then reads [A1GbP+0x7974]; the flag stays 0, so it loops
+  in 0xB0375220..0xB0375318 and never reaches the audio init.
+- The flag [A1GbP+0x7974] is set by 0xB0379xxx (via 0xc3a5c -> 0xB0438CA8, a
+  queue/timer init that does not complete in the emulator).
+- The 0037 image has no 0xB040Bxxx/0xB0415xxx functions (the 0286 audio/main
+  region does not exist at those addresses); the 0037 layout differs. Use
+  unpack/ram_0037/functions.tsv + vs0286.tsv for 0037 function identification.
+- Next: model what 0xB0438CA8 (the queue/timer init) waits on so [A1GbP+0x7974]
+  is set and FUN_b0375274 proceeds to the audio init.
