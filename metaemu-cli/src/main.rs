@@ -198,6 +198,12 @@ fn run_core(
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
+    if let Some((pc, log)) = &cpu.pc_write_log {
+        eprintln!("writes at {:08x}: {}", pc, log.len());
+        let mut last = 0u64;
+        for &(n, a, v) in log.iter().take(40) { eprintln!("  +{} insns [{:08x}] <- {:08x}", n - last, a, v); last = n; }
+    }
 
     Ok(())
 }
@@ -286,6 +292,12 @@ fn run_flash(
             let name = metaemu_core::isa::lookup(w).map(|t| t.name).unwrap_or("?");
             println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
         }
+    }
+    if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
+    if let Some((pc, log)) = &cpu.pc_write_log {
+        eprintln!("writes at {:08x}: {}", pc, log.len());
+        let mut last = 0u64;
+        for &(n, a, v) in log.iter().take(40) { eprintln!("  +{} insns [{:08x}] <- {:08x}", n - last, a, v); last = n; }
     }
 
     Ok(())

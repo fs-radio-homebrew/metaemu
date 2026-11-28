@@ -145,6 +145,13 @@ pub struct MetaCpu {
     pub mmio_regs: HashMap<u32, u32>,
     /// Simulated microseconds skipped while all threads were idle.
     pub idle_us: u64,
+    idle_skip_pause: u32,
+    /// (pc, vector) of ROM calls, for HLE development (METAEMU_ROM_TRACE=1).
+    pub rom_trace: Vec<(u32, u32)>,
+    /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
+    pub stop_rom: Option<u32>,
+    /// Write log for a PC (METAEMU_TRACE_PC=hex): "pc: addr <- value".
+    pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
 }
 
 fn sext(v: u32, bits: u32) -> i32 { ((v << (32 - bits)) as i32) >> (32 - bits) }
@@ -185,9 +192,22 @@ impl MetaCpu {
             profile: std::env::var("METAEMU_PROFILE").ok().map(|_| HashMap::new()),
             mmio_regs: HashMap::new(),
             idle_us: 0,
+            idle_skip_pause: 0,
+            rom_trace: Vec::new(),
+            pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
+            stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
     }
 
+    pub fn uart_report(&self) -> String {
+        let mut counts: HashMap<(u32, u32), u64> = HashMap::new();
+        for &(pc, v) in &self.rom_trace { *counts.entry((pc, v)).or_insert(0) += 1; }
+        let mut v: Vec<_> = counts.into_iter().collect();
+        v.sort_by_key(|((pc, _), _)| *pc);
+        let mut s = String::new();
+        for ((pc, vec), n) in v { s.push_str(&format!("ROM {:08X} vec={:08X} x{}\n", pc, vec, n)); }
+        s
+    }
     pub fn active_regs(&mut self) -> &mut RegisterFile { &mut self.threads[self.active_thread as usize].regs }
     pub fn active_regs_ref(&self) -> &RegisterFile { &self.threads[self.active_thread as usize].regs }
 
@@ -220,6 +240,7 @@ impl MetaCpu {
     /// Returns Some(new_pc) when the write targets the PC.
     fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
         let n = (no & 31) as usize;
+        let t = self.active_thread;
         let r = self.active_regs();
         match unit {
             U_D0 => r.d0[n] = v, U_D1 => r.d1[n] = v,
@@ -230,7 +251,7 @@ impl MetaCpu {
             U_TR => match n & 7 {
                 // TXSTAT / TXSTATI: write 1 to acknowledge (clear) a trigger.
                 // A kick trigger stays set while further kicks are pending.
-                0 => { r.tr[0] &= !v; if v & 2 != 0 && r.kicks > 0 { r.kicks -= 1; } if r.kicks > 0 { r.tr[0] |= 2; } }
+                0 => { let old = r.kicks; r.tr[0] &= !v; r.kicks = r.kicks.saturating_sub(v & 0xFFFF); if r.kicks > 0 { r.tr[0] |= 2; } { debug!("T{} ack TXSTAT {:#x} kicks {}->{}", t, v, old, r.kicks); } }
                 2 => { r.tr[2] &= !v; if v & 2 != 0 && r.kicks_i > 0 { r.kicks_i -= 1; } if r.kicks_i > 0 { r.tr[2] |= 2; } }
                 4 | 6 => {}
                 k => r.tr[k] = v,
@@ -266,8 +287,8 @@ impl MetaCpu {
         if a & 0xFFFF_0FF7 != 0x0480_0800 || (a >> 12) & 0xF >= NUM_HW_THREADS as u32 { return false; }
         let r = &mut self.threads[((a >> 12) & 0xF) as usize].regs;
         let n = v & 0xFFFF;
-        if a & 8 != 0 { r.kicks_i += n; if r.kicks_i > 0 { r.tr[2] |= 2; } }
-        else { r.kicks += n; if r.kicks > 0 { r.tr[0] |= 2; } }
+        if a & 8 != 0 { r.kicks_i += n; if r.kicks_i > 0 { r.tr[2] |= 2; } r.waiting = false; }
+        else { r.kicks += n; if r.kicks > 0 { r.tr[0] |= 2; } r.waiting = false; }
         true
     }
     fn ld8(&mut self, a: u32) -> Result<u32, String> {
@@ -306,7 +327,20 @@ impl MetaCpu {
         match self.memory.write8(a, v as u8) { Ok(()) => Ok(()), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, Some(v)); Ok(()) } Err(e) => Err(e.to_string()) }
     }
     fn st32(&mut self, a: u32, v: u32) -> Result<(), String> {
+        if let Some((pc, log)) = self.pc_write_log.as_mut() { if *pc == self.threads[self.active_thread as usize].regs.pc { log.push((self.instruction_count, a, v)); } }
         if self.kick_write(a, v) { return Ok(()); }
+        // Scheduler kick: *(0x04000100)=0 clears it; *sched->hwRegs=1 (a CT
+        // register of some thread) raises the kick trigger on that thread.
+        if a == 0x0400_0100 {
+            self.mmio_regs.insert(a, v);
+            // Read by the TBI restore path as "wakeup": set once a switch completed.
+            if v == 0 {
+                if let Some(s) = self.memory.read32(self.active_regs_ref().gbp() - 108).ok().and_then(|p| self.memory.read32(p).ok()) {
+                    let _ = self.memory.write32(s + 0xC, 1);
+                }
+            }
+            return Ok(());
+        }
         if let Some((t, r)) = Self::uct_reg(a) {
             let saved = self.active_thread;
             self.active_thread = t as u8;
@@ -376,6 +410,13 @@ impl MetaCpu {
             }
         }
         if (crate::hle::ROM_BASE..crate::hle::ROM_END).contains(&pc) {
+            let vec = self.memory.read32(0x8001_0000 + (pc - crate::hle::ROM_BASE) / 4).unwrap_or(0);
+            if self.stop_rom == Some(vec) {
+                self.last_fault = Some(Fault { pc, insn: 0, what: format!("stop before ROM vector {:#x}", vec) });
+                self.stop_reason = StopReason::Breakpoint;
+                return Ok(self.stop_reason);
+            }
+            if std::env::var("METAEMU_ROM_TRACE").is_ok() { self.rom_trace.push((pc, vec)); }
             if let Err(what) = self.hle_rom(pc) {
                 self.last_fault = Some(Fault { pc, insn: 0, what });
                 self.stop_reason = StopReason::Exception(ExceptionKind::IllegalInstruction);
@@ -445,8 +486,13 @@ impl MetaCpu {
     /// When every running thread is blocked waiting for a trigger, jump the
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
-        let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| t.regs.waiting);
+        let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
+            let r = &t.regs;
+            r.waiting && !(r.istat && r.tr[2] == 0)
+        });
         if !all_blocked { return; }
+        if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
+        self.idle_skip_pause = 2;
         let next = self.threads.iter().filter(|t| t.running).flat_map(|t| {
             let r = &t.regs;
             let mut v = vec![];
@@ -462,7 +508,8 @@ impl MetaCpu {
 
     /// Takes a pending interrupt-level trigger on the active thread.
     fn check_triggers(&mut self) {
-        let r = &mut self.threads[self.active_thread as usize].regs;
+        let me = self.active_thread as usize;
+        let r = &mut self.threads[me].regs;
         // ASSUME: background HALT (bit 2) is not maskable.
         let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
         if r.istat || pend == 0 { return; }
@@ -477,6 +524,12 @@ impl MetaCpu {
     fn schedule(&mut self) {
         if self.slice_left > 0 { self.slice_left -= 1; return; }
         self.slice_left = self.timeslice;
+        // EXPERIMENTAL: kick-first arbitration. The full hardware priority
+        // (kick, external triggers, TXPOLL bitmap) is still being verified.
+        if let Some(n) = (0..NUM_HW_THREADS).find(|&n| {
+            let t = &self.threads[n];
+            t.running && !t.halted && (t.regs.tr[0] & t.regs.tr[1] & 2 != 0 || t.regs.tr[2] & t.regs.tr[3] & 2 != 0)
+        }) { self.active_thread = n as u8; return; }
         for i in 1..=NUM_HW_THREADS {
             let n = (self.active_thread as usize + i) % NUM_HW_THREADS;
             if self.threads[n].running && !self.threads[n].halted { self.active_thread = n as u8; return; }
