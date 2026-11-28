@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 mod oled;
 mod input;
 mod debug;
+mod skin;
 
 use oled::{OledDisplay, SharedOled, OLED_WIDTH, OLED_HEIGHT};
 use input::{InputHandler, SharedInput};
 use debug::DebugOverlay;
+use skin::Skin;
 
 /// Boot mode
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +41,8 @@ pub struct EmulatorApp {
     instruction_budget: u64,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
+    /// Optional skin: reference photo background with the OLED overlaid.
+    skin: Option<Skin>,
 }
 
 impl EmulatorApp {
@@ -58,7 +62,18 @@ impl EmulatorApp {
         Self::new_internal(cpu, scale)
     }
 
+    /// Create from raw flash dump (AT45DB) with a skin background.
+    pub fn new_flash_skin(flash_path: PathBuf, scale: u32, skin_path: String) -> anyhow::Result<Self> {
+        let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
+        let cpu = create_cpu_from_flash(flash_str)?;
+        Self::new_internal_skin(cpu, scale, Some(skin_path))
+    }
+
     fn new_internal(cpu: MetaCpu, scale: u32) -> anyhow::Result<Self> {
+        Self::new_internal_skin(cpu, scale, None)
+    }
+
+    fn new_internal_skin(cpu: MetaCpu, scale: u32, skin_path: Option<String>) -> anyhow::Result<Self> {
         // Initialize SDL
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
@@ -77,6 +92,12 @@ impl EmulatorApp {
             .build()?;
 
         let canvas = window.into_canvas();
+
+        // Load the skin (reference photo) after the canvas exists.
+        let skin = match skin_path {
+            Some(p) => Some(Skin::load(&p)?),
+            None => None,
+        };
 
         // OLED display
         let oled_display = OledDisplay::new(scale);
@@ -109,6 +130,7 @@ impl EmulatorApp {
             last_frame: Instant::now(),
             instruction_budget: 0,
             canvas,
+            skin,
         })
     }
 
@@ -256,6 +278,12 @@ impl EmulatorApp {
     }
 
     fn render(&mut self) -> anyhow::Result<()> {
+        let (win_w, win_h) = self.canvas.output_size()?;
+
+        if self.skin.is_some() {
+            return self.render_skin(win_w, win_h);
+        }
+
         // Clear background
         self.canvas.set_draw_color(Color::RGB(30, 30, 40));
         self.canvas.clear();
@@ -276,12 +304,43 @@ impl EmulatorApp {
         self.canvas.present();
         Ok(())
     }
+
+    /// Render the reference photo background with the OLED overlaid on the
+    /// display area, plus the debug overlay in the corner.
+    fn render_skin(&mut self, win_w: u32, win_h: u32) -> anyhow::Result<()> {
+        self.canvas.set_draw_color(Color::RGB(0, 0, 0));
+        self.canvas.clear();
+
+        let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
+        let dst = self.skin.as_ref().unwrap().display_rect(bg);
+        self.oled_display.render_into(&mut self.canvas, dst)?;
+
+        if self.debug_overlay.is_visible() {
+            self.debug_overlay.render(&mut self.canvas, &self.cpu)?;
+        }
+
+        self.canvas.present();
+        Ok(())
+    }
 }
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
 
     let args: Vec<String> = std::env::args().collect();
+
+    // Optional skin image (reference photo) via --skin <path>.
+    let mut skin_path: Option<String> = None;
+    let mut positional: Vec<String> = Vec::new();
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--skin" {
+            skin_path = it.next().cloned();
+        } else {
+            positional.push(a.clone());
+        }
+    }
+    let args: Vec<String> = std::iter::once(String::new()).chain(positional).collect();
 
     // Determine boot mode from arguments
     let (boot_mode, path, scale) = if args.len() > 1 {
@@ -329,10 +388,17 @@ fn main() -> anyhow::Result<()> {
     println!("  Insert     - Encoder Press");
     println!("  Mouse wheel- Encoder");
     println!("  Mouse drag - Encoder");
+    println!("\nSkin mode:  --skin <image.png>   (overlay OLED on the reference photo)");
+    println!("            METAEMU_SKIN_RECT=x0,y0,x1,y1  (display fractions 0..1)");
 
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
-        BootMode::FlashDump => EmulatorApp::new_flash(path, scale)?,
+        BootMode::FlashDump => {
+            match skin_path {
+                Some(skin) => EmulatorApp::new_flash_skin(path, scale, skin)?,
+                None => EmulatorApp::new_flash(path, scale)?,
+            }
+        }
     };
     app.run()?;
 

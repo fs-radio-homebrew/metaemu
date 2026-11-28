@@ -45,6 +45,8 @@ impl DebugOverlay {
         self.visible = !self.visible;
     }
 
+    pub fn is_visible(&self) -> bool { self.visible }
+
     pub fn handle_key(&mut self, key: sdl3::keyboard::Keycode) {
         match key {
             sdl3::keyboard::Keycode::F1 => self.show_registers = !self.show_registers,
