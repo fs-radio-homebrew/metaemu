@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+
+# Downloaded SDL dependencies, runtime captures and build packages
+/deps/
+/dist/
+/doc/roberts_istream2/
+
+# Local runtime/debug artifacts
+*.bin
+*.BIN
+*.isu
+*.log

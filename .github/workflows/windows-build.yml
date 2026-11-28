@@ -1,0 +1,165 @@
+name: Windows Cross-Compilation
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'metaemu/**'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'metaemu/**'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Build mode'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build-windows:
+    name: Build Windows (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target:
+          - x86_64-pc-windows-gnu
+          # - i686-pc-windows-gnu  # Uncomment for 32-bit
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            metaemu/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Download SDL3 for Windows
+        run: |
+          mkdir -p deps/sdl3-windows
+          SDL3_URL="https://github.com/libsdl-org/SDL/releases/download/release-3.2.4/SDL3-devel-3.2.4-mingw.zip"
+          wget -q -O /tmp/sdl3.zip "$SDL3_URL"
+          unzip -q -o /tmp/sdl3.zip -d deps/sdl3-windows
+          EXTRACTED=$(find deps/sdl3-windows -maxdepth 1 -type d -name "SDL3-*mingw*" | head -1)
+          if [[ -n "$EXTRACTED" && "$EXTRACTED" != "deps/sdl3-windows" ]]; then
+            mv "$EXTRACTED"/* deps/sdl3-windows/
+            rmdir "$EXTRACTED"
+          fi
+
+      - name: Configure cargo for cross-compilation
+        run: |
+          mkdir -p metaemu/.cargo
+          cat > metaemu/.cargo/config.toml << EOF
+          [target.${{ matrix.target }}]
+          linker = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
+          ar = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-ar' || 'i686-w64-mingw32-ar' }}"
+
+          [env]
+          PKG_CONFIG_ALLOW_CROSS = "1"
+          PKG_CONFIG_PATH = "${{ github.workspace }}/metaemu/deps/sdl3-windows/lib/pkgconfig"
+          CC_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
+          CXX_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-g++' || 'i686-w64-mingw32-g++' }}"
+          AR_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-ar' || 'i686-w64-mingw32-ar' }}"
+          CARGO_TARGET_${{ matrix.target.replace('-', '_').upper() }}_LINKER = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
+          EOF
+
+      - name: Build metaemu-core
+        working-directory: metaemu
+        run: cargo build --target ${{ matrix.target }} --release -p metaemu-core
+
+      - name: Build metaemu-cli
+        working-directory: metaemu
+        run: cargo build --target ${{ matrix.target }} --release -p metaemu-cli
+
+      - name: Build metaemu-ui
+        working-directory: metaemu
+        run: cargo build --target ${{ matrix.target }} --release -p metaemu-ui
+
+      - name: Copy SDL3.dll to output
+        run: |
+          BUILD_DIR="${{ github.workspace }}/metaemu/target/${{ matrix.target }}/release"
+          cp deps/sdl3-windows/lib/SDL3.dll "$BUILD_DIR/"
+          cp deps/sdl3-windows/lib/SDL3_image.dll "$BUILD_DIR/" 2>/dev/null || true
+
+      - name: Test with Wine
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: |
+          sudo apt-get install -y wine64
+          cd ${{ github.workspace }}/metaemu/target/${{ matrix.target }}/release
+          wine metaemu-cli.exe --help || true
+          wine metaemu-cli.exe run0037 --map ../../../unpack/ram_0037/map.json --max-instr 100 2>&1 | head -30 || true
+
+      - name: Create distribution package
+        run: |
+          BUILD_DIR="${{ github.workspace }}/metaemu/target/${{ matrix.target }}/release"
+          DIST_DIR="${{ github.workspace }}/dist/${{ matrix.target }}"
+          mkdir -p "$DIST_DIR"
+          cp "$BUILD_DIR"/metaemu-cli.exe "$DIST_DIR"/ 2>/dev/null || true
+          cp "$BUILD_DIR"/metaemu-ui.exe "$DIST_DIR"/ 2>/dev/null || true
+          cp "$BUILD_DIR"/SDL3.dll "$DIST_DIR"/ 2>/dev/null || true
+          cp "$BUILD_DIR"/SDL3_image.dll "$DIST_DIR"/ 2>/dev/null || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: metaemu-${{ matrix.target }}
+          path: dist/${{ matrix.target }}/
+          retention-days: 30
+
+  # Native Linux build for comparison
+  build-linux:
+    name: Build Linux (native)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install SDL3 development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl3-dev libsdl3-image-dev
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            metaemu/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build all (Linux)
+        working-directory: metaemu
+        run: cargo build --release --workspace
+
+      - name: Test CLI
+        working-directory: metaemu
+        run: |
+          cargo run --bin metaemu-cli -- run0037 --map ../unpack/ram_0037/map.json --max-instr 100 2>&1 | head -30

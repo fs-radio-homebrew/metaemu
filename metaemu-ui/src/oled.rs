@@ -1,0 +1,242 @@
+use sdl3::pixels::Color;
+use sdl3::rect::Rect;
+use sdl3::render::Canvas;
+use sdl3::video::Window;
+use std::sync::{Arc, Mutex};
+
+/// OLED Display: 128x64 monochrome (1bpp)
+/// Scaled by integer factor for visibility
+pub const OLED_WIDTH: u32 = 128;
+pub const OLED_HEIGHT: u32 = 64;
+pub const OLED_STRIDE: u32 = OLED_WIDTH / 8; // 16 bytes per row
+pub const OLED_BUFFER_SIZE: usize = (OLED_WIDTH * OLED_HEIGHT / 8) as usize;
+
+pub struct OledDisplay {
+    /// 1bpp framebuffer: 128x64 = 1024 bytes
+    framebuffer: Vec<u8>,
+    /// Scale factor (1x, 2x, 3x, 4x)
+    scale: u32,
+    /// Dirty flag for optimized updates
+    dirty: bool,
+    /// Inverted colors (white on black vs black on white)
+    inverted: bool,
+    /// Pre-rendered pixel buffer for fast rendering
+    pixel_buffer: Vec<Color>,
+}
+
+impl OledDisplay {
+    pub fn new(scale: u32) -> Self {
+        let scaled_w = OLED_WIDTH * scale;
+        let scaled_h = OLED_HEIGHT * scale;
+        Self {
+            framebuffer: vec![0u8; OLED_BUFFER_SIZE],
+            scale,
+            dirty: true,
+            inverted: false,
+            pixel_buffer: vec![Color::BLACK; (scaled_w * scaled_h) as usize],
+        }
+    }
+
+    /// Get mutable reference to framebuffer for CPU writes
+    pub fn framebuffer_mut(&mut self) -> &mut [u8] {
+        self.dirty = true;
+        &mut self.framebuffer
+    }
+
+    /// Get immutable reference to framebuffer
+    pub fn framebuffer(&self) -> &[u8] {
+        &self.framebuffer
+    }
+
+    /// Clear the display
+    pub fn clear(&mut self) {
+        self.framebuffer.fill(0);
+        self.dirty = true;
+    }
+
+    /// Set a single pixel (x, y) - column major for SSD1309 compatibility
+    pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
+        if x >= OLED_WIDTH || y >= OLED_HEIGHT {
+            return;
+        }
+        let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
+        let bit = 7 - (y % 8) as usize; // Column-major: bit 7 = top of page
+        if on {
+            self.framebuffer[byte_idx] |= 1 << bit;
+        } else {
+            self.framebuffer[byte_idx] &= !(1 << bit);
+        }
+        self.dirty = true;
+    }
+
+    /// Get pixel value
+    pub fn get_pixel(&self, x: u32, y: u32) -> bool {
+        if x >= OLED_WIDTH || y >= OLED_HEIGHT {
+            return false;
+        }
+        let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
+        let bit = 7 - (y % 8) as usize;
+        (self.framebuffer[byte_idx] >> bit) & 1 != 0
+    }
+
+    /// Write a byte to a specific page/column (SSD1309 style)
+    pub fn write_page_byte(&mut self, page: u32, column: u32, data: u8) {
+        if page >= 8 || column >= OLED_WIDTH {
+            return;
+        }
+        let byte_idx = page as usize * OLED_STRIDE as usize + column as usize;
+        self.framebuffer[byte_idx] = data;
+        self.dirty = true;
+    }
+
+    /// Toggle inverted mode
+    pub fn set_inverted(&mut self, inverted: bool) {
+        self.inverted = inverted;
+        self.dirty = true;
+    }
+
+    /// Update pixel buffer from framebuffer (call when dirty)
+    fn update_pixel_buffer(&mut self) {
+        if !self.dirty {
+            return;
+        }
+
+        let scaled_w = (OLED_WIDTH * self.scale) as usize;
+        let scaled_h = (OLED_HEIGHT * self.scale) as usize;
+
+        // Colors
+        let color_on = if self.inverted { Color::BLACK } else { Color::WHITE };
+        let color_off = if self.inverted { Color::WHITE } else { Color::BLACK };
+
+        for y in 0..OLED_HEIGHT {
+            for x in 0..OLED_WIDTH {
+                let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
+                let bit = 7 - (y % 8) as usize;
+                let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
+                let color = if on { color_on } else { color_off };
+
+                // Fill scaled pixel block
+                for sy in 0..self.scale {
+                    for sx in 0..self.scale {
+                        let px = x * self.scale + sx;
+                        let py = y * self.scale + sy;
+                        self.pixel_buffer[(py as usize) * scaled_w + (px as usize)] = color;
+                    }
+                }
+            }
+        }
+
+        self.dirty = false;
+    }
+
+    /// Render to canvas directly (no texture needed)
+    pub fn render(&mut self, canvas: &mut Canvas<Window>, x: i32, y: i32) -> anyhow::Result<()> {
+        self.update_pixel_buffer();
+
+        let scaled_w = (OLED_WIDTH * self.scale) as i32;
+        let scaled_h = (OLED_HEIGHT * self.scale) as i32;
+
+        // Draw each row as a horizontal line for efficiency
+        for row in 0..scaled_h {
+            let row_idx = (row as usize) * scaled_w as usize;
+            let row_colors = &self.pixel_buffer[row_idx..row_idx + scaled_w as usize];
+
+            // Find runs of same color to batch draw calls
+            let mut run_start = 0;
+            let mut current_color = row_colors[0];
+
+            for (i, &color) in row_colors.iter().enumerate() {
+                if color != current_color || i == scaled_w as usize - 1 {
+                    let run_end = if i == scaled_w as usize - 1 && color == current_color {
+                        i + 1
+                    } else {
+                        i
+                    };
+
+                    if run_end > run_start {
+                        canvas.set_draw_color(current_color);
+                        let rect = Rect::new(
+                            x + run_start as i32,
+                            y + row as i32,
+                            (run_end - run_start) as u32,
+                            1,
+                        );
+                        canvas.fill_rect(rect)?;
+                    }
+
+                    if i < scaled_w as usize - 1 {
+                        run_start = i;
+                        current_color = color;
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn scale(&self) -> u32 { self.scale }
+    pub fn width(&self) -> u32 { OLED_WIDTH * self.scale }
+    pub fn height(&self) -> u32 { OLED_HEIGHT * self.scale }
+}
+
+/// Shared OLED state for CPU peripheral access
+#[derive(Clone)]
+pub struct SharedOled {
+    inner: Arc<Mutex<OledState>>,
+}
+
+struct OledState {
+    framebuffer: Vec<u8>,
+    dirty: bool,
+}
+
+impl Default for OledState {
+    fn default() -> Self {
+        Self {
+            framebuffer: vec![0u8; OLED_BUFFER_SIZE],
+            dirty: false,
+        }
+    }
+}
+
+impl SharedOled {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(OledState::default())),
+        }
+    }
+
+    /// Execute a closure with mutable access to the framebuffer
+    pub fn with_framebuffer_mut<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
+    {
+        let mut guard = self.inner.lock().unwrap();
+        guard.dirty = true;
+        f(&mut guard.framebuffer)
+    }
+
+    /// Execute a closure with immutable access to the framebuffer
+    pub fn with_framebuffer<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        let guard = self.inner.lock().unwrap();
+        f(&guard.framebuffer)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.inner.lock().unwrap().dirty
+    }
+
+    pub fn clear_dirty(&self) {
+        self.inner.lock().unwrap().dirty = false;
+    }
+
+    pub fn copy_to_display(&self, display: &mut OledDisplay) {
+        self.with_framebuffer(|src| {
+            display.framebuffer_mut().copy_from_slice(src);
+        });
+    }
+}

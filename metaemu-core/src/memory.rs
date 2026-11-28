@@ -1,0 +1,378 @@
+use crate::peripherals::Peripheral;
+use anyhow::{anyhow, Result};
+use log::{debug, warn};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, thiserror::Error)]
+pub enum MemError {
+    #[error("Unmapped address: {addr:#010X}")]
+    Unmapped { addr: u32 },
+    #[error("Permission denied: {addr:#010X} (write to RO)")]
+    PermissionDenied { addr: u32 },
+    #[error("Peripheral error: {0}")]
+    Peripheral(String),
+    #[error("Alignment error: {addr:#010X}")]
+    Alignment { addr: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Perms {
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+}
+
+impl Perms {
+    pub const RX: Perms = Perms { read: true, write: false, exec: true };
+    pub const RW: Perms = Perms { read: true, write: true, exec: false };
+    pub const RWX: Perms = Perms { read: true, write: true, exec: true };
+    pub const R: Perms = Perms { read: true, write: false, exec: false };
+}
+
+/// Memory region descriptor
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MemRegion {
+    pub base: u32,
+    pub size: u32,
+    pub perms: Perms,
+    pub name: String,
+    #[serde(skip)]
+    pub data: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub peripheral: Option<Arc<Mutex<dyn Peripheral>>>,
+}
+
+// Manual Debug impl to skip peripheral field
+impl std::fmt::Debug for MemRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemRegion")
+            .field("base", &self.base)
+            .field("size", &self.size)
+            .field("perms", &self.perms)
+            .field("name", &self.name)
+            .field("data_len", &self.data.as_ref().map(|d| d.len()))
+            .field("has_peripheral", &self.peripheral.is_some())
+            .finish()
+    }
+}
+
+impl MemRegion {
+    pub fn ram(base: u32, size: u32, name: String) -> Self {
+        Self {
+            base,
+            size,
+            perms: Perms::RW,
+            name,
+            data: Some(vec![0; size as usize]),
+            peripheral: None,
+        }
+    }
+
+    pub fn rom(base: u32, size: u32, name: String, data: Vec<u8>) -> Self {
+        Self {
+            base,
+            size,
+            perms: Perms::RX,
+            name,
+            data: Some(data),
+            peripheral: None,
+        }
+    }
+
+    pub fn mmio(base: u32, size: u32, name: String, peripheral: Arc<Mutex<dyn Peripheral>>) -> Self {
+        Self {
+            base,
+            size,
+            perms: Perms::RW,
+            name,
+            data: None,
+            peripheral: Some(peripheral),
+        }
+    }
+
+    pub fn contains(&self, addr: u32) -> bool {
+        addr >= self.base && addr < self.base + self.size
+    }
+
+    pub fn offset(&self, addr: u32) -> usize {
+        (addr - self.base) as usize
+    }
+}
+
+/// Main memory controller with mapped regions and MMIO
+pub struct Memory {
+    regions: BTreeMap<u32, MemRegion>, // base -> region
+    /// Fast path for RAM: direct slice access
+    ram_regions: Vec<(u32, u32, Vec<u8>)>, // (base, size, data)
+}
+
+impl Memory {
+    pub fn new() -> Self {
+        Self {
+            regions: BTreeMap::new(),
+            ram_regions: Vec::new(),
+        }
+    }
+
+    /// Add a memory region
+    pub fn add_region(&mut self, region: MemRegion) {
+        let base = region.base;
+        let size = region.size;
+        let is_ram = region.perms.write && region.peripheral.is_none();
+
+        if is_ram {
+            if let Some(data) = &region.data {
+                self.ram_regions.push((base, size, data.clone()));
+            }
+        }
+
+        self.regions.insert(base, region);
+    }
+
+    /// Load RAM image from core_loadscript.py output (map.json + VA.bin files)
+    pub fn load_ram_image(&mut self, map_path: &str) -> Result<()> {
+        let map_content = std::fs::read_to_string(map_path)?;
+        let map: RamMap = serde_json::from_str(&map_content)?;
+
+        let map_dir = std::path::Path::new(map_path).parent()
+            .unwrap_or(std::path::Path::new("."));
+
+        for span in map.spans {
+            let file_path = map_dir.join(&span.file);
+            let data = std::fs::read(&file_path)
+                .map_err(|e| anyhow!("Failed to read {}: {}", file_path.display(), e))?;
+
+            let region = if span.perms == "rx" {
+                MemRegion::rom(span.va, span.size, span.name.clone(), data)
+            } else {
+                let mut region = MemRegion::ram(span.va, span.size, span.name.clone());
+                region.data = Some(data);
+                region
+            };
+
+            self.add_region(region);
+            debug!("Loaded RAM span: {:08X}-{:08X} {} ({})", span.va, span.va + span.size, span.name, span.perms);
+        }
+
+        // Sort ram_regions by base for binary search
+        self.ram_regions.sort_by_key(|r| r.0);
+
+        Ok(())
+    }
+
+    /// Load ELF file (for homebrew firmware) - simplified version
+    pub fn load_elf(&mut self, elf_path: &str) -> Result<u32> {
+        let _elf_data = std::fs::read(elf_path)?;
+        // TODO: Implement proper ELF parsing with correct elf crate API
+        // For now, return a default entry point
+        Ok(0xB040B000)
+    }
+
+    /// Auto-map a region if missing (for dynamic memory allocation)
+    pub fn ensure_region(&mut self, addr: u32, size: u32, name: &str) {
+        if self.find_region(addr).is_none() {
+            let base = addr & !0xFFF; // Page align
+            let actual_size = size + (addr - base);
+            self.add_region(MemRegion::ram(base, actual_size, name.to_string()));
+        }
+    }
+
+    /// Read 32-bit word
+    pub fn read32(&self, addr: u32) -> Result<u32, MemError> {
+        if addr & 3 != 0 {
+            return Err(MemError::Alignment { addr });
+        }
+
+        // Fast path: check RAM regions first
+        for (base, size, data) in &self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr < base_val + size_val {
+                let off = (addr - base_val) as usize;
+                if off + 4 <= data.len() {
+                    return Ok(u32::from_le_bytes([
+                        data[off], data[off+1], data[off+2], data[off+3]
+                    ]));
+                }
+            }
+        }
+
+        // Check all regions (including MMIO)
+        if let Some((_, region)) = self.regions.range(..=addr).next_back() {
+            if region.contains(addr) {
+                if !region.perms.read {
+                    return Err(MemError::PermissionDenied { addr });
+                }
+
+                if let Some(peripheral) = &region.peripheral {
+                    // MMIO read
+                    return peripheral.lock().unwrap().read32(addr)
+                        .map_err(|e| MemError::Peripheral(e));
+                }
+
+                if let Some(data) = &region.data {
+                    let off = region.offset(addr);
+                    if off + 4 <= data.len() {
+                        return Ok(u32::from_le_bytes([
+                            data[off], data[off+1], data[off+2], data[off+3]
+                        ]));
+                    }
+                }
+            }
+        }
+
+        Err(MemError::Unmapped { addr })
+    }
+
+    /// Write 32-bit word
+    pub fn write32(&mut self, addr: u32, val: u32) -> Result<(), MemError> {
+        if addr & 3 != 0 {
+            return Err(MemError::Alignment { addr });
+        }
+
+        // Fast path: check RAM regions
+        for (base, size, data) in &mut self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr < base_val + size_val {
+                let off = (addr - base_val) as usize;
+                if off + 4 <= data.len() {
+                    let bytes = val.to_le_bytes();
+                    data[off..off+4].copy_from_slice(&bytes);
+                    return Ok(());
+                }
+            }
+        }
+
+        // Check all regions
+        if let Some((_, region)) = self.regions.range_mut(..=addr).next_back() {
+            if region.contains(addr) {
+                if !region.perms.write {
+                    return Err(MemError::PermissionDenied { addr });
+                }
+
+                if let Some(peripheral) = &region.peripheral {
+                    // MMIO write
+                    return peripheral.lock().unwrap().write32(addr, val)
+                        .map_err(|e| MemError::Peripheral(e));
+                }
+
+                if let Some(data) = &mut region.data {
+                    let off = (addr - region.base) as usize;
+                    if off + 4 <= data.len() {
+                        let bytes = val.to_le_bytes();
+                        data[off..off+4].copy_from_slice(&bytes);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        Err(MemError::Unmapped { addr })
+    }
+
+    /// Read 8-bit byte
+    pub fn read8(&self, addr: u32) -> Result<u8, MemError> {
+        // Try fast path first
+        for (base, size, data) in &self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr < base_val + size_val {
+                return Ok(data[(addr - base_val) as usize]);
+            }
+        }
+
+        // Fallback to read32 and mask
+        let word = self.read32(addr & !3)?;
+        let shift = (addr & 3) * 8;
+        Ok((word >> shift) as u8)
+    }
+
+    /// Write 8-bit byte
+    pub fn write8(&mut self, addr: u32, val: u8) -> Result<(), MemError> {
+        for (base, size, data) in &mut self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr < base_val + size_val {
+                data[(addr - base_val) as usize] = val;
+                return Ok(());
+            }
+        }
+
+        // Read-modify-write for MMIO/other
+        let word_addr = addr & !3;
+        let mut word = self.read32(word_addr)?;
+        let shift = (addr & 3) * 8;
+        word = (word & !(0xFF << shift)) | ((val as u32) << shift);
+        self.write32(word_addr, word)
+    }
+
+    /// Write multiple bytes
+    pub fn write_bytes(&mut self, addr: u32, bytes: &[u8]) -> Result<(), MemError> {
+        for (i, &b) in bytes.iter().enumerate() {
+            self.write8(addr + i as u32, b)?;
+        }
+        Ok(())
+    }
+
+    /// Get mutable slice for DMA/block operations
+    pub fn get_slice_mut(&mut self, addr: u32, len: usize) -> Result<&mut [u8], MemError> {
+        for (base, size, data) in &mut self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr + len as u32 <= base_val + size_val {
+                let off = (addr - base_val) as usize;
+                return Ok(&mut data[off..off+len]);
+            }
+        }
+        Err(MemError::Unmapped { addr })
+    }
+
+    /// Get immutable slice
+    pub fn get_slice(&self, addr: u32, len: usize) -> Result<&[u8], MemError> {
+        for (base, size, data) in &self.ram_regions {
+            let base_val = *base;
+            let size_val = *size;
+            if addr >= base_val && addr + len as u32 <= base_val + size_val {
+                let off = (addr - base_val) as usize;
+                return Ok(&data[off..off+len]);
+            }
+        }
+        Err(MemError::Unmapped { addr })
+    }
+
+    /// Find region containing address
+    pub fn find_region(&self, addr: u32) -> Option<&MemRegion> {
+        self.regions.range(..=addr).next_back()
+            .filter(|(_, r)| r.contains(addr))
+            .map(|(_, r)| r)
+    }
+
+    /// List all regions
+    pub fn regions(&self) -> impl Iterator<Item = &MemRegion> {
+        self.regions.values()
+    }
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// RAM map from core_loadscript.py output
+#[derive(Debug, Deserialize)]
+struct RamMap {
+    spans: Vec<RamSpan>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RamSpan {
+    va: u32,
+    size: u32,
+    file: String,
+    name: String,
+    perms: String, // "rx", "rw", "ro"
+}

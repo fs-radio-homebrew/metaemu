@@ -1,0 +1,881 @@
+//! Imagination META (metag) CPU core.
+//!
+//! Decoding uses the binutils opcode table (`isa::OPTAB`, first match wins, the
+//! same rule as objdump). Operand field layouts follow binutils `metag-dis.c`.
+//! Only general-purpose (non-DSP/FPU) instructions are executed; anything not
+//! implemented stops the CPU with `StopReason::InvalidInstruction` instead of
+//! being silently skipped.
+//!
+//! Conventions taken from the ISA tables (not guessed):
+//! - condition field = bits 1..4 for every conditional template;
+//! - `CS`==`LO`, `CC`==`HS`: after a subtract C is the *borrow* flag;
+//! - short unit field (2 bits): 0=A1 1=D0 2=D1 3=A0;
+//! - register 16 of A0/A1 in ADDR ops is CPC0/CPC1 (current PC).
+//! Assumptions still to be verified against real behaviour are marked `ASSUME`.
+
+use crate::isa::{DecodeCache, Enc, InsnType, Template};
+use crate::memory::{MemError, Memory};
+use crate::peripherals::IrqController;
+use anyhow::Result;
+use log::{debug, trace, warn};
+use std::collections::{HashMap, HashSet};
+
+pub const NUM_HW_THREADS: usize = 4;
+
+// Unit numbers (enum metag_unit)
+pub const U_CT: u32 = 0;
+pub const U_D0: u32 = 1;
+pub const U_D1: u32 = 2;
+pub const U_A0: u32 = 3;
+pub const U_A1: u32 = 4;
+pub const U_PC: u32 = 5;
+pub const U_RD: u32 = 6;
+pub const U_TR: u32 = 7;
+pub const U_TT: u32 = 8;
+pub const U_FX: u32 = 9;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flags { pub z: bool, pub n: bool, pub c: bool, pub v: bool }
+
+/// Per hardware-thread register file.
+#[derive(Debug, Clone)]
+pub struct RegisterFile {
+    pub d0: [u32; 32],
+    pub d1: [u32; 32],
+    pub a0: [u32; 32],
+    pub a1: [u32; 32],
+    pub ct: [u32; 32],
+    pub tr: [u32; 8],
+    pub pc: u32,
+    /// PC of the other execution level (background <-> interrupt).
+    pub pcx: u32,
+    /// TXSTATUS.ISTAT: thread is at interrupt level.
+    pub istat: bool,
+    /// Pending kick counts (background TXSTAT / interrupt TXSTATI).
+    pub kicks: u32,
+    pub kicks_i: u32,
+    /// Blocked on a TXSTAT/TXSTATI read (waiting for a trigger).
+    pub waiting: bool,
+}
+
+impl Default for RegisterFile {
+    fn default() -> Self {
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false }
+    }
+}
+
+impl RegisterFile {
+    pub fn new() -> Self { Self::default() }
+    pub fn sp(&self) -> u32 { self.a0[0] }   // A0StP
+    pub fn fp(&self) -> u32 { self.a0[1] }   // A0FrP
+    pub fn gbp(&self) -> u32 { self.a1[0] }  // A1GbP
+    pub fn rtp(&self) -> u32 { self.d1[4] }  // D1RtP
+    pub fn txenable(&self) -> u32 { self.ct[0] }
+    pub fn txmaski(&self) -> u32 { self.tr[3] }
+    /// Condition flags are the low bits of TXSTATUS (CT.2): C=1 V=2 N=4 Z=8.
+    pub fn flags(&self) -> Flags {
+        let s = self.ct[2];
+        Flags { c: s & 1 != 0, v: s & 2 != 0, n: s & 4 != 0, z: s & 8 != 0 }
+    }
+    pub fn set_flags(&mut self, f: Flags) {
+        self.ct[2] = (self.ct[2] & !0xf) | f.c as u32 | (f.v as u32) << 1 | (f.n as u32) << 2 | (f.z as u32) << 3;
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ThreadContext {
+    pub regs: RegisterFile,
+    pub running: bool,
+    pub halted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootStage {
+    Init, Page0Stub, BlockChain, Stage2Load, ImageBReloc, BootScript, Stage3Load,
+    LZODecompress, CoreLoadScript, CRT0, Running, Halted,
+}
+
+#[derive(Debug, Clone)]
+pub struct Breakpoint { pub address: u32, pub enabled: bool, pub hit_count: u64 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    None,
+    Breakpoint,
+    SingleStep,
+    Halt,
+    Exception(ExceptionKind),
+    InvalidInstruction(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionKind { IllegalInstruction, MemoryFault, DivideByZero, Debug }
+
+/// Why the last instruction could not be executed (for diagnostics).
+#[derive(Debug, Clone, Default)]
+pub struct Fault { pub pc: u32, pub insn: u32, pub what: String }
+
+pub struct MetaCpu {
+    pub threads: [ThreadContext; NUM_HW_THREADS],
+    pub active_thread: u8,
+    pub memory: Memory,
+    pub irq_controller: IrqController,
+    pub cycle_count: u64,
+    pub instruction_count: u64,
+    pub breakpoints: HashMap<u32, Breakpoint>,
+    pub single_step: bool,
+    pub stop_reason: StopReason,
+    pub boot_stage: BootStage,
+    pub boot_log: Vec<String>,
+    /// Instructions executed per thread before switching (round robin).
+    pub timeslice: u32,
+    slice_left: u32,
+    decode: DecodeCache,
+    pub last_fault: Option<Fault>,
+    /// Unmodelled MMIO addresses already reported once.
+    pub mmio_seen: HashSet<u32>,
+    /// Ring buffer of the last executed (thread, pc, insn) for post-mortem.
+    pub trace: std::collections::VecDeque<(u8, u32, u32)>,
+    /// Write watchpoints [start, end) (METAEMU_WATCH=addr[:len],...): logged with PC.
+    pub watch: Vec<(u32, u32)>,
+    /// Per-PC execution counts (enabled with METAEMU_PROFILE=1).
+    pub profile: Option<HashMap<(u8, u32), u64>>,
+    /// Generic register store for unmodelled MMIO: reads return the last value
+    /// written (0 if never written), with per-address status overrides.
+    pub mmio_regs: HashMap<u32, u32>,
+    /// Simulated microseconds skipped while all threads were idle.
+    pub idle_us: u64,
+}
+
+fn sext(v: u32, bits: u32) -> i32 { ((v << (32 - bits)) as i32) >> (32 - bits) }
+/// 2-bit "short unit" field: 0=A1 (CT is mapped to A1), 1=D0, 2=D1, 3=A0.
+fn short_unit(v: u32) -> u32 { match v & 3 { 0 => U_A1, 1 => U_D0, 2 => U_D1, _ => U_A0 } }
+fn pair_unit(u: u32) -> u32 { match u { U_D0 => U_D1, U_D1 => U_D0, U_A0 => U_A1, U_A1 => U_A0, x => x } }
+fn o2r_unit(base: u32, sel: u32) -> u32 {
+    match (base, sel) {
+        (U_A0, 0) => U_A1, (U_A0, 1) => U_D0, (U_A0, 2) => U_RD, (U_A0, 3) => U_D1,
+        (U_A1, 0) => U_D1, (U_A1, 1) => U_D0, (U_A1, 2) => U_RD, (U_A1, 3) => U_A0,
+        (U_D0, 0) => U_A1, (U_D0, 1) => U_D1, (U_D0, 2) => U_RD, (U_D0, 3) => U_A0,
+        (U_D1, 0) => U_A1, (U_D1, 1) => U_D0, (U_D1, 2) => U_RD, (U_D1, 3) => U_A0,
+        _ => U_A0,
+    }
+}
+
+/// Internal result of executing one instruction.
+enum Flow { Next, Jump(u32), Stop(String) }
+
+macro_rules! bail { ($($t:tt)*) => { return Ok(Flow::Stop(format!($($t)*))) } }
+
+impl MetaCpu {
+    pub fn new(memory: Memory, irq_controller: IrqController) -> Self {
+        let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
+        threads[0].running = true;
+        Self {
+            threads, active_thread: 0, memory, irq_controller, cycle_count: 0, instruction_count: 0,
+            breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
+            boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
+            decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
+            trace: std::collections::VecDeque::with_capacity(4096),
+            watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
+                let mut it = e.split(':');
+                let a = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
+                let l = it.next().and_then(|l| u32::from_str_radix(l.trim_start_matches("0x"), 16).ok()).unwrap_or(4);
+                Some((a, a.wrapping_add(l)))
+            }).collect()).unwrap_or_default(),
+            profile: std::env::var("METAEMU_PROFILE").ok().map(|_| HashMap::new()),
+            mmio_regs: HashMap::new(),
+            idle_us: 0,
+        }
+    }
+
+    pub fn active_regs(&mut self) -> &mut RegisterFile { &mut self.threads[self.active_thread as usize].regs }
+    pub fn active_regs_ref(&self) -> &RegisterFile { &self.threads[self.active_thread as usize].regs }
+
+    pub fn fetch_instruction(&mut self) -> Result<u32, MemError> {
+        let pc = self.active_regs_ref().pc;
+        self.memory.read32(pc)
+    }
+
+    // ---------------- register access by (unit, number) ----------------
+    fn rd(&self, unit: u32, no: u32) -> Option<u32> {
+        let r = self.active_regs_ref();
+        let n = (no & 31) as usize;
+        Some(match unit {
+            U_D0 => r.d0[n], U_D1 => r.d1[n],
+            U_A0 => if n == 16 { r.pc } else { r.a0[n] },
+            U_A1 => if n == 16 { r.pc } else { r.a1[n] },
+            U_CT if n == 2 => (r.ct[2] & !0x1_0000) | (r.istat as u32) << 16,
+            U_CT => r.ct[n],
+            // Reading PC yields the address of the next instruction: this is what
+            // makes `SWAP PC,D1RtP` work as a call (verified on the CRT0 ctor loop).
+            U_PC => if n == 0 { r.pc.wrapping_add(4) } else { r.pcx },
+            U_TR => match n & 7 {
+                4 => r.tr[0] & r.tr[1], // TXPOLL  = TXSTAT  & TXMASK
+                6 => r.tr[2] & r.tr[3], // TXPOLLI = TXSTATI & TXMASKI
+                k => r.tr[k],
+            },
+            _ => return None,
+        })
+    }
+    /// Returns Some(new_pc) when the write targets the PC.
+    fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
+        let n = (no & 31) as usize;
+        let r = self.active_regs();
+        match unit {
+            U_D0 => r.d0[n] = v, U_D1 => r.d1[n] = v,
+            U_A0 => r.a0[n] = v, U_A1 => r.a1[n] = v,
+            U_CT if n == 2 => r.ct[2] = (v & !0x1_0000) | (r.ct[2] & 0x1_0000),
+            U_CT => r.ct[n] = v,
+            U_PC => if n == 0 { return Ok(Some(v)) } else { r.pcx = v },
+            U_TR => match n & 7 {
+                // TXSTAT / TXSTATI: write 1 to acknowledge (clear) a trigger.
+                // A kick trigger stays set while further kicks are pending.
+                0 => { r.tr[0] &= !v; if v & 2 != 0 && r.kicks > 0 { r.kicks -= 1; } if r.kicks > 0 { r.tr[0] |= 2; } }
+                2 => { r.tr[2] &= !v; if v & 2 != 0 && r.kicks_i > 0 { r.kicks_i -= 1; } if r.kicks_i > 0 { r.tr[2] |= 2; } }
+                4 | 6 => {}
+                k => r.tr[k] = v,
+            },
+            U_TT => {} // trace unit: ignored
+            _ => return Err(format!("write to unsupported unit {}", unit)),
+        }
+        Ok(None)
+    }
+
+    // ---------------- memory with unmodelled-MMIO tolerance ----------------
+    fn mmio_note(&mut self, addr: u32, w: Option<u32>) {
+        if self.mmio_seen.insert(addr) || std::env::var("METAEMU_MMIO_ALL").is_ok() {
+            match w {
+                Some(v) => warn!("unmodelled MMIO write [{:#010x}] = {:#010x} (pc={:#010x})", addr, v, self.active_regs_ref().pc),
+                None => warn!("unmodelled MMIO read  [{:#010x}] -> 0 (pc={:#010x})", addr, self.active_regs_ref().pc),
+            }
+        }
+    }
+    fn is_io(addr: u32) -> bool { addr < 0x8000_0000 }
+    /// Unmodelled MMIO read: last written value plus identified status bits.
+    fn mmio_read(&self, a: u32) -> u32 {
+        let v = self.mmio_regs.get(&a).copied().unwrap_or(0);
+        match a {
+            // 0x02047000 block: after setting enable bit 0x100 in +0x40 the driver
+            // (0x8003A478) polls +0x44 bit 0. ASSUME: bit 0 = ready/done.
+            0x0204_7044 => v | 1,
+            _ => v,
+        }
+    }
+    /// T<n>KICK (0x04800800 + n*0x1000) / T<n>KICKI (+8): add kicks to a thread.
+    fn kick_write(&mut self, a: u32, v: u32) -> bool {
+        if a & 0xFFFF_0FF7 != 0x0480_0800 || (a >> 12) & 0xF >= NUM_HW_THREADS as u32 { return false; }
+        let r = &mut self.threads[((a >> 12) & 0xF) as usize].regs;
+        let n = v & 0xFFFF;
+        if a & 8 != 0 { r.kicks_i += n; if r.kicks_i > 0 { r.tr[2] |= 2; } }
+        else { r.kicks += n; if r.kicks > 0 { r.tr[0] |= 2; } }
+        true
+    }
+    fn ld8(&mut self, a: u32) -> Result<u32, String> {
+        match self.memory.read8(a) { Ok(v) => Ok(v as u32), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, None); Ok(0) } Err(e) => Err(e.to_string()) }
+    }
+    /// T<n>UCTREG<r> (0x04800000 + n*0x1000 + r*8): memory-mapped CT registers.
+    fn uct_reg(a: u32) -> Option<(usize, u32)> {
+        if a & 0xFFFF_0F07 == 0x0480_0000 && a & 0xFF < 0x100 && ((a >> 12) & 0xF) < NUM_HW_THREADS as u32 {
+            Some((((a >> 12) & 0xF) as usize, (a & 0xFF) >> 3))
+        } else { None }
+    }
+    fn ld32(&mut self, a: u32) -> Result<u32, String> {
+        if let Some((t, r)) = Self::uct_reg(a) {
+            let saved = self.active_thread;
+            self.active_thread = t as u8;
+            let v = self.rd(U_CT, r).unwrap_or(0);
+            self.active_thread = saved;
+            return Ok(v);
+        }
+        if a & 3 != 0 {
+            let mut v = 0; for i in 0..4 { v |= self.ld8(a.wrapping_add(i))? << (8 * i); } return Ok(v);
+        }
+        match self.memory.read32(a) { Ok(v) => Ok(v), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, None); Ok(self.mmio_read(a)) } Err(e) => Err(e.to_string()) }
+    }
+    fn ld16(&mut self, a: u32) -> Result<u32, String> { Ok(self.ld8(a)? | (self.ld8(a.wrapping_add(1))? << 8)) }
+    pub(crate) fn hle_st8(&mut self, a: u32, v: u32) -> Result<(), String> { self.st8(a, v) }
+    pub(crate) fn hle_ld8(&mut self, a: u32) -> Result<u32, String> { self.ld8(a) }
+    fn watch_hit(&self, a: u32, v: u32, size: u32) {
+        if self.watch.iter().any(|&(s, e)| a < e && a.wrapping_add(size) > s) {
+            let r = self.active_regs_ref();
+            eprintln!("WATCH T{} pc={:08x} [{:08x}]<-{:08x} (size {}) D1RtP={:08x}", self.active_thread, r.pc, a, v, size, r.d1[4]);
+        }
+    }
+    fn st8(&mut self, a: u32, v: u32) -> Result<(), String> {
+        if !self.watch.is_empty() { self.watch_hit(a, v, 1); }
+        match self.memory.write8(a, v as u8) { Ok(()) => Ok(()), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, Some(v)); Ok(()) } Err(e) => Err(e.to_string()) }
+    }
+    fn st32(&mut self, a: u32, v: u32) -> Result<(), String> {
+        if self.kick_write(a, v) { return Ok(()); }
+        if let Some((t, r)) = Self::uct_reg(a) {
+            let saved = self.active_thread;
+            self.active_thread = t as u8;
+            let _ = self.wr(U_CT, r, v);
+            self.active_thread = saved;
+            return Ok(());
+        }
+        if !self.watch.is_empty() && a & 3 == 0 { self.watch_hit(a, v, 4); }
+        if a & 3 != 0 { for i in 0..4 { self.st8(a.wrapping_add(i), v >> (8 * i))?; } return Ok(()); }
+        match self.memory.write32(a, v) { Ok(()) => Ok(()), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, Some(v)); self.mmio_regs.insert(a, v); Ok(()) } Err(e) => Err(e.to_string()) }
+    }
+    fn st16(&mut self, a: u32, v: u32) -> Result<(), String> { self.st8(a, v)?; self.st8(a.wrapping_add(1), v >> 8) }
+    fn ld(&mut self, a: u32, size: u32) -> Result<(u32, u32), String> {
+        Ok(match size { 1 => (self.ld8(a)?, 0), 2 => (self.ld16(a)?, 0), 4 => (self.ld32(a)?, 0), _ => (self.ld32(a)?, self.ld32(a.wrapping_add(4))?) })
+    }
+    fn st(&mut self, a: u32, size: u32, lo: u32, hi: u32) -> Result<(), String> {
+        match size { 1 => self.st8(a, lo), 2 => self.st16(a, lo), 4 => self.st32(a, lo), _ => { self.st32(a, lo)?; self.st32(a.wrapping_add(4), hi) } }
+    }
+
+    // ---------------- flags / conditions ----------------
+    fn cond(&self, cc: u32) -> bool {
+        let f = self.active_regs_ref().flags();
+        match cc & 0xf {
+            0 => true, 1 => f.z, 2 => !f.z, 3 => f.c, 4 => !f.c, 5 => f.n, 6 => !f.n, 7 => f.v, 8 => !f.v,
+            9 => !f.c && !f.z, 10 => f.c || f.z, 11 => f.n == f.v, 12 => f.n != f.v,
+            13 => !f.z && f.n == f.v, 14 => f.z || f.n != f.v, _ => false,
+        }
+    }
+    fn upd_flags(&mut self, z: Option<bool>, n: Option<bool>, c: Option<bool>, v: Option<bool>) {
+        let regs = self.active_regs();
+        let mut f = regs.flags();
+        if let Some(x) = z { f.z = x; } if let Some(x) = n { f.n = x; }
+        if let Some(x) = c { f.c = x; } if let Some(x) = v { f.v = x; }
+        regs.set_flags(f);
+    }
+    fn set_nz(&mut self, r: u32) { self.upd_flags(Some(r == 0), Some((r as i32) < 0), None, None); }
+    fn flags_add(&mut self, a: u32, b: u32) -> u32 {
+        let (r, c) = a.overflowing_add(b);
+        let v = ((a ^ r) & (b ^ r)) >> 31 != 0;
+        self.upd_flags(Some(r == 0), Some((r as i32) < 0), Some(c), Some(v)); r
+    }
+    fn flags_sub(&mut self, a: u32, b: u32) -> u32 {
+        let (r, borrow) = a.overflowing_sub(b);
+        let v = ((a ^ b) & (a ^ r)) >> 31 != 0;
+        self.upd_flags(Some(r == 0), Some((r as i32) < 0), Some(borrow), Some(v)); r
+    }
+    fn flags_logic(&mut self, r: u32) -> u32 {
+        // ASSUME: logical ops with S clear C and V
+        self.upd_flags(Some(r == 0), Some((r as i32) < 0), Some(false), Some(false)); r
+    }
+
+    // ---------------- main step ----------------
+    pub fn step(&mut self) -> Result<StopReason> {
+        self.schedule();
+        self.tick_timers();
+        self.check_triggers();
+        let t = self.active_thread as usize;
+        if !self.threads[t].running || self.threads[t].halted {
+            return Ok(StopReason::Halt);
+        }
+        let pc = self.threads[t].regs.pc;
+        if let Some(bp) = self.breakpoints.get_mut(&pc) {
+            if bp.enabled && !self.single_step {
+                bp.hit_count += 1;
+                self.stop_reason = StopReason::Breakpoint;
+                return Ok(self.stop_reason);
+            }
+        }
+        if (crate::hle::ROM_BASE..crate::hle::ROM_END).contains(&pc) {
+            if let Err(what) = self.hle_rom(pc) {
+                self.last_fault = Some(Fault { pc, insn: 0, what });
+                self.stop_reason = StopReason::Exception(ExceptionKind::IllegalInstruction);
+                return Ok(self.stop_reason);
+            }
+            self.instruction_count += 1;
+            return Ok(StopReason::None);
+        }
+        let insn = match self.memory.read32(pc) {
+            Ok(v) => v,
+            Err(e) => {
+                self.last_fault = Some(Fault { pc, insn: 0, what: format!("instruction fetch: {}", e) });
+                self.stop_reason = StopReason::Exception(ExceptionKind::MemoryFault);
+                return Ok(self.stop_reason);
+            }
+        };
+        trace!("T{} {:08x}: {:08x}", t, pc, insn);
+        if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; }
+        if self.trace.len() == 4096 { self.trace.pop_front(); }
+        self.trace.push_back((t as u8, pc, insn));
+
+        let flow = match self.decode.get(insn) {
+            None => Flow::Stop("no matching opcode template".into()),
+            Some(tp) => self.exec(insn, pc, tp)?,
+        };
+        match flow {
+            Flow::Next => self.threads[t].regs.pc = pc.wrapping_add(4),
+            Flow::Jump(a) => self.threads[t].regs.pc = a,
+            Flow::Stop(what) => {
+                let name = self.decode.get(insn).map(|t| t.name).unwrap_or("?");
+                self.last_fault = Some(Fault { pc, insn, what: format!("{} ({})", what, name) });
+                self.stop_reason = StopReason::InvalidInstruction(insn);
+                return Ok(self.stop_reason);
+            }
+        }
+        self.instruction_count += 1;
+        self.cycle_count += 1;
+        if self.single_step {
+            self.single_step = false;
+            self.stop_reason = StopReason::SingleStep;
+            return Ok(self.stop_reason);
+        }
+        Ok(StopReason::None)
+    }
+
+    /// Global timebase: TXTIMER (CT.4) and TXTIMERI (CT.13) count UP once per
+    /// microsecond. TXTIMER is the free-running clock; TXTIMERI is armed with
+    /// -delta and raises TIMER (bit 0) in TXSTATI when it overflows to >= 0
+    /// (Linux drivers/clocksource/metag_generic.c). Same rule for TXTIMER/TXSTAT.
+    /// ASSUME: 100 instructions per microsecond.
+    pub const INSNS_PER_US: u64 = 100;
+    fn tick_timers(&mut self) {
+        if self.instruction_count % Self::INSNS_PER_US != 0 { return; }
+        self.advance_timers(1);
+    }
+    fn advance_timers(&mut self, us: u32) {
+        for t in self.threads.iter_mut().filter(|t| t.running) {
+            let r = &mut t.regs;
+            for (ct, tr) in [(4usize, 0usize), (13, 2)] {
+                let old = r.ct[ct];
+                let new = old.wrapping_add(us);
+                r.ct[ct] = new;
+                if (old as i32) < 0 && (new as i32) >= 0 { r.tr[tr] |= 1; }
+            }
+        }
+    }
+    /// When every running thread is blocked waiting for a trigger, jump the
+    /// timebase forward to the next timer expiry instead of spinning.
+    fn idle_skip(&mut self) {
+        let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| t.regs.waiting);
+        if !all_blocked { return; }
+        let next = self.threads.iter().filter(|t| t.running).flat_map(|t| {
+            let r = &t.regs;
+            let mut v = vec![];
+            if r.tr[3] & 1 != 0 && (r.ct[13] as i32) < 0 { v.push((r.ct[13] as i32).unsigned_abs() as u64); }
+            if r.tr[1] & 1 != 0 && (r.ct[4] as i32) < 0 { v.push((r.ct[4] as i32).unsigned_abs() as u64); }
+            v
+        }).min();
+        if let Some(us) = next {
+            self.advance_timers(us as u32);
+            self.idle_us += us;
+        }
+    }
+
+    /// Takes a pending interrupt-level trigger on the active thread.
+    fn check_triggers(&mut self) {
+        let r = &mut self.threads[self.active_thread as usize].regs;
+        // ASSUME: background HALT (bit 2) is not maskable.
+        let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
+        if r.istat || pend == 0 { return; }
+        r.istat = true;
+        std::mem::swap(&mut r.pc, &mut r.pcx);
+        let bit = 31 - pend.leading_zeros();
+        r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24; // TXDIVTIME.IRQENC
+        debug!("T{} trigger {} -> {:#010x}", self.active_thread, bit, r.pc);
+    }
+
+    /// Simple round-robin between running hardware threads.
+    fn schedule(&mut self) {
+        if self.slice_left > 0 { self.slice_left -= 1; return; }
+        self.slice_left = self.timeslice;
+        for i in 1..=NUM_HW_THREADS {
+            let n = (self.active_thread as usize + i) % NUM_HW_THREADS;
+            if self.threads[n].running && !self.threads[n].halted { self.active_thread = n as u8; return; }
+        }
+    }
+
+    fn exec(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
+        if tp.ty != InsnType::Gp {
+            bail!("DSP/FPU instruction not implemented");
+        }
+        if tp.cond && !self.cond(w >> 1) {
+            return Ok(Flow::Next);
+        }
+        match tp.name {
+            // RTH: switch execution level, continue with the next instruction.
+            "RTH" => { let r = self.active_regs(); r.istat = !r.istat; return Ok(Flow::Next); }
+            // RTI: return to background at PCX; PCX = where the next trigger enters.
+            "RTI" => {
+                let r = self.active_regs();
+                r.istat = false;
+                let target = r.pcx;
+                r.pcx = pc.wrapping_add(4);
+                return Ok(Flow::Jump(target));
+            }
+            // Inter-thread locks: single-host emulation, nothing to arbitrate.
+            "LOCK0" | "LOCK1" | "LOCK2" => return Ok(Flow::Next),
+            _ => {}
+        }
+        let r = match tp.enc {
+            Enc::Branch => {
+                let off = sext((w >> 5) & 0x7ffff, 19).wrapping_mul(4);
+                // "B<cc>R" = branch-repeat on the TXRPT (CT.3) hardware loop counter.
+                // ASSUME: taken while TXRPT != 0, decremented when taken
+                // (so MOV TXRPT,#n runs the loop body n+1 times).
+                if tp.name.len() > 1 && tp.name.ends_with('R') {
+                    let r = self.active_regs();
+                    if r.ct[3] == 0 { return Ok(Flow::Next); }
+                    r.ct[3] -= 1;
+                }
+                Ok(Flow::Jump(pc.wrapping_add(off as u32)))
+            }
+            Enc::Callr => {
+                let reg_unit = short_unit(w >> 3);
+                let off = sext((w >> 5) & 0x7ffff, 19).wrapping_mul(4);
+                let _ = self.wr(reg_unit, w & 7, pc.wrapping_add(4));
+                Ok(Flow::Jump(pc.wrapping_add(off as u32)))
+            }
+            Enc::Jump => {
+                let unit = short_unit(w);
+                let no = (w >> 19) & 31;
+                let base = self.rd(unit, no).unwrap_or(0);
+                let target = base.wrapping_add((w >> 3) & 0xffff);
+                if tp.name == "CALL" {
+                    let _ = self.wr(unit, no, pc.wrapping_add(4));
+                }
+                Ok(Flow::Jump(target))
+            }
+            Enc::Alu => self.exec_alu(w, pc, tp),
+            Enc::Cmp => self.exec_cmp(w, tp),
+            Enc::Shift => self.exec_shift(w, tp),
+            Enc::MovU2U => {
+                let du = (w >> 5) & 0xf;
+                let dn = (w >> 14) & 31;
+                let is_kick = (w & 1) != 0 && (w >> 9) & 1 == 0;
+                let su = if is_kick { U_TR } else { (w >> 10) & 0xf };
+                if w >> 28 == 0xA && (w >> 24) & 0xf == 3 && su == 0xf {
+                    bail!("RTI/RTH not implemented");
+                }
+                let sn = (w >> 19) & 31;
+                // Reading TXSTAT/TXSTATI blocks until a trigger is pending
+                // (TXPOLL/TXPOLLI are the non-blocking forms). The TBI wait path
+                // (BoingWait) idles this way. Retry the instruction and yield.
+                if su == U_TR && (sn == 0 || sn == 2) {
+                    let r = self.active_regs_ref();
+                    let pend = if sn == 0 { r.tr[0] & r.tr[1] } else { (r.tr[2] & r.tr[3]) | (r.tr[2] & 4) };
+                    if pend & 0xFFFF == 0 {
+                        self.active_regs().waiting = true;
+                        self.slice_left = 0;
+                        self.idle_skip();
+                        return Ok(Flow::Jump(pc));
+                    }
+                    self.active_regs().waiting = false;
+                }
+                let Some(v) = self.rd(su, sn) else { bail!("MOV from unit {}", su) };
+                match self.wr(du, dn, v) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
+            }
+            Enc::MovCt => {
+                let no = (w >> 19) & 31;
+                let is_trace = (w >> 2) & 1 != 0;
+                let mut v = (w >> 3) & 0xffff;
+                if (w >> 1) & 1 != 0 { v = sext(v, 16) as u32; }
+                if w & 1 != 0 { v <<= 16; } // MOVT
+                if !is_trace { self.active_regs().ct[no as usize] = v; }
+                Ok(Flow::Next)
+            }
+            Enc::Swap => {
+                let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
+                let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
+                let (Some(a), Some(b)) = (self.rd(su, sn), self.rd(du, dn)) else { bail!("SWAP unit") };
+                let j1 = self.wr(su, sn, b).map_err(anyhow::Error::msg)?;
+                let j2 = self.wr(du, dn, a).map_err(anyhow::Error::msg)?;
+                Ok(match j1.or(j2) { Some(t) => Flow::Jump(t), None => Flow::Next })
+            }
+            Enc::GetSet => self.exec_get_set(w, tp),
+            Enc::GetSetExt => self.exec_get_set_ext(w, tp),
+            Enc::MgetMset => self.exec_mget_mset(w, tp),
+            Enc::CondSet => {
+                let su = (w >> 10) & 0xf;
+                let sn = if su == U_RD { 0 } else { (w >> 19) & 31 };
+                let size = match w & 0x201 { 0x201 => 8, 0x200 => 4, 0x001 => 2, _ => 1 };
+                let base = self.rd(short_unit(w >> 5), (w >> 14) & 31).unwrap_or(0);
+                let (Some(lo), hi) = (self.rd(su, sn), self.rd(pair_unit(su), sn).unwrap_or(0)) else { bail!("SETcc unit") };
+                match self.st(base, size, lo, hi) { Ok(()) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
+            }
+            Enc::Switch => {
+                // Software trap: background HALT trigger (TXSTATI.BGNDHALT), reason
+                // TRAP in TXSTATUS.MAJOR_HALT; PC stays on the SWITCH (the TBI
+                // handler steps over it, see Linux traps.c step_over_switch).
+                let r = self.active_regs();
+                r.tr[2] |= 4;
+                r.ct[2] &= !0x000C_0000; // MAJHALT_TRAP = 0
+                Ok(Flow::Jump(pc))
+            }
+            Enc::Cacher | Enc::Cachew | Enc::Icache => Ok(Flow::Next), // cache maintenance: no-op
+            Enc::Kick => Ok(Flow::Next), // ASSUME: thread kick has no effect in the emulator
+            Enc::Bitop => self.exec_bitop(w, tp),
+            Enc::MinMax => {
+                let bu = if (w >> 24) & 0xf != 0 { U_D1 } else { U_D0 };
+                let a = self.rd(bu, (w >> 14) & 31).unwrap() as i32;
+                let b = self.rd(bu, (w >> 9) & 31).unwrap() as i32;
+                let r = if tp.name.starts_with("MIN") { a.min(b) } else { a.max(b) };
+                let _ = self.wr(bu, (w >> 19) & 31, r as u32);
+                Ok(Flow::Next)
+            }
+            _ => bail!("encoding {:?} not implemented", tp.enc),
+        };
+        r
+    }
+
+    fn exec_alu(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
+        let major = tp.opc >> 28;
+        let is_addr = major == 8;
+        let imm = (w >> 25) & 1 != 0;
+        let cond = (w >> 26) & 1 != 0;
+        let o2r = w & 1 != 0;
+        let unit_bit = (w >> 24) & 1;
+        let ca = (w >> 5) & 1 != 0;
+        let se = (w >> 1) & 1 != 0;
+        if tp.args & 1 != 0 { bail!("QUICKRoT ALU not implemented"); }
+        // o1z (bit 2) only exists in the unconditional forms; in conditional
+        // forms bits 1..4 are the condition code.
+        let o1z = !cond && matches!(major, 0 | 1 | 8) && (w >> 2) & 1 != 0;
+        let base = match (is_addr, unit_bit) { (true, 1) => U_A1, (true, _) => U_A0, (false, 1) => U_D1, _ => U_D0 };
+        let mut dn = (w >> 19) & 31;
+        let s1n = (w >> 14) & 31;
+        let s2n = (w >> 9) & 31;
+        let mut du = base;
+        let (a, b): (u32, u32);
+        if imm {
+            if cond {
+                if ca { du = (w >> 1) & 0xf; }
+                a = self.rd(base, s1n).unwrap();
+                b = (w >> 6) & 0xff;
+            } else {
+                let mut v = (w >> 3) & 0xffff;
+                if se { v = sext(v, 16) as u32; }
+                let top = w & 1 != 0; // xxxT: immediate applies to the top half
+                if top { v <<= 16; }
+                // xxxMB/xxxMT (AND/OR/XOR, bit 2): the other half is all ones,
+                // e.g. ANDMB keeps the top 16 bits.
+                if matches!(major, 2 | 3 | 4) && (w >> 2) & 1 != 0 {
+                    v |= if top { 0x0000_ffff } else { 0xffff_0000 };
+                }
+                if is_addr && dn & !0xf != 0 {
+                    dn &= 0xf;
+                    a = pc; // CPC0/CPC1
+                } else {
+                    a = if o1z { 0 } else { self.rd(base, dn).unwrap() };
+                }
+                b = v;
+            }
+        } else {
+            a = self.rd(base, s1n).unwrap();
+            b = if o2r {
+                let u = o2r_unit(base, s2n >> 3);
+                match self.rd(u, s2n & 7) { Some(v) => v, None => bail!("o2r source unit {}", u) }
+            } else {
+                self.rd(base, s2n).unwrap()
+            };
+            if cond {
+                du = (w >> 5) & 0xf;
+                if major == 6 { du = if ca { (w >> 1) & 0xf } else { base }; }
+            }
+        }
+        let a = if o1z && !imm { 0 } else { a };
+        let setf = !is_addr && (w >> 27) & 1 != 0 && major <= 4;
+        let res = match major {
+            0 => if setf { self.flags_add(a, b) } else { a.wrapping_add(b) },
+            1 => if setf { self.flags_sub(a, b) } else { a.wrapping_sub(b) },
+            2 => { let r = a & b; if setf { self.flags_logic(r) } else { r } }
+            3 => { let r = a | b; if setf { self.flags_logic(r) } else { r } }
+            4 => { let r = a ^ b; if setf { self.flags_logic(r) } else { r } }
+            8 => if (w >> 27) & 1 != 0 { a.wrapping_sub(b) } else { a.wrapping_add(b) },
+            6 => match tp.name {
+                // ASSUME: MULD = 32x32->low 32, MULW = 16x16 unsigned
+                n if n.starts_with("MULD") => a.wrapping_mul(b),
+                n if n.starts_with("MULW") => (a & 0xffff).wrapping_mul(b & 0xffff),
+                _ => bail!("multiply variant not implemented"),
+            },
+            _ => bail!("ALU major {:#x} not implemented", major),
+        };
+        // ALU ops with o1z and the SUB opcode are NEG; handled by a=0 above.
+        match self.wr(du, dn, res) {
+            Ok(Some(t)) => Ok(Flow::Jump(t)),
+            Ok(None) => Ok(Flow::Next),
+            Err(e) => bail!("{}", e),
+        }
+    }
+
+    fn exec_cmp(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let imm = (w >> 25) & 1 != 0;
+        let cond = (w >> 26) & 1 != 0;
+        let o2r = w & 1 != 0;
+        let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+        let se = (w >> 1) & 1 != 0;
+        let (a, b);
+        if imm {
+            if cond {
+                a = self.rd(base, (w >> 14) & 31).unwrap();
+                b = (w >> 6) & 0xff;
+            } else {
+                a = self.rd(base, (w >> 19) & 31).unwrap();
+                let mut v = (w >> 3) & 0xffff;
+                if se { v = sext(v, 16) as u32; }
+                let top = w & 1 != 0; // CMPT/TSTT
+                if top { v <<= 16; }
+                if (w >> 2) & 1 != 0 { v |= if top { 0x0000_ffff } else { 0xffff_0000 }; } // CMPM*/TSTM*
+                b = v;
+            }
+        } else {
+            a = self.rd(base, (w >> 14) & 31).unwrap();
+            let s2n = (w >> 9) & 31;
+            b = if o2r { let u = o2r_unit(base, s2n >> 3); match self.rd(u, s2n & 7) { Some(v) => v, None => bail!("o2r unit") } } else { self.rd(base, s2n).unwrap() };
+        }
+        if tp.name.starts_with("TST") { self.flags_logic(a & b); } else { self.flags_sub(a, b); }
+        Ok(Flow::Next)
+    }
+
+    fn exec_shift(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let imm = (w >> 25) & 1 != 0;
+        let cond = (w >> 26) & 1 != 0;
+        let ca = (w >> 5) & 1 != 0;
+        let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+        let du = if cond && ca { (w >> 1) & 0xf } else { base };
+        let a = self.rd(base, (w >> 14) & 31).unwrap();
+        let sh = if imm { (w >> 9) & 31 } else { self.rd(base, (w >> 9) & 31).unwrap() & 31 };
+        let n = tp.name;
+        let r = if n.starts_with("LSL") { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant") };
+        if (w >> 27) & 1 != 0 { self.set_nz(r); } // ASSUME: bit 27 = S (flags) like the ALU
+        match self.wr(du, (w >> 19) & 31, r) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
+    }
+
+    fn exec_bitop(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let swap_inst = tp.opc >> 28 == 0xA;
+        let mut base = if swap_inst { if w & 1 != 0 { U_D1 } else { U_D0 } } else if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+        let su = base;
+        if swap_inst && ((w >> 1) & 0xb) == 0xa { base = pair_unit(base); }
+        let s = self.rd(su, (w >> 14) & 31).unwrap();
+        let r = match tp.name {
+            "XSDB" | "XSDSB" => s as u8 as i8 as i32 as u32,
+            "XSDW" | "XSDSW" => s as u16 as i16 as i32 as u32,
+            "ABS" => (s as i32).unsigned_abs(),
+            "FFB" => if s == 0 { 0xffff_ffff } else { 31 - s.leading_zeros() }, // ASSUME
+            "NORM" => { let v = s as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !s } else { s }).leading_zeros() - 1 } } // ASSUME
+            n => bail!("bit operation {} not implemented", n),
+        };
+        if tp.name.starts_with("XSDS") { self.set_nz(r); }
+        // FFB sets Z when the source is zero: the TBI kick handler relies on it
+        // (FFB D1Re0,D1Re0 ... MOVEQ PC,A1.3 returns when no event is pending).
+        // ASSUME: N reflects the result like the other S operations.
+        if tp.name == "FFB" { self.upd_flags(Some(s == 0), Some((r as i32) < 0), None, None); }
+        let _ = self.wr(base, (w >> 19) & 31, r);
+        Ok(Flow::Next)
+    }
+
+    fn exec_get_set(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let is_get = tp.opc >> 28 == 0xC;
+        let size = match (w >> 24) & 5 { 5 => 8, 4 => 4, 1 => 2, _ => 1 };
+        let ru = (w >> 1) & 0xf;
+        let mut rn = (w >> 19) & 31;
+        if !is_get && ru == U_RD { rn = 0; }
+        if ru == U_RD || ru == U_FX { bail!("GET/SET with unit {} not implemented", ru); }
+        let bu = short_unit(w >> 5);
+        let bn = (w >> 14) & 31;
+        let ua = (w >> 7) & 1 != 0;
+        let pp = w & 1 != 0;
+        let basev = self.rd(bu, bn).unwrap();
+        let off: u32 = if (w >> 25) & 1 != 0 {
+            (sext((w >> 8) & 0x3f, 6) * size as i32) as u32
+        } else {
+            self.rd(bu, (w >> 9) & 31).unwrap()
+        };
+        let (addr, newbase) = if ua {
+            if pp { (basev, Some(basev.wrapping_add(off))) } else { let b = basev.wrapping_add(off); (b, Some(b)) }
+        } else { (basev.wrapping_add(off), None) };
+        if is_get {
+            let (lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
+            let j = self.wr(ru, rn, lo).map_err(anyhow::Error::msg)?;
+            if size == 8 { let _ = self.wr(pair_unit(ru), rn, hi); }
+            if let Some(t) = j { return Ok(Flow::Jump(t)); }
+        } else {
+            let lo = self.rd(ru, rn).unwrap_or(0);
+            let hi = self.rd(pair_unit(ru), rn).unwrap_or(0);
+            if let Err(e) = self.st(addr, size, lo, hi) { bail!("{}", e) }
+            if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn exec_get_set_ext(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let minor = (tp.opc >> 24) & 0xf;
+        if minor == 6 { bail!("MOV to RD (ext) not implemented"); }
+        let is_get = minor == 7;
+        let size = match (w >> 1) & 3 { 3 => 8, 2 => 4, 1 => 2, _ => 1 };
+        let ru = short_unit(w >> 3);
+        let rn = (w >> 19) & 31;
+        let bu = short_unit(w >> 5);
+        let bn = w & 1;
+        let off = (sext((w >> 7) & 0xfff, 12) * size as i32) as u32;
+        let addr = self.rd(bu, bn).unwrap().wrapping_add(off);
+        if is_get {
+            let (lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            let j = self.wr(ru, rn, lo).map_err(anyhow::Error::msg)?;
+            if size == 8 { let _ = self.wr(pair_unit(ru), rn, hi); }
+            if let Some(t) = j { return Ok(Flow::Jump(t)); }
+        } else {
+            let lo = self.rd(ru, rn).unwrap_or(0);
+            let hi = self.rd(pair_unit(ru), rn).unwrap_or(0);
+            if let Err(e) = self.st(addr, size, lo, hi) { bail!("{}", e) }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn exec_mget_mset(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let minor = (tp.opc >> 24) & 0xf;
+        if minor & 6 == 6 { bail!("FPU MGET/MSET not implemented"); }
+        let is_get = tp.opc >> 28 == 0xC;
+        let is64 = minor & 1 != 0;
+        let ru = short_unit(w >> 3);
+        let rn = (w >> 19) & 31;
+        let mut rmask = (w >> 7) & 0x7f;
+        let bu = short_unit(w >> 5);
+        let bn = (w >> 14) & 31;
+        let mut regs = vec![rn];
+        for i in 1..8 { if rmask & 1 != 0 { regs.push(rn + i); } rmask >>= 1; }
+        let step = if is64 { 8 } else { 4 };
+        let mut addr = self.rd(bu, bn).unwrap();
+        for r in regs {
+            if is_get {
+                let (lo, hi) = match self.ld(addr, step) { Ok(v) => v, Err(e) => bail!("{}", e) };
+                let _ = self.wr(ru, r, lo);
+                if is64 { let _ = self.wr(pair_unit(ru), r, hi); }
+            } else {
+                let lo = self.rd(ru, r).unwrap_or(0);
+                let hi = self.rd(pair_unit(ru), r).unwrap_or(0);
+                if let Err(e) = self.st(addr, step, lo, hi) { bail!("{}", e) }
+            }
+            addr = addr.wrapping_add(step);
+        }
+        let _ = self.wr(bu, bn, addr); // [base++]: base advances past the block
+        Ok(Flow::Next)
+    }
+
+    // ---------------- control ----------------
+    pub fn add_breakpoint(&mut self, addr: u32) {
+        self.breakpoints.insert(addr, Breakpoint { address: addr, enabled: true, hit_count: 0 });
+    }
+    pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
+    pub fn enable_single_step(&mut self) { self.single_step = true; }
+    pub fn stop_reason(&self) -> StopReason { self.stop_reason }
+
+    /// Resets thread state (memory is left as loaded).
+    pub fn reset(&mut self) {
+        for t in &mut self.threads { *t = ThreadContext::default(); }
+        self.threads[0].running = true;
+        self.active_thread = 0;
+        self.cycle_count = 0;
+        self.instruction_count = 0;
+        self.stop_reason = StopReason::None;
+        self.last_fault = None;
+        self.boot_stage = BootStage::Init;
+        self.boot_log.clear();
+    }
+
+    pub fn set_boot_stage(&mut self, stage: BootStage) {
+        self.boot_stage = stage;
+        self.boot_log.push(format!("{:?}", stage));
+        debug!("Boot stage: {:?}", stage);
+    }
+    pub fn get_boot_log(&self) -> &[String] { &self.boot_log }
+}

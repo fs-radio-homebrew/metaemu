@@ -1,0 +1,273 @@
+use crate::{Memory, MetaCpu, IrqController, create_peripherals_0037, create_peripherals_0286};
+use crate::flash::{At45dbFlash, lzo1x_decompress};
+use anyhow::{anyhow, Result};
+use log::debug;
+
+/// Boot stage enum (re-export from cpu)
+pub use crate::cpu::BootStage;
+
+/// Load a core RAM image from core_loadscript.py output
+pub fn load_core_image(memory: &mut Memory, map_path: &str) -> Result<()> {
+    memory.load_ram_image(map_path)
+}
+
+/// Create a MetaCpu configured for 0037 (Roberts iStream2) from RAM image
+pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
+    let mut memory = Memory::new();
+    load_core_image(&mut memory, map_path)?;
+
+    let irq_controller = IrqController::new();
+    let peripherals = create_peripherals_0037();
+
+    for p in &peripherals {
+        let p_locked = p.lock().unwrap();
+        let region = crate::memory::MemRegion::mmio(
+            p_locked.base_addr(),
+            p_locked.size(),
+            p_locked.name().to_string(),
+            p.clone()
+        );
+        memory.add_region(region);
+    }
+
+    let mut cpu = MetaCpu::new(memory, irq_controller);
+
+    cpu.active_regs().a0[0] = 0xB0AA5000;
+    cpu.active_regs().pc = 0xB040B000;
+    cpu.active_regs().a1[0] = 0xB065DA78;
+    cpu.active_regs().a0[1] = 0xB0AA5000;
+    cpu.set_boot_stage(BootStage::CRT0);
+
+    Ok(cpu)
+}
+
+/// Create a MetaCpu configured for 0286 (DigitRadio 580) from RAM image
+pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
+    let mut memory = Memory::new();
+    load_core_image(&mut memory, map_path)?;
+
+    let irq_controller = IrqController::new();
+    let peripherals = create_peripherals_0286();
+
+    for p in &peripherals {
+        let p_locked = p.lock().unwrap();
+        let region = crate::memory::MemRegion::mmio(
+            p_locked.base_addr(),
+            p_locked.size(),
+            p_locked.name().to_string(),
+            p.clone()
+        );
+        memory.add_region(region);
+    }
+
+    let mut cpu = MetaCpu::new(memory, irq_controller);
+
+    cpu.active_regs().a0[0] = 0xB0AA5000;
+    cpu.active_regs().pc = 0xB040B000;
+    cpu.active_regs().a1[0] = 0xB065DA78;
+    cpu.active_regs().a0[1] = 0xB0AA5000;
+    cpu.set_boot_stage(BootStage::CRT0);
+
+    Ok(cpu)
+}
+
+/// Load homebrew ELF firmware
+pub fn load_homebrew_elf(elf_path: &str) -> Result<(MetaCpu, u32)> {
+    let mut memory = Memory::new();
+    let irq_controller = IrqController::new();
+    let peripherals = create_peripherals_0286();
+
+    for p in &peripherals {
+        let p_locked = p.lock().unwrap();
+        let region = crate::memory::MemRegion::mmio(
+            p_locked.base_addr(),
+            p_locked.size(),
+            p_locked.name().to_string(),
+            p.clone()
+        );
+        memory.add_region(region);
+    }
+
+    let mut cpu = MetaCpu::new(memory, irq_controller);
+    let entry = cpu.memory.load_elf(elf_path)?;
+
+    cpu.active_regs().pc = entry;
+    cpu.active_regs().a0[0] = 0xB0AA5000;
+    cpu.active_regs().a1[0] = 0xB065DA78;
+    cpu.active_regs().a0[1] = 0xB0AA5000;
+    cpu.set_boot_stage(BootStage::Running);
+
+    Ok((cpu, entry))
+}
+
+/// Create a MetaCpu configured for 0037 from raw AT45DB flash dump
+/// Records of the core's own load script (inside the decompressed core).
+/// See sdk/docs/CORE_LOAD.md and extra-tools/core_loadscript.py.
+pub struct CoreScript {
+    pub loads: Vec<(u32, usize, usize)>, // (dst VA, image offset, len)
+    pub zeros: Vec<(u32, u32)>,          // (dst VA, size)
+    pub threads: Vec<(u32, u32)>,        // (A0StP, PC) per hardware thread
+}
+
+fn rd16(b: &[u8], o: usize) -> Result<u16> {
+    b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or_else(|| anyhow!("script: read16 out of range at {:#x}", o))
+}
+fn rd32(b: &[u8], o: usize) -> Result<u32> {
+    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| anyhow!("script: read32 out of range at {:#x}", o))
+}
+
+pub fn parse_core_script(b: &[u8]) -> Result<CoreScript> {
+    if rd32(b, 0)? != 0x01AA5500 {
+        return Err(anyhow!("decompressed core: bad header {:#010x}", rd32(b, 0)?));
+    }
+    let mut cs = CoreScript { loads: vec![], zeros: vec![], threads: vec![] };
+    let mut a = rd32(b, 8)?;
+    let mut seen = std::collections::HashSet::new();
+    while a != 0xFFFF_FFFF && seen.insert(a) {
+        let r = a as usize;
+        let (t, next) = (rd16(b, r)?, rd32(b, r + 4)?);
+        match t {
+            0 => {
+                let (dst, src, ln) = (rd32(b, r + 8)?, rd32(b, r + 12)? as usize, rd16(b, r + 16)? as usize);
+                if rd16(b, src)? != 0x8000 || rd16(b, src + 2)? as usize != ln {
+                    return Err(anyhow!("LOAD record {:#x}: bad chunk header", a));
+                }
+                cs.loads.push((dst, src + 4, ln - 6));
+            }
+            4 => cs.zeros.push((rd32(b, r + 8)?, rd32(b, r + 12)?)),
+            3 => {
+                let (src, ln) = (rd32(b, r + 8)? as usize, rd16(b, r + 12)? as usize);
+                let p = b.get(src + 4..src + ln - 2).ok_or_else(|| anyhow!("EXEC payload out of range"))?;
+                let n = rd32(p, 0)? as usize;
+                for i in 0..n { cs.threads.push((rd32(p, 4 + 16 * i)?, rd32(p, 8 + 16 * i)?)); }
+            }
+            5 => {} // register-write lists (clock/PLL/DDR init): no-op in the emulator
+            _ => return Err(anyhow!("unknown load-script record type {} at {:#x}", t, a)),
+        }
+        a = next;
+    }
+    Ok(cs)
+}
+
+/// Boot the 0037 firmware from a raw AT45DB flash dump.
+///
+/// What is emulated here is the work of the flash bootloader (stage 3, see
+/// sdk/docs/CORE_LOAD.md), done natively (HLE): read the LZO1X core from flash
+/// page 725, decompress it, run the core's embedded load script (LOAD/ZERO)
+/// and start the EXEC threads. The bootloader stages are not executed as META
+/// code yet, because the CPU core cannot decode their instructions.
+pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
+    println!("=== Flash boot: {} ===", flash_path);
+    let flash = At45dbFlash::from_file(flash_path)?;
+    println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
+
+    // Stage 3 parameters (0037 build, named table at 0x82000F58)
+    const COMP_OFF: usize = 0x5D750; // page 725, linear 528-byte offset
+    const COMP_SIZE: usize = 0x1D28BB;
+    const DECOMP_SIZE: usize = 0x379D0C;
+    let comp = flash.data_slice(COMP_OFF, COMP_SIZE);
+    if comp.len() != COMP_SIZE {
+        return Err(anyhow!("flash dump too small for the compressed core"));
+    }
+    let mut core = vec![0u8; DECOMP_SIZE];
+    let n = lzo1x_decompress(comp, &mut core)?;
+    println!("[BOOT] LZO1X: {} -> {} bytes (expected {})", COMP_SIZE, n, DECOMP_SIZE);
+    if n != DECOMP_SIZE {
+        return Err(anyhow!("decompressed size mismatch"));
+    }
+
+    let cs = parse_core_script(&core)?;
+    println!("[BOOT] core load script: {} LOAD, {} ZERO, {} threads", cs.loads.len(), cs.zeros.len(), cs.threads.len());
+
+    // Merge LOAD/ZERO targets into contiguous VA spans and build their contents.
+    let mut items: Vec<(u32, u32)> = cs.loads.iter().map(|&(d, _, l)| (d, l as u32)).chain(cs.zeros.iter().copied()).collect();
+    items.sort();
+    let mut spans: Vec<(u32, u32)> = vec![];
+    for (d, l) in items {
+        match spans.last_mut() {
+            Some(s) if d <= s.1 => s.1 = s.1.max(d + l),
+            _ => spans.push((d, d + l)),
+        }
+    }
+
+    // Physical RAM banks. Loaded spans that fall inside a bank are copied into
+    // it, so the firmware can also use the RAM around them (stacks, heap, BSS).
+    // ASSUME: bank sizes are not documented; chosen to cover every address the
+    // boot chain and the load script use (DDR: decomp buffer ends at 0xB0BD9D0C).
+    const BANKS: [(u32, u32, &str); 4] = [
+        (0x8001_0000, 0x0003_0000, "sram_80010000"),
+        (0x8200_0000, 0x0001_0000, "sram_82000000"),
+        (0xB000_0000, 0x0200_0000, "ddr_b0000000"),
+        (0xE000_0000, 0x0004_0000, "coremem_e0000000"),
+    ];
+    let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
+    let mut memory = Memory::new();
+    let mut separate = 0;
+    for (s, e) in &spans {
+        let mut buf = vec![0u8; (e - s) as usize];
+        for &(d, src, l) in &cs.loads {
+            if d >= *s && d < *e {
+                let o = (d - s) as usize;
+                buf[o..o + l].copy_from_slice(&core[src..src + l]);
+            }
+        }
+        if let Some(i) = BANKS.iter().position(|b| *s >= b.0 && *e <= b.0 + b.1) {
+            let o = (*s - BANKS[i].0) as usize;
+            banks[i][o..o + buf.len()].copy_from_slice(&buf);
+        } else {
+            let mut r = crate::memory::MemRegion::ram(*s, e - s, format!("core_{:08x}", s));
+            r.data = Some(buf);
+            memory.add_region(r);
+            separate += 1;
+        }
+    }
+    for (b, data) in BANKS.iter().zip(banks) {
+        let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
+        r.data = Some(data);
+        memory.add_region(r);
+    }
+    println!("[BOOT] {} VA spans loaded ({} outside the RAM banks)", spans.len(), separate);
+
+    for p in &create_peripherals_0037() {
+        let pl = p.lock().unwrap();
+        memory.add_region(crate::memory::MemRegion::mmio(pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()));
+    }
+
+    // The EXEC record does not say which hardware thread runs each entry. The
+    // image's TBI segment list does: every thread has a STACK segment
+    // (id = thread<<26 | scope<<4 | 6) whose address equals that entry's A0StP.
+    let find_thread = |sp: u32| -> Option<usize> {
+        for &(d, src, l) in &cs.loads {
+            let data = &core[src..src + l];
+            for o in (0..l.saturating_sub(24)).step_by(4) {
+                let w = |k: usize| u32::from_le_bytes(data[o + 4 * k..o + 4 * k + 4].try_into().unwrap());
+                let id = w(1);
+                if id & 0xF == 6 && w(2) == 0 && w(4) == sp && w(5) == sp {
+                    let thr = (id >> 26) as usize;
+                    debug!("stack segment {:#x} at {:#x}: thread {}", id, d as usize + o, thr);
+                    return Some(thr);
+                }
+            }
+        }
+        None
+    };
+
+    let mut cpu = MetaCpu::new(memory, IrqController::new());
+    cpu.threads[0].running = false;
+    for (idx, &(sp, pc)) in cs.threads.iter().enumerate() {
+        let i = match find_thread(sp) {
+            Some(t) if t < crate::NUM_HW_THREADS => t,
+            _ => { println!("[BOOT] warning: no stack segment for EXEC entry {}, using thread {}", idx, idx); idx }
+        };
+        let t = &mut cpu.threads[i];
+        t.regs.a0[0] = sp; // A0StP
+        t.regs.pc = pc;
+        t.running = true;
+        // TXENABLE: thread number, general-purpose class, enabled
+        t.regs.ct[0] = (i as u32) << 8 | 0xC << 12 | 1;
+        println!("[BOOT] EXEC thread {}: A0StP={:#010x} PC={:#010x}", i, sp, pc);
+    }
+    cpu.active_thread = cpu.threads.iter().position(|t| t.running).unwrap_or(0) as u8;
+    cpu.set_boot_stage(BootStage::CRT0);
+    Ok(cpu)
+}

@@ -1,0 +1,342 @@
+use metaemu_core::{create_cpu_0037, create_cpu_from_flash, MetaCpu, StopReason};
+use sdl3::event::Event;
+use sdl3::keyboard::Keycode;
+use sdl3::pixels::Color;
+use sdl3::rect::Rect;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+mod oled;
+mod input;
+mod debug;
+
+use oled::{OledDisplay, SharedOled, OLED_WIDTH, OLED_HEIGHT};
+use input::{InputHandler, SharedInput};
+use debug::DebugOverlay;
+
+/// Boot mode
+#[derive(Debug, Clone, PartialEq)]
+enum BootMode {
+    /// Load from RAM image (map.json + VA.bin files)
+    RamImage,
+    /// Boot from raw AT45DB flash dump (full boot chain)
+    FlashDump,
+}
+
+/// Main emulator application with SDL3 UI
+pub struct EmulatorApp {
+    cpu: MetaCpu,
+    oled_display: OledDisplay,
+    shared_oled: SharedOled,
+    shared_input: SharedInput,
+    input_handler: InputHandler,
+    debug_overlay: DebugOverlay,
+    running: bool,
+    paused: bool,
+    target_ips: u64,
+    frame_time: Duration,
+    last_frame: Instant,
+    instruction_budget: u64,
+    canvas: sdl3::render::Canvas<sdl3::video::Window>,
+    initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
+}
+
+impl EmulatorApp {
+    /// Create from RAM image (map.json)
+    pub fn new_ram(map_path: PathBuf, scale: u32) -> anyhow::Result<Self> {
+        println!("metaemu-ui: RAM Image mode");
+        let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid map path"))?;
+        let cpu = create_cpu_0037(map_str)?;
+        Self::new_internal(cpu, scale)
+    }
+
+    /// Create from raw flash dump (AT45DB)
+    pub fn new_flash(flash_path: PathBuf, scale: u32) -> anyhow::Result<Self> {
+        println!("metaemu-ui: Flash Boot mode");
+        let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
+        let cpu = create_cpu_from_flash(flash_str)?;
+        Self::new_internal(cpu, scale)
+    }
+
+    fn new_internal(cpu: MetaCpu, scale: u32) -> anyhow::Result<Self> {
+        // Initialize SDL
+        let sdl = sdl3::init()?;
+        let video = sdl.video()?;
+
+        // Window size: OLED scaled + debug panel
+        let oled_w = OLED_WIDTH * scale;
+        let oled_h = OLED_HEIGHT * scale;
+        let debug_w = 400;
+        let win_w = oled_w + debug_w;
+        let win_h = oled_h.max(600);
+
+        let window = video
+            .window("metaemu - Frontier Silicon FS2026 Emulator", win_w, win_h)
+            .position_centered()
+            .resizable()
+            .build()?;
+
+        let canvas = window.into_canvas();
+
+        // OLED display
+        let oled_display = OledDisplay::new(scale);
+        let shared_oled = SharedOled::new();
+
+        // Input
+        let shared_input = SharedInput::new();
+        let input_handler = InputHandler::new(shared_input.clone());
+
+        // Debug overlay
+        let debug_overlay = DebugOverlay::new();
+
+        // Target ~166 MHz / 10 = ~16 MIPS (adjustable)
+        let target_ips = 16_000_000;
+        let frame_time = Duration::from_millis(16); // ~60 FPS
+
+        let initial_threads = cpu.threads.clone();
+        Ok(Self {
+            initial_threads,
+            cpu,
+            oled_display,
+            shared_oled,
+            shared_input,
+            input_handler,
+            debug_overlay,
+            running: true,
+            paused: false,
+            target_ips,
+            frame_time,
+            last_frame: Instant::now(),
+            instruction_budget: 0,
+            canvas,
+        })
+    }
+
+    pub fn run(&mut self) -> anyhow::Result<()> {
+        let sdl = sdl3::init()?;
+        let mut event_pump = sdl.event_pump()?;
+
+        while self.running {
+            let frame_start = Instant::now();
+
+            // Handle events
+            for event in event_pump.poll_iter() {
+                self.handle_event(&event);
+            }
+
+            // Update input state
+            self.input_handler.frame_end();
+
+            // Run CPU for time slice
+            if !self.paused {
+                self.run_cpu_slice();
+            }
+
+            // Sync OLED from shared state
+            if self.shared_oled.is_dirty() {
+                self.shared_oled.copy_to_display(&mut self.oled_display);
+                self.shared_oled.clear_dirty();
+            }
+
+            // Render
+            self.render()?;
+
+            // Update debug overlay PC
+            self.debug_overlay.update_pc(self.cpu.active_regs_ref().pc);
+
+            // Frame timing
+            let elapsed = frame_start.elapsed();
+            if elapsed < self.frame_time {
+                std::thread::sleep(self.frame_time - elapsed);
+            }
+
+            self.last_frame = frame_start;
+        }
+
+        Ok(())
+    }
+
+    fn handle_event(&mut self, event: &Event) {
+        use Event::*;
+
+        match event {
+            Quit { .. } => self.running = false,
+            KeyDown { keycode: Some(key), repeat: false, .. } => {
+                match key {
+                    Keycode::Escape => self.running = false,
+                    Keycode::Space => self.paused = !self.paused,
+                    Keycode::F12 => self.debug_overlay.toggle(),
+                    Keycode::R => self.reset(),
+                    Keycode::S => self.step_once(),
+                    _ => {
+                        self.input_handler.handle_event(event);
+                        self.debug_overlay.handle_key(*key);
+                    }
+                }
+            }
+            KeyUp { keycode: Some(_key), .. } => {
+                self.input_handler.handle_event(event);
+            }
+            MouseWheel { .. } | MouseButtonDown { .. } | MouseButtonUp { .. } | MouseMotion { .. } => {
+                self.input_handler.handle_event(event);
+            }
+            _ => {}
+        }
+    }
+
+    fn run_cpu_slice(&mut self) {
+        let frame_cycles = self.target_ips / 60;
+        self.instruction_budget += frame_cycles;
+
+        let max_per_frame = frame_cycles * 2;
+        let mut executed = 0u64;
+
+        while self.instruction_budget > 0 && executed < max_per_frame {
+            match self.cpu.step() {
+                Ok(StopReason::None) => {}
+                Ok(StopReason::Breakpoint) => {
+                    self.paused = true;
+                    println!("Breakpoint at {:08X}", self.cpu.active_regs_ref().pc);
+                    break;
+                }
+                Ok(StopReason::SingleStep) => {
+                    self.paused = true;
+                    break;
+                }
+                Ok(StopReason::Halt) => {
+                    self.paused = true;
+                    println!("CPU halted");
+                    break;
+                }
+                Ok(StopReason::Exception(e)) => {
+                    self.paused = true;
+                    println!("Exception: {:?}", e);
+                    break;
+                }
+                Ok(StopReason::InvalidInstruction(instr)) => {
+                    self.paused = true;
+                    println!("Invalid instruction {:08X} at {:08X}", instr, self.cpu.active_regs_ref().pc);
+                    break;
+                }
+                Err(e) => {
+                    self.paused = true;
+                    println!("CPU error: {}", e);
+                    break;
+                }
+            }
+            self.instruction_budget = self.instruction_budget.saturating_sub(1);
+            executed += 1;
+        }
+    }
+
+    fn step_once(&mut self) {
+        if let Ok(reason) = self.cpu.step() {
+            match reason {
+                StopReason::Breakpoint => println!("Breakpoint at {:08X}", self.cpu.active_regs_ref().pc),
+                StopReason::SingleStep => {}
+                StopReason::Halt => println!("CPU halted"),
+                StopReason::Exception(e) => println!("Exception: {:?}", e),
+                StopReason::InvalidInstruction(instr) => println!("Invalid instruction {:08X}", instr),
+                _ => {}
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        // Restart from the reset state captured after loading
+        self.cpu.threads = self.initial_threads.clone();
+        self.cpu.active_thread = 0;
+        self.cpu.stop_reason = metaemu_core::StopReason::None;
+        self.cpu.last_fault = None;
+        self.oled_display.clear();
+        self.shared_oled = SharedOled::new();
+        self.shared_input = SharedInput::new();
+        self.instruction_budget = 0;
+        println!("CPU reset");
+    }
+
+    fn render(&mut self) -> anyhow::Result<()> {
+        // Clear background
+        self.canvas.set_draw_color(Color::RGB(30, 30, 40));
+        self.canvas.clear();
+
+        // Render OLED display (left side)
+        self.oled_display.render(&mut self.canvas, 10, 10)?;
+
+        // Render debug overlay (right side)
+        self.debug_overlay.render(&mut self.canvas, &self.cpu)?;
+
+        // Status bar at bottom
+        let (win_w, win_h) = self.canvas.output_size()?;
+        let status_y = win_h as i32 - 30;
+        self.canvas.set_draw_color(Color::RGB(20, 20, 30));
+        self.canvas.fill_rect(Rect::new(0, status_y, win_w, 30))?;
+
+        // Present
+        self.canvas.present();
+        Ok(())
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    env_logger::init();
+
+    let args: Vec<String> = std::env::args().collect();
+
+    // Determine boot mode from arguments
+    let (boot_mode, path, scale) = if args.len() > 1 {
+        let arg = &args[1];
+
+        // Check if it's a flash dump (no extension or .bin/.BIN)
+        let is_flash = arg.ends_with(".bin") || arg.ends_with(".BIN") || arg.ends_with(".BIN".to_lowercase().as_str());
+
+        if is_flash {
+            (BootMode::FlashDump, PathBuf::from(arg), if args.len() > 2 { args[2].parse().unwrap_or(4) } else { 4 })
+        } else {
+            (BootMode::RamImage, PathBuf::from(arg), if args.len() > 2 { args[2].parse().unwrap_or(4) } else { 4 })
+        }
+    } else {
+        // Default: try flash dump first, then RAM image
+        let flash_default = PathBuf::from("dump/Roberts istream2 at45db 528 22nov24.BIN");
+        if flash_default.exists() {
+            (BootMode::FlashDump, flash_default, 4)
+        } else {
+            (BootMode::RamImage, PathBuf::from("/home/eddi/Technisat DigitRadio 580/unpack/ram_0037/map.json"), 4)
+        }
+    };
+
+    println!("metaemu-ui starting...");
+    println!("  Mode: {:?}", boot_mode);
+    println!("  Path: {}", path.display());
+    println!("  Scale: {}x", scale);
+    println!("\nControls:");
+    println!("  SPACE      - Pause/Resume");
+    println!("  S          - Single step");
+    println!("  R          - Reset CPU");
+    println!("  F12        - Toggle debug overlay");
+    println!("  F1-F4      - Toggle debug panels");
+    println!("  PgUp/PgDn  - Scroll disasm/memory");
+    println!("  ESC        - Quit");
+    println!("\nKeyboard mapping:");
+    println!("  F1-F5      - Preset 1-5");
+    println!("  M          - Menu");
+    println!("  I          - Info");
+    println!("  Backspace  - Back");
+    println!("  Arrows     - Up/Down/Left/Right");
+    println!("  Enter/Space- Select");
+    println!("  +/-        - Volume Up/Down");
+    println!("  PgUp/PgDn  - Encoder CW/CCW");
+    println!("  Insert     - Encoder Press");
+    println!("  Mouse wheel- Encoder");
+    println!("  Mouse drag - Encoder");
+
+    let mut app = match boot_mode {
+        BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
+        BootMode::FlashDump => EmulatorApp::new_flash(path, scale)?,
+    };
+    app.run()?;
+
+    println!("\nEmulator stopped.");
+    println!("Final: {} instructions, {} cycles", app.cpu.instruction_count, app.cpu.cycle_count);
+    Ok(())
+}
