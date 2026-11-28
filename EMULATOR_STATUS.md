@@ -445,3 +445,17 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   The loop is a wait/poll in the pre-audio main; the condition to exit it is the
   missing piece. Next: identify what 0xB03751B4 / 0xB03B7258 poll (a device
   ready bit, a queue, or a flag) so the main can proceed.
+
+### Root cause: 0037 main loops in pre-audio init, flag never set
+- The 0037 main (T2) loops in 0xB0375220..0xB0375318: it reads [A1GbP+0x7974]
+  (0), calls 0xB0379xxx (via 0xc3a5c -> 0xB0438CA8, a queue/timer init that
+  itself loops on `CMP D0.6,#0; BNE`), stores the result to [A1GbP+0x7974],
+  then branches to 0xB0375254 and continues. The flag [A1GbP+0x7974] stays 0.
+- T2 never reaches 0xB0375340 (audio/device init) or audioInitialise
+  (0xB041508C) even at 10M insns. The main is waiting for a condition that
+  never becomes true (the pre-audio init/queue/timer does not complete).
+- This is the true boot blocker: not a missing FSB message, but a pre-audio
+  init (queue/timer at 0xB0438CA8 / flag [A1GbP+0x7974]) that never completes
+  in the emulator. Next: model whatever 0xB0438CA8 waits on (likely a timer
+  tick or a device-ready event) so [A1GbP+0x7974] is set and the main proceeds
+  to audioInitialise.
