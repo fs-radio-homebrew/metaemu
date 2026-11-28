@@ -420,3 +420,16 @@ missing device/flag so the audio branch runs.
 Next: trace T2 after the last FSB attach (0xB00998xx) to find the exact
 post-init branch, and identify which device (boot_flag/query(0x20), or a
 device-registry entry) must be provided to take the audio branch.
+
+### T2 main flow (breakpoint grid)
+- T2 (the 0037 main) runs 0xB0375008 (insn 74) -> 0xB0375318 (insn 151604)
+  and then stops: 0xB0375340+ (the next init chain) is never reached.
+- 0xB0375318 is `CALLR 0xfffffe98` -> 0xB03751B4, which makes three calls to
+  0xB0379xxx (via 0x420a4) and returns to 0xB0375220 (a loop seen at insn
+  147892 in an earlier pass). The loop repeats but never advances past
+  0xB0375318.
+- 0xB0375440/0x0375448/0x0375470 (the post-0x0375318 chain incl. the
+  TST/BNE at 0x037544c) are never executed.
+So the 0037 main is stuck in a pre-audio init loop around 0xB0375220..0x0375318;
+audioInitialise (0xB041508C) is never reached. Next: identify the device/service
+the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
