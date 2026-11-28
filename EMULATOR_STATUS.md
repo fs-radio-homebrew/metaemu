@@ -409,3 +409,14 @@ find the blocking condition.
 Next: identify which flag/device the 0037 main tests before audioInitialise
 (dump [A1GbP+0x14150..] and the boot_flag/query(0x20) result) and provide the
 missing device/flag so the audio branch runs.
+
+### Gate confirmed (breakpoints + globals)
+- `bp` example: `audioInitialise` (0xB041508C) is **never hit** in 4M insns;
+  the T0 flag setter 0xB0099E90 runs at insn 8198 (early boot).
+- `gbdump`: T0 A1GbP=0xB00CD838 -> [+0x14150]=0 (audio branch flag),
+  [+0x14154]=0xB0099E90; T2 A1GbP=0xB05B76A8 -> flags 0.
+- The 0037 main's audio gate reads [A1GbP+0x14150] (and +0x14154/+0x14158);
+  with 0 the audio/device init is skipped and the system idles.
+Next: trace T2 after the last FSB attach (0xB00998xx) to find the exact
+post-init branch, and identify which device (boot_flag/query(0x20), or a
+device-registry entry) must be provided to take the audio branch.
