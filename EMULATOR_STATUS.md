@@ -355,25 +355,8 @@ data (e.g. a message on the class-20 port, or an SCB/I2C transaction result),
 not synthetic IRQs.
 
 ### Device identified via the 0286 decompile: FSB (Frontier Streaming Bus)
-Cross-referencing `unpack/decompile_0286/all_funcs_0286.c` (the 0037 handlers
-map 1:1 to named 0286 functions) identifies the class-20/43 ports:
-
-- `0x02001000 + ch*0x20` is a **message/channel engine** (per channel: +0x00
-  data, +0x04 config/control with status bit 0x10000, +0x08 extra, +0x0C status
-  read via `FUN_800381e0` = 0037 `0x80038390`, mask 0x20000 RX / 0x100000 /
-  0x200000, 0x32 = error). Channel config is packed by `FUN_80037fe0`
-  (byte width, endianness, sample fields).
-- The RX ISR (0286 RX handler = 0037 `0xB009A8D8`) reads a data word, parses it
-  into a frame via `FUN_800384fc`, and for each message calls the per-channel
-  callback `(*ctx+0xc)`. The error ISR (0037 `0xB009A7B0`) handles overflow.
-- The messages are **FSB (Frontier Streaming Bus)** frames: `FUN_80031a60`
-  returns the type name from `PTR_s_FSB_TYPE_INVALID_b065d2c0`
-  (FSB_TYPE_INVALID, FSB_TYPE_DATA_PCM, FSB_TYPE_DATA_MP4, FSB_TYPE_CMD_END,
-  FSB_TYPE_CMD_FLUSH, FSB_TYPE_CMD_STREAM, ...). The class-20/43 endpoints at
-  0x02017000 / 0x02019000 are the META<->audio-DSP (MCP) streaming links.
-
-So the blocked boot task waits for an **FSB message from the audio DSP**, not a
-bare interrupt. A faithful unblock requires a device model that pushes a real
-FSB frame onto the channel (data word at 0x02001000 + sets RX status 0x20000),
-after which IRQ 37/38 dispatches it. This is the concrete next step; naming and
-field layout above come from the 0286 decompile, not guessed.
+The class-20/43 ports (0x02017000 / 0x02019000) are Frontier Streaming Bus
+(FSB) endpoints to the audio DSP/MCP, via the message engine at 0x02001000.
+The blocked boot task waits for a real FSB message, not a bare interrupt.
+Full write-up (handler cross-reference, register layout, message types, next
+step): see docs/FSB.md.
