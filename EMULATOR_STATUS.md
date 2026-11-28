@@ -553,3 +553,17 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   init; the audio init must be invoked elsewhere (a task the kernel should
   create, or a different main path). Next: find what should call the 0037 audio
   init after FUN_b0375274 returns (thread_create / a timer task / an IRQ).
+
+### Audio init 0037 never called; T2 does not return to 0xB0375070
+- Candidate 0037 audio-init functions (0xB0411E7C, 0xB0415F84, 0xB040C594,
+  0xB0417A98, 0xB048C304 — score 1.00/0.93 vs 0286 audioInitialise) are never
+  executed in the 0037 boot (0 hits at 3M insns).
+- FUN_b0375274 (0037 main) completes its pre-audio init and returns, but T2 does
+  not return to the return address 0xB0375070 (0 hits); T2 enters the kernel
+  loop (0x800329xx) instead.
+- So the 0037 audio init is never invoked: the main returns before it, and no
+  task/IRQ/timer calls it. The boot blocker is that the 0037 application main
+  returns without starting the audio subsystem, and the kernel does not spawn
+  the audio task. Next: find the 0037 kernel path that should create/spawn the
+  audio task after the main returns (or the missing device event that triggers
+  it).
