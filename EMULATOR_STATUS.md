@@ -567,3 +567,16 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   the audio task. Next: find the 0037 kernel path that should create/spawn the
   audio task after the main returns (or the missing device event that triggers
   it).
+
+### Final: kernel 0037 never spawns a task; audio init never called
+- The kernel loop (0x80032900) is the code/timer handler (GETD/CMP/BEQ, LSR,
+  OR); T2 runs it but never calls thread_create (0x800335CC) or KRN_initTask
+  (0x8003365C) even at 10M insns. No task is ever created.
+- The 0037 main (FUN_b0375274) returns without starting the audio subsystem;
+  no task/IRQ/timer invokes the 0037 audio init (0xB0411E7C/0xB0415F84/etc.).
+- The 0037 boot is blocked because the application main returns before the audio
+  init and the kernel does not spawn the audio task. This is the root cause.
+- Next: determine how the 0037 firmware is supposed to start the audio task
+  (a different main entry, a kernel init that is missing, or a device event
+  that triggers the spawn). The 0037 image's main/audio path differs from 0286
+  and must be traced from the 0037 entry (0xB0375000) through the kernel.
