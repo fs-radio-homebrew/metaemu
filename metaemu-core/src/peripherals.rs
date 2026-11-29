@@ -602,6 +602,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(FsbShare(fsb))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x04000040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x04000100))),
+        Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
     ];
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));

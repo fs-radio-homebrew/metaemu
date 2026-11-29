@@ -11,3 +11,4 @@
 *.BIN
 *.isu
 *.log
+__pycache__/

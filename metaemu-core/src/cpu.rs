@@ -263,6 +263,7 @@ impl MetaCpu {
     fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
         let n = (no & 31) as usize;
         let t = self.active_thread;
+        let ic = self.instruction_count;
         let r = self.active_regs();
         match unit {
             U_D0 => r.d0[n] = v, U_D1 => r.d1[n] = v,
@@ -276,7 +277,12 @@ impl MetaCpu {
                 0 => { let old = r.kicks; r.tr[0] &= !v; r.kicks = r.kicks.saturating_sub(v & 0xFFFF); if r.kicks > 0 { r.tr[0] |= 2; } { debug!("T{} ack TXSTAT {:#x} kicks {}->{}", t, v, old, r.kicks); } }
                 2 => { r.tr[2] &= !v; if v & 2 != 0 && r.kicks_i > 0 { r.kicks_i -= 1; } if r.kicks_i > 0 { r.tr[2] |= 2; } }
                 4 | 6 => {}
-                k => r.tr[k] = v,
+                k => {
+                    if k == 3 && std::env::var("METAEMU_TRACE_TXMASKI").is_ok() {
+                        eprintln!("TXMASKI T{} pc={:08x}: {:08x} -> {:08x} (insn={})", t, r.pc, r.tr[3], v, ic);
+                    }
+                    r.tr[k] = v;
+                }
             },
             U_TT => {} // trace unit: ignored
             _ => return Err(format!("write to unsupported unit {}", unit)),
@@ -493,7 +499,8 @@ impl MetaCpu {
     /// ASSUME: 100 instructions per microsecond.
     pub const INSNS_PER_US: u64 = 100;
     fn tick_timers(&mut self) {
-        if self.instruction_count % Self::INSNS_PER_US != 0 { return; }
+        let div: u64 = std::env::var("METAEMU_INSNS_PER_US").ok().and_then(|v| v.parse().ok()).unwrap_or(Self::INSNS_PER_US);
+        if self.instruction_count % div != 0 { return; }
         self.advance_timers(1);
     }
     fn advance_timers(&mut self, us: u32) {
@@ -510,6 +517,7 @@ impl MetaCpu {
     /// When every running thread is blocked waiting for a trigger, jump the
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
+        if std::env::var("METAEMU_NO_IDLE_SKIP").is_ok() { return; }
         // A thread is blocked when it sits in the blocking TXSTAT/TXSTATI read
         // with nothing pending and unmasked (the MEOS idle state at interrupt
         // level, TXSTATI == 0, is the common case and must be skipped too).
@@ -544,6 +552,9 @@ impl MetaCpu {
         std::mem::swap(&mut r.pc, &mut r.pcx);
         let bit = 31 - pend.leading_zeros();
         r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24; // TXDIVTIME.IRQENC
+        if std::env::var("METAEMU_TRACE_TRIG").is_ok() {
+            eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", self.active_thread, bit, r.pc, pend, r.tr[3], self.instruction_count);
+        }
         debug!("T{} trigger {} -> {:#010x}", self.active_thread, bit, r.pc);
     }
 
