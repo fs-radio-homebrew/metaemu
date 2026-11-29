@@ -269,6 +269,31 @@ impl MetaCpu {
             U_D0 => r.d0[n] = v, U_D1 => r.d1[n] = v,
             U_A0 => r.a0[n] = v, U_A1 => r.a1[n] = v,
             U_CT if n == 2 => r.ct[2] = (v & !0x1_0000) | (r.ct[2] & 0x1_0000),
+            U_CT if n == 4 => {
+                let target = r.ct[13];
+                r.ct[4] = v;
+                // TXTIMER (ct4) free-running up counter. TXTIMERI holds the
+                // negated expiry: fire when TXTIMER + TXTIMERI reaches 0.
+                if target != 0
+                    && (v as i32).wrapping_add(target as i32) >= 0
+                    && (r.tr[2] & 1) == 0
+                {
+                    r.tr[2] |= 1;
+                }
+            }
+            U_CT if n == 13 => {
+                // TXTIMERI (ct13) holds the negated expiry (-1000, -2000, ...).
+                // Fire when TXTIMER + TXTIMERI reaches 0 (signed). Edge-latched
+                // once, cleared by the TXSTATI ack write.
+                let cur = r.ct[4];
+                r.ct[13] = v;
+                if v != 0
+                    && (cur as i32).wrapping_add(v as i32) >= 0
+                    && (r.tr[2] & 1) == 0
+                {
+                    r.tr[2] |= 1;
+                }
+            }
             U_CT => r.ct[n] = v,
             U_PC => if n == 0 { return Ok(Some(v)) } else { r.pcx = v },
             U_TR => match n & 7 {
@@ -496,8 +521,8 @@ impl MetaCpu {
     /// microsecond. TXTIMER is the free-running clock; TXTIMERI is armed with
     /// -delta and raises TIMER (bit 0) in TXSTATI when it overflows to >= 0
     /// (Linux drivers/clocksource/metag_generic.c). Same rule for TXTIMER/TXSTAT.
-    /// ASSUME: 100 instructions per microsecond.
-    pub const INSNS_PER_US: u64 = 100;
+    /// ASSUME: 10 instructions per microsecond.
+    pub const INSNS_PER_US: u64 = 10;
     fn tick_timers(&mut self) {
         let div: u64 = std::env::var("METAEMU_INSNS_PER_US").ok().and_then(|v| v.parse().ok()).unwrap_or(Self::INSNS_PER_US);
         if self.instruction_count % div != 0 { return; }
@@ -506,11 +531,20 @@ impl MetaCpu {
     fn advance_timers(&mut self, us: u32) {
         for t in self.threads.iter_mut().filter(|t| t.running) {
             let r = &mut t.regs;
-            for (ct, tr) in [(4usize, 0usize), (13, 2)] {
-                let old = r.ct[ct];
-                let new = old.wrapping_add(us);
-                r.ct[ct] = new;
-                if (old as i32) < 0 && (new as i32) >= 0 { r.tr[tr] |= 1; }
+            let old = r.ct[4];
+            r.ct[4] = r.ct[4].wrapping_add(us);
+            // TXTIMER (ct4) free-running up counter; TXTIMERI (ct13) compare
+            // target (0 = disarmed), both compared as SIGNED: negative target =
+            // already past (firmware arms with 0xfffffc18 = -1000 to fire now).
+            // Edge-latched on the crossing from below to at-or-past; cleared by
+            // the TXSTATI ack write — no refire storm on stale targets.
+            let target = r.ct[13];
+            if target != 0 {
+                let reached_now = (r.ct[4] as i32).wrapping_add(target as i32) >= 0;
+                let was_before = (old as i32).wrapping_add(target as i32) < 0;
+                if reached_now && was_before && (r.tr[2] & 1) == 0 {
+                    r.tr[2] |= 1;
+                }
             }
         }
     }
@@ -531,8 +565,14 @@ impl MetaCpu {
         let next = self.threads.iter().filter(|t| t.running).flat_map(|t| {
             let r = &t.regs;
             let mut v = vec![];
-            if r.tr[3] & 1 != 0 && (r.ct[13] as i32) < 0 { v.push((r.ct[13] as i32).unsigned_abs() as u64); }
-            if r.tr[1] & 1 != 0 && (r.ct[4] as i32) < 0 { v.push((r.ct[4] as i32).unsigned_abs() as u64); }
+            if r.tr[3] & 1 != 0 && r.ct[13] != 0 {
+                let d = (r.ct[13] as i32).wrapping_sub(r.ct[4] as i32);
+                v.push(if d > 0 { d as u64 } else { 1 });
+            }
+            if r.tr[1] & 1 != 0 && r.ct[13] != 0 {
+                let d = (r.ct[4] as i32).wrapping_sub(r.ct[13] as i32);
+                v.push(if d > 0 { d as u64 } else { 1 });
+            }
             v
         }).min();
         if let Some(us) = next {
