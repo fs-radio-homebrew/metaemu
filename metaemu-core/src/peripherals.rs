@@ -678,10 +678,25 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let irq = irq_share.unwrap_or_else(|| Arc::new(Mutex::new(SystemIrqController::new())));
     let fsb = Arc::new(Mutex::new(FsbEngine::new(irq.clone())));
     
-    // Load AT45 flash dump
-    let flash_path = std::env::var("METAEMU_FLASH_PATH").unwrap_or_else(|_| 
-        "../dump/Roberts istream2 at45db 528 22nov24.BIN".to_string());
-    let flash_data = std::fs::read(&flash_path).expect("Failed to read flash dump");
+    // Load AT45 flash dump - try multiple paths for Windows compatibility
+    let flash_path = std::env::var("METAEMU_FLASH_PATH").unwrap_or_else(|_| {
+        // Try current directory first (Windows), then relative path (Linux)
+        let candidates = [
+            "Roberts istream2 at45db 528 22nov24.BIN",
+            "../dump/Roberts istream2 at45db 528 22nov24.BIN",
+            "dump/Roberts istream2 at45db 528 22nov24.BIN",
+        ];
+        for candidate in &candidates {
+            if std::path::Path::new(candidate).exists() {
+                return candidate.to_string();
+            }
+        }
+        // Fallback to original path
+        "../dump/Roberts istream2 at45db 528 22nov24.BIN".to_string()
+    });
+    let flash_data = std::fs::read(&flash_path).unwrap_or_else(|e| {
+        panic!("Failed to read flash dump from {}: {}", flash_path, e);
+    });
     
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))), // Function pointer table at 0x04000000 (set via 0x02047150)
