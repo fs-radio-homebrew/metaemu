@@ -47,6 +47,18 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
 /// This bypasses the HLE loader and lets the CPU run the real boot process:
 /// image B -> boot script -> stage 3 -> LZO decompress -> core load script.
 pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
+    // Boot image selection is encoded in the ROM boot flags (a2 / D0Ar2),
+    // which the CPU ROM sets before handing off to the stage2_loader:
+    //   (flags >> 0x14) & 3 == 1  -> image A (USB DFU recovery)
+    //   (flags >> 0x12) & 3 != 3  -> image B (normal boot)  [default]
+    // METAEMU_BOOT_IMAGE=A selects image A (DFU); default is image B.
+    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
+    create_cpu_from_flash_lle_mode(flash_path, image_a)
+}
+
+/// Build the LLE CPU, selecting image A (DFU) or image B (normal boot) via the
+/// ROM boot flags handed to the stage2_loader in D0Ar2.
+pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result<MetaCpu> {
     println!("=== TRUE LLE Flash boot: {} ===", flash_path);
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
@@ -161,29 +173,36 @@ pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
     let mut cpu = MetaCpu::new(memory, irq_controller);
     cpu.fsb = fsb;
     
-    // Start from image B entry point (0xE0000010) with correct arguments:
-    // a1 (D1Ar1) = pointer to ROM boot struct (we'll use 0 for now)
-    // flags (D0Ar2) = boot flags (0 = normal boot)
-    // end (D1Ar3) = end of loaded blob = 0xE0022EC0
+    // Start from the stage2_loader reset vector (0xE0000000), NOT image B.
+    // Image B is linked for load base 0xE0000000 but sits at chain offset
+    // 0x20EC0; the stage2_loader self-relocates to 0xE0030000 and then copies
+    // image B down to 0xE0000000 before jumping to its entry (+0x10). Jumping
+    // straight to image B at 0xE0020EC0 lands in a zero-padded region because
+    // its absolute MOVT #0xe000 references assume base 0xE0000000.
+    // Arguments match the ROM->stage2 hand-off:
+    //   a1 (D1Ar1) = ROM boot struct pointer (0 = none)
+    //   a2 (D0Ar2) = boot flags (0 = normal boot)
+    //   a3 (D1Ar3) = end of loaded blob = 0xE0022EC0
     cpu.threads[0].running = false;
     cpu.threads[1].running = false;
-    
-    // Thread 0 (T2) runs image B
+
+    // Thread 0 (T2) runs the stage2_loader reset vector
     cpu.threads[0].running = true;
-    cpu.threads[0].regs.a0[0] = 0xE002_43C8; // A0StP (stack for image B)
-    cpu.threads[0].regs.pc = 0xE002_0ED0; // image B entry +0x10 (0xE0020EC0 + 0x10)
+    cpu.threads[0].regs.a0[0] = 0xE002_43C8; // A0StP (stack, grows up)
+    cpu.threads[0].regs.pc = 0xE000_0000; // stage2_loader reset vector
     cpu.threads[0].regs.a1[0] = 0; // a1 = ROM boot struct (0 = none)
-    cpu.threads[0].regs.d0[3] = 0; // flags = 0 (normal boot)
-    cpu.threads[0].regs.d1[3] = 0xE002_2EC0; // end = end of loaded blob
+    // a2 = ROM boot flags: bit 0x14 field = 1 selects image A (DFU); 0 = image B.
+    cpu.threads[0].regs.d0[3] = if image_a { 1u32 << 0x14 } else { 0 };
+    cpu.threads[0].regs.d1[3] = 0xE002_2EC0; // a3 = end of loaded blob
     cpu.threads[0].regs.d1[4] = 0xE000_0000; // D1RtP = return to load base
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
-    
+
     // Thread 1 (T0) - halt
     cpu.threads[1].running = false;
-    
+
     cpu.active_thread = 0;
-    cpu.set_boot_stage(BootStage::ImageBReloc);
-    
+    cpu.set_boot_stage(BootStage::Stage2Load);
+
     Ok(cpu)
 }
 

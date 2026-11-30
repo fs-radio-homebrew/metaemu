@@ -10,8 +10,10 @@ fn main() -> anyhow::Result<()> {
     }
     let max: u64 = a[2].parse()?;
     let pcs: Vec<u32> = a[3].split(',').map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16)).collect::<Result<_, _>>()?;
-    // Use true LLE boot from image B with AT45 access
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    // Boot image selection: METAEMU_BOOT_IMAGE=A (DFU) or B (normal, default).
+    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
+    // Use true LLE boot from the stage2_loader with AT45 access
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle_mode(&a[1], image_a)?;
     let mut last = [u32::MAX; 4];
     
     // OLED trace
@@ -47,6 +49,12 @@ fn main() -> anyhow::Result<()> {
         }
     }
     // TC_DUMP=addr:len,... prints 32-bit words after the run.
+    if std::env::var("TC_FINAL").is_ok() {
+        for t in 0..4 {
+            let r = &cpu.threads[t].regs;
+            eprintln!("T{} pc={:08x} A0StP={:08x} D1RtP={:08x} running={} insn={}", t, r.pc, r.a0[0], r.d1[4], cpu.threads[t].running, cpu.instruction_count);
+        }
+    }
     if let Ok(d) = std::env::var("TC_DUMP") {
         for e in d.split(',') {
             let mut it = e.split(':');

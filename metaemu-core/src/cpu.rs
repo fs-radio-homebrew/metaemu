@@ -149,6 +149,9 @@ pub struct MetaCpu {
     pub mmio_regs: HashMap<u32, u32>,
     /// Simulated microseconds skipped while all threads were idle.
     pub idle_us: u64,
+    /// Cycles to charge to TXTIMER for the NEXT step (cycle-accurate CPI model:
+    /// set from the previously executed instruction's class cost).
+    pending_cycles: u32,
     idle_skip_pause: u32,
     irq_selftest_done: bool,
     /// (pc, vector) of ROM calls, for HLE development (METAEMU_ROM_TRACE=1).
@@ -285,6 +288,7 @@ impl MetaCpu {
             profile: std::env::var("METAEMU_PROFILE").ok().map(|_| HashMap::new()),
             mmio_regs: HashMap::new(),
             idle_us: 0,
+            pending_cycles: 1,
             idle_skip_pause: 0,
             irq_selftest_done: false,
             rom_trace: Vec::new(),
@@ -755,6 +759,13 @@ impl MetaCpu {
             None => Flow::Stop("no matching opcode template".into()),
             Some(tp) => self.exec(insn, pc, tp)?,
         };
+        // Charge this instruction's cycle cost to the NEXT tick_timers() call.
+        // (Cycle-accurate CPI model; `taken` = the PC was redirected.)
+        self.pending_cycles = match (&flow, self.decode.get(insn)) {
+            (Flow::Jump(_), Some(tp)) => self.insn_cycles(tp, insn, true),
+            (_, Some(tp)) => self.insn_cycles(tp, insn, false),
+            _ => 1,
+        };
         match flow {
             Flow::Next => self.threads[t].regs.pc = pc.wrapping_add(4),
             Flow::Jump(a) => self.threads[t].regs.pc = a,
@@ -766,7 +777,7 @@ impl MetaCpu {
             }
         }
         self.instruction_count += 1;
-        self.cycle_count += 1;
+        self.cycle_count += self.pending_cycles as u64;
         if self.single_step {
             self.single_step = false;
             self.stop_reason = StopReason::SingleStep;
@@ -780,10 +791,46 @@ impl MetaCpu {
     /// -delta and raises TIMER (bit 0) in TXSTATI when it overflows to >= 0
     /// (Linux drivers/clocksource/metag_generic.c). Same rule for TXTIMER/TXSTAT.
     /// Cycles per instruction at the 166 MHz core clock. TXTIMER (ct4) is
-    /// clocked from the core clock, so ct4 advances by CPI each instruction
-    /// (delay values in the firmware are native TXTIMER ticks). Default 1 =
-    /// ideal RISC 1 cycle/insn; override with METAEMU_CPI.
+    /// clocked from the core clock, so ct4 advances by the executed
+    /// instruction's cycle cost each step (delay values in the firmware are
+    /// native TXTIMER ticks). The absolute 166 MHz never enters the model —
+    /// the firmware only uses timer DELTAS, so frequency cancels out and only
+    /// the cycles-per-instruction ratio matters. Default model is cycle-
+    /// accurate per instruction class (see `insn_cycles`); override the whole
+    /// model with METAEMU_CPI=N for a fixed CPI.
     pub const CPI: u32 = 1;
+    /// Reconstructed per-class cycle costs for the META HTP in-order pipeline.
+    /// No public TRM exists; these are derived from the Chorus 3 pipeline model
+    /// and the firmware's own delay/scheduler loops. `taken` marks a control-
+    /// flow instruction that actually redirected the PC (branch/jump/call/swap).
+    fn insn_cycles(&self, tp: &crate::isa::Template, insn: u32, taken: bool) -> u32 {
+        use crate::isa::Enc::*;
+        // Fixed-CPI override for diagnostics / A-B comparison.
+        if let Ok(v) = std::env::var("METAEMU_CPI") {
+            return v.parse().unwrap_or(Self::CPI);
+        }
+        match tp.enc {
+            // Multi-register memory transfers (MSETL/MSETD/MGETL/MGETD):
+            // 1 cycle + 2 cycles per additional word moved (load/store unit
+            // is 2 words/cycle). Count field is bits [7:4] (ASSUME).
+            MgetMset => {
+                let n = ((insn >> 4) & 0xf).max(1);
+                1 + 2 * n
+            }
+            // Memory/control-register accesses (GETD/SETD/GET/SET/LNKGET and the
+            // DgetSet template): 2 cycles (address gen + load-use latency).
+            Mdrd | GetSet | GetSetExt | Lnkget | DgetSet => 2,
+            // Taken control flow costs a pipeline refill; untaken is single-cycle.
+            Branch | Jump | Callr | Swap => if taken { 2 } else { 1 },
+            // FPU / DSP multi-cycle execution units.
+            Fmov | Fmmov | FmovData | FmovI | Fpack | Fswap | Fcmp | Fminmax
+            | Fconv | Fconvx | Fbarith | Fearith | Frec | Fsimd | FgetSetAcf
+            | Dalu | Dtemplate => 2,
+            // Single-cycle: ALU, shift, bitop, cmp, minmax, mov, movt/add,
+            // cache maintenance, kick, swizzle, cond-set, etc.
+            _ => 1,
+        }
+    }
     fn tick_timers(&mut self) {
         // Legacy diagnostic: METAEMU_INSNS_PER_US=N -> 1 ct4 tick per N insns.
         if let Ok(v) = std::env::var("METAEMU_INSNS_PER_US") {
@@ -792,8 +839,8 @@ impl MetaCpu {
             self.advance_timers(1);
             return;
         }
-        // Cycle-accurate: TXTIMER = core clock (166 MHz), ct4 += CPI per insn.
-        let cpi: u32 = std::env::var("METAEMU_CPI").ok().and_then(|v| v.parse().ok()).unwrap_or(Self::CPI);
+        // Cycle-accurate: advance TXTIMER by the previous instruction's cost.
+        let cpi = self.pending_cycles.max(1);
         self.advance_timers(cpi);
     }
     fn advance_timers(&mut self, us: u32) {
@@ -918,8 +965,11 @@ impl MetaCpu {
         }
         let r = match tp.enc {
             Enc::Branch => {
-                // META B instruction: 24-bit signed offset in bits 27-4 (shifted by 4)
-                let off = sext((w >> 4) & 0xffffff, 24).wrapping_mul(4);
+                // META PC-relative branch: 19-bit signed word offset in bits 23-5
+                // (same field as CALLR/JUMP), target = PC + (offset << 2).
+                // The previous (w>>4)&0xffffff form double-counted bit 4 and
+                // mis-signed negative offsets, landing in zero-padded regions.
+                let off = sext((w >> 5) & 0x7ffff, 19).wrapping_mul(4);
                 // "B<cc>R" = branch-repeat on the TXRPT (CT.3) hardware loop counter.
                 // ASSUME: taken while TXRPT != 0, decremented when taken
                 // (so MOV TXRPT,#n runs the loop body n+1 times).
@@ -928,7 +978,6 @@ impl MetaCpu {
                     if r.ct[3] == 0 { return Ok(Flow::Next); }
                     r.ct[3] -= 1;
                 }
-                eprintln!("[CPU] Branch: pc={:#x} off={:#x} target={:#x}", pc, off as u32, pc.wrapping_add(off as u32));
                 Ok(Flow::Jump(pc.wrapping_add(off as u32)))
             }
             Enc::Callr => {
