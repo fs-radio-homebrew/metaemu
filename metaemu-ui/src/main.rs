@@ -161,6 +161,14 @@ impl EmulatorApp {
                 self.shared_oled.clear_dirty();
             }
 
+            // Sync OLED from DisplayController peripheral (0x02062000)
+            if let Some(disp_periph) = self.cpu.memory.get_peripheral(0x0206_2000) {
+                let mut guard = disp_periph.lock().unwrap();
+                if let Some(fb) = guard.framebuffer() {
+                    self.oled_display.framebuffer_mut().copy_from_slice(fb);
+                }
+            }
+
             // Render
             self.render()?;
 

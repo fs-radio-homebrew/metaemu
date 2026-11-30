@@ -136,6 +136,11 @@ impl Memory {
         self.regions.insert(base, region);
     }
 
+    /// Get a peripheral by its base address
+    pub fn get_peripheral(&self, base: u32) -> Option<Arc<Mutex<dyn Peripheral>>> {
+        self.regions.get(&base).and_then(|r| r.peripheral.clone())
+    }
+
     /// Load RAM image from core_loadscript.py output (map.json + VA.bin files)
     pub fn load_ram_image(&mut self, map_path: &str) -> Result<()> {
         let map_content = std::fs::read_to_string(map_path)?;

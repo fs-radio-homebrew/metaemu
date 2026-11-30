@@ -15,6 +15,12 @@ pub trait Peripheral: Send + Sync {
     fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { None }
     /// Optional shared handle to the FSB channel/message engine.
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { None }
+    /// Downcast support for accessing concrete peripheral types
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    /// Optional framebuffer for display peripherals
+    fn framebuffer(&self) -> Option<&[u8]> { None }
+    fn framebuffer_mut(&mut self) -> Option<&mut [u8]> { None }
 }
 
 /// Interrupt controller
@@ -170,6 +176,8 @@ impl Peripheral for GpioController {
     fn name(&self) -> &str { "GPIO Controller" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x1000 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Status/Input Registers (0x04800000..0x04803000)
@@ -215,6 +223,8 @@ impl Peripheral for InputStatus {
     fn name(&self) -> &str { "Input Status" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x3000 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Front Panel Serial Engine (0x02040000 / 0x02041200)
@@ -367,6 +377,8 @@ impl Peripheral for FrontPanelSerial {
     fn name(&self) -> &str { "Front Panel Serial Engine" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x10000 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Timer peripheral (for krn_udelay and scheduler tick)
@@ -427,6 +439,8 @@ impl Peripheral for Timer {
     fn name(&self) -> &str { "Timer" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn irq_line(&self) -> Option<u32> { Some(self.irq) }
 }
 
@@ -469,6 +483,8 @@ impl Peripheral for MeosThreadControl {
     fn name(&self) -> &str { "MEOS Thread Control" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Scheduler Kick (0x04000100)
@@ -497,6 +513,8 @@ impl Peripheral for SchedulerKick {
     fn name(&self) -> &str { "Scheduler Kick" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Chip ID / Revision (0x04830000)
@@ -535,6 +553,8 @@ impl Peripheral for ChipId {
     fn name(&self) -> &str { "Chip ID / Revision" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x1000 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Function pointer table at 0x04000000.
@@ -590,6 +610,8 @@ impl Peripheral for FunctionTable {
     fn name(&self) -> &str { "Function Pointer Table" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { (self.data.len() * 4) as u32 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// MCP/DSP Host Port (0x02041000)
@@ -639,6 +661,8 @@ impl Peripheral for McpHostPort {
     fn name(&self) -> &str { "MCP/DSP Host Port" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x10000 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Factory to create all peripherals for 0037/0286
@@ -729,21 +753,36 @@ impl Peripheral for Uart {
     fn name(&self) -> &str { "UART" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Front-panel OLED display controller at 0x02062000 (Chorus 3).
 /// The firmware initializes it by writing a sequence of commands to registers
 /// and then writes a vector of function pointers (interrupt handlers) to
 /// 0x04000000. We model a minimal state machine that accepts the init sequence.
-#[derive(Default)]
+/// Includes a 128x64 1bpp framebuffer for rendering.
 pub struct DisplayController {
     base: u32,
-    state: u8,
+    /// 1bpp framebuffer: 128x64 = 1024 bytes
+    framebuffer: Vec<u8>,
+    /// Command register
+    cmd_reg: u32,
+    /// Data register
+    data_reg: u32,
+    /// Status register
+    status_reg: u32,
 }
 
 impl DisplayController {
     pub fn new(base: u32) -> Self {
-        Self { base, state: 0 }
+        Self {
+            base,
+            framebuffer: vec![0u8; 1024], // 128x64/8
+            cmd_reg: 0,
+            data_reg: 0,
+            status_reg: 0x01, // Ready
+        }
     }
 }
 
@@ -751,9 +790,10 @@ impl Peripheral for DisplayController {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let offset = addr - self.base;
         match offset {
-            0x00 => Ok(0x01), // Status: ready
-            0x04 => Ok(0),    // Control
-            0x08 => Ok(0),    // Interrupt status
+            0x00 => Ok(self.status_reg),
+            0x04 => Ok(self.cmd_reg),
+            0x08 => Ok(self.data_reg),
+            0x0C => Ok(self.framebuffer.len() as u32),
             _ => Ok(0),
         }
     }
@@ -761,17 +801,39 @@ impl Peripheral for DisplayController {
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let offset = addr - self.base;
         match offset {
-            0x00 => { self.state = (val & 0xFF) as u8; }
-            0x04 => { }
-            0x08 => { }
+            0x00 => { self.status_reg = val; }
+            0x04 => {
+                self.cmd_reg = val;
+                // Simple command handling (SSD1309-like)
+                match val {
+                    0xAE => { self.status_reg &= !0x01; } // Display off
+                    0xAF => { self.status_reg |= 0x01; }  // Display on
+                    0x20 => { } // Memory mode
+                    0xA0..=0xA1 => { } // Segment remap
+                    0xC0..=0xC8 => { } // COM scan direction
+                    0xDA => { } // COM pins
+                    0x81 => { } // Contrast
+                    0xD5 => { } // Clock divide
+                    0xD9 => { } // Pre-charge
+                    0xDB => { } // VCOM detect
+                    0x2E => { } // Stop scroll
+                    0x2F => { } // Start scroll
+                    _ => { }
+                }
+            }
+            0x08 => { self.data_reg = val; }
             _ => {}
         }
         Ok(())
     }
 
-    fn name(&self) -> &str { "Display Controller (OLED)" }
+    fn name(&self) -> &str { "Display Controller (NE8251 OLED)" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    fn framebuffer(&self) -> Option<&[u8]> { Some(&self.framebuffer) }
+    fn framebuffer_mut(&mut self) -> Option<&mut [u8]> { Some(&mut self.framebuffer) }
 }
 
 pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
@@ -899,6 +961,8 @@ impl Peripheral for SystemIrqController {
     fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { None }
     fn base_addr(&self) -> u32 { 0x0482_0000 }
     fn size(&self) -> u32 { 0x3800 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// FSB (Frontier Streaming Bus) channel/message engine at 0x02001000.
@@ -1070,6 +1134,8 @@ impl Peripheral for FsbShare {
     fn name(&self) -> &str { "FSB channel engine" }
     fn base_addr(&self) -> u32 { 0x0200_1000 }
     fn size(&self) -> u32 { 0x200 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { Some(self.0.clone()) }
 }
 
@@ -1102,6 +1168,8 @@ impl Peripheral for BlackboxDevice {
     fn name(&self) -> &str { "Blackbox device (opt-in)" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// Shared handle used by the loader and the optional IRQ test source.
@@ -1113,6 +1181,8 @@ impl Peripheral for IrqShare {
     fn name(&self) -> &str { "System interrupt controller" }
     fn base_addr(&self) -> u32 { 0x0482_0000 }
     fn size(&self) -> u32 { 0x3800 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn irq_controller(&self) -> Option<Arc<Mutex<SystemIrqController>>> { Some(self.0.clone()) }
 }
 
@@ -1125,4 +1195,6 @@ impl Peripheral for IrqSelfTest {
     fn name(&self) -> &str { "IRQ self-test" }
     fn base_addr(&self) -> u32 { 0 }
     fn size(&self) -> u32 { 0 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
