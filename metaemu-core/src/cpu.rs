@@ -340,9 +340,18 @@ impl MetaCpu {
             // 0x02047000 block: after setting enable bit 0x100 in +0x40 the driver
             // (0x8003A478) polls +0x44 bit 0. ASSUME: bit 0 = ready/done.
             0x0204_7044 => v | 1,
-            // 0x02047000 block: event-7 wait (0x8003ad84) spins on +0x4c bit0
-            // (peripheral ready). Same block/driver as +0x44; report ready.
-            0x0204_704c => v | 1,
+            // 0x02047000 = auxiliary ADC. Kernel 0x8003ad84(ch) starts a
+            // conversion and polls +0x4c bit0 (done); sample = (v & 0x7ff) >> 1
+            // (10 bit). The boot entropy gatherer (b03b72c4) feeds the sample
+            // LSB through a von Neumann extractor (b03b7184): a constant
+            // sample never yields a bit and hangs boot. A real ADC always has
+            // LSB noise -> mid-scale + deterministic 2-bit jitter.
+            0x0204_704c => {
+                let mut x = self.instruction_count ^ 0x9E37_79B9_7F4A_7C15;
+                x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33;
+                let sample = 0x200 + (x as u32 & 3);
+                (sample << 1) | 1
+            }
             _ => v,
         }
     }
@@ -494,7 +503,8 @@ impl MetaCpu {
         // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.
         // Fix: salva D1.5 (state) in [gbp+0xa99e] all'ingresso (0xb03b72c4),
         // ripristina all'uscita (0xb03b7328), incrementa all'uscita.
-        {
+        // Opt-in (METAEMU_POLL_FIX): NOT faithful, D1.5 is a pointer, not the state.
+        if std::env::var("METAEMU_POLL_FIX").is_ok() {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
             let gbp = self.threads[t].regs.a1[0];
@@ -717,7 +727,7 @@ impl MetaCpu {
         if r.istat || pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);
-        self.threads[me].isr_saved_d1_5 = Some(r.d1[5]);
+        if std::env::var("METAEMU_ISR_BANK_D15").is_ok() { self.threads[me].isr_saved_d1_5 = Some(r.d1[5]); }
         let bit = 31 - pend.leading_zeros();
         r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
         if std::env::var("METAEMU_TRACE_TRIG").is_ok() {
