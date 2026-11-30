@@ -1,5 +1,6 @@
 //! Log the arguments every time a thread reaches one of the given PCs.
 //! Usage: tracecall <flash.BIN> <max_instr> <pc hex>[,<pc hex>...]
+//! Env: METAEMU_TRACE_OLED=interval  - dump OLED framebuffer every N instructions
 use metaemu_core::cpu::StopReason;
 
 fn main() -> anyhow::Result<()> {
@@ -11,6 +12,11 @@ fn main() -> anyhow::Result<()> {
     let pcs: Vec<u32> = a[3].split(',').map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16)).collect::<Result<_, _>>()?;
     let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
     let mut last = [u32::MAX; 4];
+    
+    // OLED trace
+    let oled_interval: Option<u64> = std::env::var("METAEMU_TRACE_OLED").ok().and_then(|v| v.parse().ok());
+    let mut next_oled_dump = oled_interval.unwrap_or(u64::MAX);
+
     while cpu.instruction_count < max {
         let t = cpu.active_thread as usize;
         let r = &cpu.threads[t].regs;
@@ -24,6 +30,19 @@ fn main() -> anyhow::Result<()> {
         match cpu.step()? {
             StopReason::None | StopReason::Halt => {}
             other => { println!("stop: {:?} {:?}", other, cpu.last_fault); break; }
+        }
+        
+        // Periodic OLED dump
+        if let Some(interval) = oled_interval {
+            if cpu.instruction_count >= next_oled_dump {
+                if let Some(disp_periph) = cpu.memory.get_peripheral(0x0206_2000) {
+                    let guard = disp_periph.lock().unwrap();
+                    if let Some(disp) = guard.as_any().downcast_ref::<metaemu_core::peripherals::DisplayController>() {
+                        println!("\n=== OLED at {} insn ===\n{}", cpu.instruction_count, disp.render_ascii());
+                    }
+                }
+                next_oled_dump = cpu.instruction_count + interval;
+            }
         }
     }
     // TC_DUMP=addr:len,... prints 32-bit words after the run.

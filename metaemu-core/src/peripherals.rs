@@ -578,7 +578,9 @@ impl Peripheral for FunctionTable {
         let offset = (addr - self.base) / 4;
         if (offset as usize) < self.data.len() {
             let val = self.data[offset as usize];
-            eprintln!("[FunctionTable] Read offset={} (addr={:#x}) = {:#x}", offset, addr, val);
+            if offset >= 15 && offset <= 24 {
+                eprintln!("[FunctionTable] Read display idx={} (addr={:#x}) = {:#x}", offset, addr, val);
+            }
             Ok(val)
         } else {
             eprintln!("[FunctionTable] Read offset={} (addr={:#x}) = 0 (out of bounds)", offset, addr);
@@ -834,6 +836,29 @@ impl Peripheral for DisplayController {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn framebuffer(&self) -> Option<&[u8]> { Some(&self.framebuffer) }
     fn framebuffer_mut(&mut self) -> Option<&mut [u8]> { Some(&mut self.framebuffer) }
+}
+
+impl DisplayController {
+    /// Render framebuffer as ASCII art (128x64 1bpp)
+    pub fn render_ascii(&self) -> String {
+        let mut out = String::new();
+        out.push_str("+----------------------------------------------------------------+
+");
+        for page in 0..8 {
+            out.push_str("|");
+            for col in 0..128 {
+                let byte_idx = page * 16 + col;
+                let bit = 7; // MSB = top pixel in page
+                let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
+                out.push(if on { '#' } else { ' ' });
+            }
+            out.push_str("|
+");
+        }
+        out.push_str("+----------------------------------------------------------------+
+");
+        out
+    }
 }
 
 pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {

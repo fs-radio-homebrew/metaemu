@@ -633,12 +633,25 @@ impl MetaCpu {
                 }
             }
             
-            // Forza uscita poll-loop: forza D0Re0=0 a 0xb03b7318
+            // Forza uscita poll-loop: forza D0Re0=1 a 0xb03b7318 per matchare D0[7]=1 e uscire dal loop
             // Opt-in only (METAEMU_EVENT7_FIX): not faithful, forces early exit
             if std::env::var("METAEMU_EVENT7_FIX").is_ok() && pc == 0xb03b_7318 {
-                self.threads[t].regs.d0[0] = 0;
+                self.threads[t].regs.d0[0] = 1;
                 eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
             }
+        }
+
+        // Hack: skip kernel wait call in poll loop handler (b03b72fc CALLR to 0x8003ad84)
+        // The kernel wait spins forever; we skip it so poll loop can exit and state machine advances.
+        {
+            let t = self.active_thread as usize;
+            let pc = self.threads[t].regs.pc;
+            if pc == 0xb03b_72fc {
+                // CALLR to kernel wait event 7 at 0x8003ad84 -> skip to return point b03b7300
+                self.threads[t].regs.pc = 0xb03b_7300;
+                eprintln!("[CPU] Skipped kernel wait call at b03b72fc -> b03b7300 insn={}", self.instruction_count);
+            }
+            eprintln!("[CPU] Hack check: t={} pc={:#x} insn={}", t, pc, self.instruction_count);
         }
 
         let t = self.active_thread as usize;

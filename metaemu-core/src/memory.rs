@@ -218,14 +218,13 @@ impl Memory {
                     ]);
                     // Hack: kernel object T2 return address at b05bf214 is 0 in RAM image.
                     // Context switch at 80021570 reads [kernel_obj+484] for return address.
-                    // If 0, return T2 entry point (b0375000) so first context switch works.
+                    // Only intercept if uninitialized (val == 0) to avoid overwriting saved return addresses.
+                    // T2 yields from poll loop handler at b03b72fc (CALLR to kernel wait event 7).
+                    // Return address should be instruction after CALLR: b03b7300.
                     if addr == 0xb05bf214 && val == 0 {
-                        const T2_ENTRY: u32 = 0xb0375000;
-                        eprintln!("[MEM] read32({:#x}) intercepted: returning T2 entry {:#x} instead of 0", addr, T2_ENTRY);
-                        return Ok(T2_ENTRY);
-                    }
-                    if addr == 0xb05b75a0 || addr == 0xb05b763c || addr == 0xb05bf214 {
-                        eprintln!("[MEM] read32({:#x}) = {:#x} (bank {:#x}-{:#x} off={:#x})", addr, val, base_val, base_val+size_val, off);
+                        const T2_POLL_RESUME: u32 = 0xb03b7300;
+                        eprintln!("[MEM] read32({:#x}) intercepted: returning T2 poll resume {:#x} instead of 0", addr, T2_POLL_RESUME);
+                        return Ok(T2_POLL_RESUME);
                     }
                     return Ok(val);
                 }
