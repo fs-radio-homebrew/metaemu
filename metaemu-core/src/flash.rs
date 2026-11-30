@@ -30,7 +30,7 @@ use std::path::Path;
 /// AT45DB Flash device (528-byte pages)
 pub struct At45dbFlash {
     /// Raw flash dump data
-    data: Vec<u8>,
+    pub data: Vec<u8>,
     /// Total pages
     num_pages: usize,
     /// Page size in bytes (528)

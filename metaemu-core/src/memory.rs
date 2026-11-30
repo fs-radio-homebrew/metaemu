@@ -230,8 +230,10 @@ impl Memory {
 
                 if let Some(peripheral) = &region.peripheral {
                     // MMIO read
-                    return peripheral.lock().unwrap().read32(addr)
+                    let r = peripheral.lock().unwrap().read32(addr)
                         .map_err(|e| MemError::Peripheral(e));
+                    if trace_mmio() { eprintln!("[MMIO] R {:08x} -> {:08x?}", addr, r); }
+                    return r;
                 }
 
                 if let Some(data) = &region.data {
@@ -283,8 +285,12 @@ impl Memory {
 
                 if let Some(peripheral) = &region.peripheral {
                     // MMIO write
-                    return peripheral.lock().unwrap().write32(addr, val)
-                        .map_err(|e| MemError::Peripheral(e));
+                    if trace_mmio() { eprintln!("[MMIO] W {:08x} <- {:08x}", addr, val); }
+                    let p = peripheral.clone();
+                    let r = p.lock().unwrap().write32(addr, val).map_err(MemError::Peripheral);
+                    let job = p.lock().unwrap().take_dma();
+                    if let Some(job) = job { self.run_dma(&p, job); }
+                    return r;
                 }
 
                 if let Some(data) = &mut region.data {
@@ -403,4 +409,20 @@ struct RamSpan {
     file: String,
     name: String,
     perms: String, // "rx", "rw", "ro"
+}
+impl Memory {
+    /// Bus-master DMA: memory -> peripheral (TX) then peripheral -> memory (RX).
+    fn run_dma(&mut self, p: &Arc<Mutex<dyn Peripheral>>, job: crate::peripherals::DmaJob) {
+        let tx: Vec<u8> = (0..job.tx_len).map(|i| self.read8(job.tx_addr.wrapping_add(i)).unwrap_or(0)).collect();
+        let rx = p.lock().unwrap().dma_exchange(&job, &tx);
+        for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.rx_addr.wrapping_add(i as u32), *b); }
+        p.lock().unwrap().dma_complete(&job);
+        if trace_mmio() { eprintln!("[DMA] tx {:08x}+{} {:02x?} -> rx {:08x}+{} {:02x?}", job.tx_addr, job.tx_len, tx, job.rx_addr, job.rx_len, &rx[..rx.len().min(16)]); }
+    }
+}
+
+/// METAEMU_TRACE_MMIO=1: log every 32-bit MMIO access (cached lookup).
+fn trace_mmio() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
 }

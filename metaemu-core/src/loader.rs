@@ -56,6 +56,10 @@ pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
     create_cpu_from_flash_lle_mode(flash_path, image_a)
 }
 
+/// Where the ROM model places its boot-device descriptor (top of core memory,
+/// outside the blob, the stage2 copy at 0xE0030000 and image B's stack).
+const ROM_BOOT_DESC: u32 = 0xE00F_0000;
+
 /// Build the LLE CPU, selecting image A (DFU) or image B (normal boot) via the
 /// ROM boot flags handed to the stage2_loader in D0Ar2.
 pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result<MetaCpu> {
@@ -101,6 +105,33 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let e0000_bank_idx = BANKS.iter().position(|b| b.0 == 0xE000_0000).unwrap();
     let e0000_off = 0; // 0xE0000000 is the base of this bank
     banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
+
+    // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
+    // The ROM hands stage2 (and, via stage2, image B) a pointer in D1Ar1 to
+    // the descriptor of the boot device it booted from. Image B copies 0x100 B
+    // from it (0xE0000164) and uses (reconstructed from image B):
+    //   +136 flash address of the boot script   (= page-0 header word 2);
+    //        image B loads it in D0.5 (0xE0000E64) and passes it as the
+    //        AT45 address (D1Ar5) of every record read (0xE0000584)
+    //   +96  flash read type 1..4; 1 = AT45 0xE8 continuous read,
+    //        3 addr bytes (page<<10|byte) + 4 dummy
+    //   +200 SPI config (= page-0 header word 3): bits[25:24] SPI port,
+    //        bit8 transfer path, bit16 / bit12 / bit4 options
+    // ROM code is not in the dump; values come from the page-0 header the
+    // ROM itself parses (magic 0x01AA5500, hlen, script addr, SPI cfg).
+    let hdr = |i: usize| -> u32 {
+        let o = flash.at45_to_offset(i as u32 * 4);
+        u32::from_le_bytes([flash.data[o], flash.data[o + 1], flash.data[o + 2], flash.data[o + 3]])
+    };
+    if hdr(0) != 0x01AA_5500 {
+        return Err(anyhow!("page-0 boot header magic {:#x} != 0x01AA5500", hdr(0)));
+    }
+    let desc_off = (ROM_BOOT_DESC - 0xE000_0000) as usize;
+    let mut put = |o: usize, v: u32| banks[e0000_bank_idx][desc_off + o..desc_off + o + 4].copy_from_slice(&v.to_le_bytes());
+    put(136, hdr(2));
+    put(96, 1);
+    put(200, hdr(3));
+    println!("[ROM] boot descriptor @ {:#x}: script={:#x} type=1 spicfg={:#x}", ROM_BOOT_DESC, hdr(2), hdr(3));
     // Debug: verify chain data at 0xE002294C (offset 0x2294C in bank)
     let check_offset = 0x2294C;
     if check_offset + 4 <= banks[e0000_bank_idx].len() {
@@ -192,7 +223,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.threads[0].regs.pc = 0xE000_0000; // stage2_loader reset vector
     // META ABI register numbering: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2,
     // D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1 (verified on 5000 objdump MOVs).
-    cpu.threads[0].regs.d1[3] = 0; // D1Ar1 = ROM boot struct (0 = none)
+    cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
     // D0Ar2 = ROM boot flags: bit 0x14 field = 1 selects image A (DFU); 0 = image B.
     cpu.threads[0].regs.d0[3] = if image_a { 1u32 << 0x14 } else { 0 };
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob

@@ -21,6 +21,21 @@ pub trait Peripheral: Send + Sync {
     /// Optional framebuffer for display peripherals
     fn framebuffer(&self) -> Option<&[u8]> { None }
     fn framebuffer_mut(&mut self) -> Option<&mut [u8]> { None }
+    /// Bus-master hook: a DMA transfer armed by the last register write.
+    /// The bus (Memory) executes it: reads `tx_len` bytes at `tx_addr`, calls
+    /// `dma_exchange`, writes the result at `rx_addr`, then `dma_complete`.
+    fn take_dma(&mut self) -> Option<DmaJob> { None }
+    fn dma_exchange(&mut self, _job: &DmaJob, _tx: &[u8]) -> Vec<u8> { Vec::new() }
+    fn dma_complete(&mut self, _job: &DmaJob) {}
+}
+
+/// A memory<->peripheral DMA transaction (one TX and one RX channel pair).
+#[derive(Debug, Clone, Copy)]
+pub struct DmaJob {
+    pub tx_ch: usize, pub tx_addr: u32, pub tx_len: u32,
+    pub rx_ch: usize, pub rx_addr: u32, pub rx_len: u32,
+    /// Peripheral select word written to channel +0x08 (e.g. 0x01010CD8 = SPI1).
+    pub periph: u32,
 }
 
 /// Interrupt controller
@@ -698,6 +713,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         panic!("Failed to read flash dump from {}: {}", flash_path, e);
     });
     
+    fsb.lock().unwrap().attach_at45(flash_data.clone());
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))), // Function pointer table at 0x04000000 (set via 0x02047150)
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
@@ -1126,17 +1142,29 @@ struct FsbChannel {
     reg10: u32,
     rx: std::collections::VecDeque<u32>,
     tx_last: u32,
+    /// DMA view of the same channel: +0x00 memory address, raw +0x04 word
+    /// (len[15:0], start bit16, direction bits[27:24]: 0x0 mem->periph,
+    /// 0x4 periph->mem), completion latched as status 0x20000.
+    addr: u32,
+    ctrl_raw: u32,
+    dma_done: bool,
 }
 
 pub struct FsbEngine {
     chans: Vec<FsbChannel>,
     irq: Arc<Mutex<SystemIrqController>>,
+    /// SPI1 slave: AT45 DataFlash (raw 528-byte-page dump), reached by DMA.
+    at45: Option<Vec<u8>>,
 }
+
+/// DMA peripheral-select word for the SPI1 master (0x02043300), observed in
+/// image B's AT45 read path.
+pub const DMA_PERIPH_SPI1: u32 = 0x0101_0CD8;
 
 impl FsbEngine {
     pub fn new(irq: Arc<Mutex<SystemIrqController>>) -> Self {
         // 0x02001000..0x02001200 spans 16 channels of 0x20 bytes.
-        Self { chans: vec![FsbChannel::default(); 16], irq }
+        Self { chans: vec![FsbChannel::default(); 16], irq, at45: None }
     }
 
     fn index(addr: u32) -> Option<(usize, usize)> {
@@ -1150,15 +1178,41 @@ impl FsbEngine {
     fn status(&self, ch: usize) -> u32 {
         let c = &self.chans[ch];
         let mut s = c.status;
-        if c.rx.is_empty() { s &= !FSB_CH_STAT_RX; } else { s |= FSB_CH_STAT_RX; }
+        if c.rx.is_empty() && !c.dma_done { s &= !FSB_CH_STAT_RX; } else { s |= FSB_CH_STAT_RX; }
         s
+    }
+
+    pub fn attach_at45(&mut self, data: Vec<u8>) { self.at45 = Some(data); }
+
+    /// A DMA pair is ready when an RX (periph->mem) channel and a TX
+    /// (mem->periph) channel for the same peripheral both have start set.
+    fn pending_dma(&self) -> Option<DmaJob> {
+        let armed = |c: &FsbChannel| c.ctrl_raw & 0x1_0000 != 0 && !c.dma_done;
+        let rx = (0..self.chans.len()).find(|&i| armed(&self.chans[i]) && self.chans[i].ctrl_raw & 0x0400_0000 != 0)?;
+        let periph = self.chans[rx].config;
+        let tx = (0..self.chans.len()).find(|&i| i != rx && armed(&self.chans[i])
+            && self.chans[i].ctrl_raw & 0x0400_0000 == 0 && self.chans[i].config == periph)?;
+        Some(DmaJob {
+            tx_ch: tx, tx_addr: self.chans[tx].addr, tx_len: self.chans[tx].ctrl_raw & 0xFFFF,
+            rx_ch: rx, rx_addr: self.chans[rx].addr, rx_len: self.chans[rx].ctrl_raw & 0xFFFF,
+            periph,
+        })
+    }
+
+    /// SPI1 + AT45: the TX bytes are the command phase, the RX bytes are
+    /// clocked in afterwards (CS held low by GPIO across the whole transfer).
+    fn spi_exchange(&self, job: &DmaJob, tx: &[u8]) -> Vec<u8> {
+        let n = job.rx_len as usize;
+        let Some(f) = &self.at45 else { return vec![0xFF; n] };
+        if job.periph != DMA_PERIPH_SPI1 || tx.is_empty() { return vec![0xFF; n]; }
+        At45Slave::respond(f, tx, n)
     }
 
     pub fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid FSB register {:#x}", addr)); };
         Ok(match reg {
-            0 => self.chans[ch].rx.pop_front().unwrap_or(0), // RX data word (+0x00)
-            1 => self.chans[ch].ctrl,                        // config/ctrl (+0x04)
+            0 => self.chans[ch].rx.pop_front().unwrap_or(self.chans[ch].addr), // RX data word / DMA address (+0x00)
+            1 => if self.chans[ch].ctrl_raw != 0 { self.chans[ch].ctrl_raw } else { self.chans[ch].ctrl }, // ctrl (+0x04)
             2 => self.chans[ch].config,                      // cfg/width (+0x08)
             3 => self.status(ch) & FSB_CH_STAT_MASK,         // status (+0x0C)
             4 => self.chans[ch].reg10,                       // aux (+0x10)
@@ -1170,13 +1224,18 @@ impl FsbEngine {
         let Some((ch, reg)) = Self::index(addr) else { return Err(format!("invalid FSB register {:#x}", addr)); };
         let c = &mut self.chans[ch];
         match reg {
-            0 => c.tx_last = val, // TX data word (captured; no DSP model yet)
+            0 => { c.tx_last = val; c.addr = val; } // TX data word / DMA memory address
             // +0x04 config/control; 0x80000 resets the channel.
-            1 if val & FSB_CH_CTRL_RESET != 0 => { c.ctrl = 0; c.config = 0; c.status = 0; c.reg10 = 0; c.rx.clear(); }
-            1 => c.ctrl = (c.ctrl & 0x8000_0000) | (val & 0xFFFF) | (val & FSB_CH_CTRL_ENABLE),
+            1 if val & FSB_CH_CTRL_RESET != 0 => { c.ctrl = 0; c.config = 0; c.status = 0; c.reg10 = 0; c.rx.clear(); c.ctrl_raw = 0; c.dma_done = false; }
+            1 => {
+                c.ctrl = (c.ctrl & 0x8000_0000) | (val & 0xFFFF) | (val & FSB_CH_CTRL_ENABLE);
+                // Re-programming the length (start bit clear) re-arms the channel.
+                if val & 0x1_0000 == 0 { c.dma_done = false; }
+                c.ctrl_raw = val;
+            }
             2 => c.config = val,
-            // +0x0C write-1-to-clear (only the bits in the mask clear).
-            3 => c.status &= !(val & FSB_CH_STAT_MASK),
+            // +0x0C status: write clears the latched completion; RX/FSB bits are W1C.
+            3 => { c.status &= !(val & FSB_CH_STAT_MASK); c.dma_done = false; }
             4 => c.reg10 = val,
             _ => {}
         }
@@ -1262,6 +1321,39 @@ impl Peripheral for FsbShare {
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { Some(self.0.clone()) }
+    fn take_dma(&mut self) -> Option<DmaJob> { self.0.lock().unwrap().pending_dma() }
+    fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().spi_exchange(job, tx) }
+    fn dma_complete(&mut self, job: &DmaJob) {
+        let mut e = self.0.lock().unwrap();
+        for ch in [job.tx_ch, job.rx_ch] {
+            let c = &mut e.chans[ch];
+            c.ctrl_raw &= !0x1_0000;
+            c.dma_done = true;
+        }
+    }
+}
+
+/// AT45 DataFlash slave (binary 528-byte pages), addressed as the firmware
+/// does: addr = page << 10 | byte. Responds to the read commands image B uses.
+pub struct At45Slave;
+impl At45Slave {
+    pub const PAGE: usize = 528;
+    fn byte(f: &[u8], page: usize, b: usize) -> u8 { *f.get(page * Self::PAGE + b).unwrap_or(&0xFF) }
+    pub fn respond(f: &[u8], tx: &[u8], n: usize) -> Vec<u8> {
+        let addr = |i: usize| -> u32 { ((tx.get(i).copied().unwrap_or(0) as u32) << 16) | ((tx.get(i + 1).copied().unwrap_or(0) as u32) << 8) | tx.get(i + 2).copied().unwrap_or(0) as u32 };
+        let pages = f.len() / Self::PAGE;
+        let read_from = |a: u32| -> Vec<u8> {
+            // Continuous array read: wraps byte 527 -> next page byte 0.
+            let (mut p, mut b) = (((a >> 10) as usize) % pages.max(1), (a & 0x3FF) as usize);
+            (0..n).map(|_| { let v = Self::byte(f, p, b); b += 1; if b >= Self::PAGE { b = 0; p = (p + 1) % pages.max(1); } v }).collect()
+        };
+        match tx[0] {
+            0xE8 | 0x0B | 0x03 | 0x1B | 0x68 | 0xD2 | 0x52 => read_from(addr(1)),
+            0xD7 | 0x57 => vec![0xB4; n],               // status: ready, 32 Mbit, 528-B pages
+            0x9F => [0x1F, 0x27, 0x01, 0x00].iter().copied().cycle().take(n).collect(), // AT45DB321
+            _ => vec![0xFF; n],
+        }
+    }
 }
 
 /// Opt-in blackbox device to unblock the 0037 boot for exploration.
