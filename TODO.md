@@ -24,7 +24,7 @@ Implementation of new core:
 - static analysis of core to extend the Architecture Technical Manual
 - implementation into cpu.rs platform.rs
 
-- small program to map button function to button surface and create the <nnnn>.json
+- [ ]small program to map button function to button surface and create the <nnnn>.json
     - open png
     - draw display surface
     - draw the button surgface (rectagles/circle) 
@@ -32,8 +32,10 @@ Implementation of new core:
     - save <nnnn>.json
 
 
-- implement route to audio output of windows / linux
-- implement reading an mp3 to emulate radio fm/dab
+- [ ] implement route to audio output of windows / linux
+- [ ] implement reading an mp3 to emulate radio fm/dab
 
 
-- switch to a new git branch and try strict LLE (low level emulator) instead of HLE
+- [ ] switch to a new git branch and try strict LLE (low level emulator) instead of HLE
+
+- [ ] implement DFU boot mode just for fun

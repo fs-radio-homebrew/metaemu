@@ -42,6 +42,151 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
     Ok(cpu)
 }
 
+/// Create a MetaCpu for TRUE LLE boot from flash (0037 Roberts iStream2).
+/// Starts from image B (init stage) at 0xE0000010 with AT45 flash access.
+/// This bypasses the HLE loader and lets the CPU run the real boot process:
+/// image B -> boot script -> stage 3 -> LZO decompress -> core load script.
+pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
+    println!("=== TRUE LLE Flash boot: {} ===", flash_path);
+    let flash = At45dbFlash::from_file(flash_path)?;
+    println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
+
+    // Extract the chain (stage2_loader + image A + image B) from AT45 chain at 0x60000
+    let flash_obj = At45dbFlash::from_file(flash_path)?;
+    let chain_blob = flash_obj.read_block_chain(0x60000);
+    let chain_blocks = chain_blob.len() / 120;
+    println!("[BOOT] chain: {} blocks, {} bytes", chain_blocks, chain_blob.len());
+    
+    // Chain layout at 0xE0000000:
+    // 0x00000..0x00EC0: stage2_loader (0xEC0 bytes)
+    // 0x00EC0..0x20EC0: image A (USB DFU recovery, 0x20000)
+    // 0x20EC0..0x22EC0: image B (0x2000 bytes)
+    const STUB_SIZE: usize = 0xEC0;
+    const IMG_A_SIZE: usize = 0x20000;
+    const IMG_B_OFF: usize = 0x20EC0;
+    const IMG_B_SIZE: usize = 0x2000;
+    const LOAD_BASE: u32 = 0xE000_0000;
+    const ENTRY_B: u32 = LOAD_BASE + 0x10; // image B second entry point
+    
+    if chain_blob.len() < STUB_SIZE + IMG_A_SIZE + IMG_B_SIZE {
+        return Err(anyhow!("chain too small"));
+    }
+    
+    // Build RAM image with the chain at 0xE0000000
+    let mut memory = Memory::new();
+    
+    // Physical RAM banks
+    const BANKS: [(u32, u32, &str); 4] = [
+        (0x8001_0000, 0x0003_0000, "sram_80010000"),
+        (0x8200_0000, 0x0001_0000, "sram_82000000"),
+        (0xB000_0000, 0x0090_0000, "ddr_b0000000"),
+        (0xE000_0000, 0x0010_0000, "coremem_e0000000"),
+    ];
+    let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
+    
+    // Load the chain into the E0000000 bank
+    let chain_len = STUB_SIZE + IMG_A_SIZE + IMG_B_SIZE;
+    let e0000_bank_idx = BANKS.iter().position(|b| b.0 == 0xE000_0000).unwrap();
+    let e0000_off = 0; // 0xE0000000 is the base of this bank
+    banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
+    // Debug: verify chain data at 0xE002294C (offset 0x2294C in bank)
+    let check_offset = 0x2294C;
+    if check_offset + 4 <= banks[e0000_bank_idx].len() {
+        let val = u32::from_le_bytes([
+            banks[e0000_bank_idx][check_offset],
+            banks[e0000_bank_idx][check_offset+1],
+            banks[e0000_bank_idx][check_offset+2],
+            banks[e0000_bank_idx][check_offset+3],
+        ]);
+        eprintln!("[LOADER] Verify E002294C = {:#x} (expected a300d020)", val);
+    }
+    
+    // Patch vector table in SRAM bank
+    if let Some((_, data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0x8001_0000) {
+        const BRANCH_TO_HLE: u32 = 0xA0FF_C7FF;
+        let hle_vectors = [
+            0x8001_00A8u32, 0x8001_00ACu32, 0x8001_00B0u32, 0x8001_00B4u32, 0x8001_00B8u32, 0x8001_00BCu32,
+            0x8001_012Cu32, 0x8001_0130u32, 0x8001_0134u32, 0x8001_0140u32, 0x8001_0144u32, 0x8001_0178u32, 0x8001_017Cu32, 0x8001_0184u32, 0x8001_0188u32,
+            0x8001_0268u32, 0x8001_026Cu32, 0x8001_0270u32, 0x8001_0274u32, 0x8001_027Cu32, 0x8001_0278u32, 0x8001_0280u32, 0x8001_0284u32, 0x8001_0288u32, 0x8001_028Cu32, 0x8001_0290u32, 0x8001_0294u32,
+        ];
+        for &vec in &hle_vectors {
+            let offset = (vec - 0x8001_0000u32) as usize;
+            if offset + 4 <= data.len() {
+                data[offset..offset+4].copy_from_slice(&BRANCH_TO_HLE.to_le_bytes());
+            }
+        }
+    }
+    
+    // Fix thread pointer and return address for T2
+    if let Some((_, data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0xB000_0000) {
+        // Fix thread pointer at A1GbP-108 (b05b763c for T2)
+        let src = 0xb05b75a0 - 0xB000_0000;
+        let dst = 0xb05b763c - 0xB000_0000;
+        if src + 4 <= data.len() && dst + 4 <= data.len() {
+            let val = u32::from_le_bytes([data[src], data[src+1], data[src+2], data[src+3]]);
+            if val != 0 {
+                data[dst..dst+4].copy_from_slice(&0xb05bf030_u32.to_le_bytes());
+            }
+        }
+        // Fix kernel object return address at offset 484 (0x1E4) = b05bf214
+        let ret_offset = 0xb05bf214 - 0xB000_0000;
+        if ret_offset + 4 <= data.len() {
+            data[ret_offset..ret_offset+4].copy_from_slice(&0xb0375000_u32.to_le_bytes());
+        }
+    }
+    
+    // Add all banks to memory
+    let mut memory = Memory::new();
+    for (b, data) in BANKS.iter().zip(banks) {
+        let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
+        r.data = Some(data);
+        memory.add_region(r);
+    }
+    
+    let peripherals = create_peripherals_0037(None);
+    for p in &peripherals {
+        let pl = p.lock().unwrap();
+        memory.add_region(crate::memory::MemRegion::mmio(
+            pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()
+        ));
+    }
+    
+    let irq_controller = peripherals.iter().find_map(|p| {
+        let pl = p.lock().unwrap();
+        pl.irq_controller()
+    }).unwrap();
+    
+    let fsb = peripherals.iter().find_map(|p| p.lock().unwrap().fsb());
+    
+    let mut cpu = MetaCpu::new(memory, irq_controller);
+    cpu.fsb = fsb;
+    
+    // Start from image B entry point (0xE0000010) with correct arguments:
+    // a1 (D1Ar1) = pointer to ROM boot struct (we'll use 0 for now)
+    // flags (D0Ar2) = boot flags (0 = normal boot)
+    // end (D1Ar3) = end of loaded blob = 0xE0022EC0
+    cpu.threads[0].running = false;
+    cpu.threads[1].running = false;
+    
+    // Thread 0 (T2) runs image B
+    cpu.threads[0].running = true;
+    cpu.threads[0].regs.a0[0] = 0xE002_43C8; // A0StP (stack for image B)
+    cpu.threads[0].regs.pc = 0xE002_0ED0; // image B entry +0x10 (0xE0020EC0 + 0x10)
+    cpu.threads[0].regs.a1[0] = 0; // a1 = ROM boot struct (0 = none)
+    cpu.threads[0].regs.d0[3] = 0; // flags = 0 (normal boot)
+    cpu.threads[0].regs.d1[3] = 0xE002_2EC0; // end = end of loaded blob
+    cpu.threads[0].regs.d1[4] = 0xE000_0000; // D1RtP = return to load base
+    cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
+    
+    // Thread 1 (T0) - halt
+    cpu.threads[1].running = false;
+    
+    cpu.active_thread = 0;
+    cpu.set_boot_stage(BootStage::ImageBReloc);
+    
+    Ok(cpu)
+}
+
 /// Create a MetaCpu configured for 0286 (DigitRadio 580) from RAM image
 pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
     let mut memory = Memory::new();
@@ -209,7 +354,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
         (0xB000_0000, 0x0090_0000, "ddr_b0000000"),
-        (0xE000_0000, 0x0004_0000, "coremem_e0000000"),
+        (0xE000_0000, 0x0010_0000, "coremem_e0000000"),
     ];
     let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
     let mut memory = Memory::new();
@@ -242,7 +387,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
             let hle_vectors = [
                 0x8001_00A8, 0x8001_00AC, 0x8001_00B0, 0x8001_00B4, 0x8001_00B8, 0x8001_00BC,
                 0x8001_012C, 0x8001_0130, 0x8001_0134, 0x8001_0140, 0x8001_0144, 0x8001_0178, 0x8001_017C, 0x8001_0184, 0x8001_0188,
-                0x8001_0268, 0x8001_026C, 0x8001_0270, 0x8001_0274, 0x8001_027C, 0x8001_0278, 0x8001_0280, 0x8001_0284, 0x8001_0288, 0x8001_028C, 0x8001_0290, 0x8001_0294,
+                0x8001_0268u32, 0x8001_026Cu32, 0x8001_0270u32, 0x8001_0274u32, 0x8001_027Cu32, 0x8001_0278u32, 0x8001_0280u32, 0x8001_0284u32, 0x8001_0288u32, 0x8001_028Cu32, 0x8001_0290u32, 0x8001_0294u32,
             ];
             for &vec in &hle_vectors {
                 let offset = (vec - b.0) as usize;

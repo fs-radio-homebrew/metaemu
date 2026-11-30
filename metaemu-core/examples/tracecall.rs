@@ -10,7 +10,8 @@ fn main() -> anyhow::Result<()> {
     }
     let max: u64 = a[2].parse()?;
     let pcs: Vec<u32> = a[3].split(',').map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16)).collect::<Result<_, _>>()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    // Use true LLE boot from image B with AT45 access
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let mut last = [u32::MAX; 4];
     
     // OLED trace

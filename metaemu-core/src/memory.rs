@@ -216,16 +216,6 @@ impl Memory {
                     let val = u32::from_le_bytes([
                         data[off], data[off+1], data[off+2], data[off+3]
                     ]);
-                    // Hack: kernel object T2 return address at b05bf214 is 0 in RAM image.
-                    // Context switch at 80021570 reads [kernel_obj+484] for return address.
-                    // Only intercept if uninitialized (val == 0) to avoid overwriting saved return addresses.
-                    // T2 yields from poll loop handler at b03b72fc (CALLR to kernel wait event 7).
-                    // Return address should be instruction after CALLR: b03b7300.
-                    if addr == 0xb05bf214 && val == 0 {
-                        const T2_POLL_RESUME: u32 = 0xb03b7300;
-                        eprintln!("[MEM] read32({:#x}) intercepted: returning T2 poll resume {:#x} instead of 0", addr, T2_POLL_RESUME);
-                        return Ok(T2_POLL_RESUME);
-                    }
                     return Ok(val);
                 }
             }

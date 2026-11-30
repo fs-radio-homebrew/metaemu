@@ -577,6 +577,11 @@ impl MetaCpu {
         {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
+            // Log every instruction in image B region for debugging
+            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 {
+                let insn = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
+                eprintln!("[CPU] EXEC pc={:#x} insn={:08x} insn_cnt={}", pc, insn, self.instruction_count);
+            }
             if pc == 0x8002_19fc {
                 let node = self.threads[t].regs.d1[1];
                 let mask = self.memory.read32(node.wrapping_add(0x14)).unwrap_or(0);
@@ -635,7 +640,8 @@ impl MetaCpu {
             
             // Forza uscita poll-loop: forza D0Re0=1 a 0xb03b7318 per matchare D0[7]=1 e uscire dal loop
             // Opt-in only (METAEMU_EVENT7_FIX): not faithful, forces early exit
-            if std::env::var("METAEMU_EVENT7_FIX").is_ok() && pc == 0xb03b_7318 {
+            // Disabled for LLE boot - image B has its own poll loop at different address
+            if false && std::env::var("METAEMU_EVENT7_FIX").is_ok() && pc == 0xb03b_7318 {
                 self.threads[t].regs.d0[0] = 1;
                 eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
             }
@@ -690,6 +696,10 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         };
+        // Debug: log instructions in image B crash region
+        if pc >= 0xE002_2C40 && pc < 0xE002_2C60 {
+            eprintln!("[CPU] CRASH REGION pc={:#x} insn_cnt={}", pc, self.instruction_count);
+        }
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
         if std::env::var("METAEMU_TRACE_INSN").is_ok() {
             let tmpl = self.decode.get(insn);
@@ -908,7 +918,8 @@ impl MetaCpu {
         }
         let r = match tp.enc {
             Enc::Branch => {
-                let off = sext((w >> 5) & 0x7ffff, 19).wrapping_mul(4);
+                // META B instruction: 24-bit signed offset in bits 27-4 (shifted by 4)
+                let off = sext((w >> 4) & 0xffffff, 24).wrapping_mul(4);
                 // "B<cc>R" = branch-repeat on the TXRPT (CT.3) hardware loop counter.
                 // ASSUME: taken while TXRPT != 0, decremented when taken
                 // (so MOV TXRPT,#n runs the loop body n+1 times).
@@ -917,6 +928,7 @@ impl MetaCpu {
                     if r.ct[3] == 0 { return Ok(Flow::Next); }
                     r.ct[3] -= 1;
                 }
+                eprintln!("[CPU] Branch: pc={:#x} off={:#x} target={:#x}", pc, off as u32, pc.wrapping_add(off as u32));
                 Ok(Flow::Jump(pc.wrapping_add(off as u32)))
             }
             Enc::Callr => {
