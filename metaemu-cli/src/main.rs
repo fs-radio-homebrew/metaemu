@@ -293,8 +293,11 @@ fn run_flash(
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    // Simulated time calculation (CPI=1 means 1 instruction per cycle, 166MHz = 166 cycles/us)
+    let cycles_per_us = 166; // 166 MHz / 1e6
+    let simulated_us = cpu.instruction_count / cycles_per_us + cpu.idle_us;
     println!("Simulated time: {:.3} s ({} us skipped while idle)",
-        (cpu.instruction_count / metaemu_core::MetaCpu::INSNS_PER_US + cpu.idle_us) as f64 / 1e6, cpu.idle_us);
+        simulated_us as f64 / 1e6, cpu.idle_us);
     if let Some(p) = &cpu.profile {
         let mut v: Vec<_> = p.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
