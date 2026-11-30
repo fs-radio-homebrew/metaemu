@@ -18,3 +18,8 @@
       IRQ 37 and 81 are not attached by this 0037 image.
 - [ ] Implement the MCP controller protocol only after identifying its data
       format; do not synthesize serial or panel data to force boot.
+
+
+Implementation of new core:
+- static analysis of core to extend the Architecture Technical Manual
+- implementation into cpu.rs platform.rs

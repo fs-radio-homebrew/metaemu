@@ -129,6 +129,11 @@ impl MetaCpu {
                 }
                 a[2]
             }
+            // vec 0x80010268: memset(dst, c, n)  [display init: clear framebuffer 0x2062000..0x2062080]
+            0x8000_2264 => {
+                for i in 0..a[2] { self.hle_st8(a[0].wrapping_add(i), a[1])?; }
+                a[0]
+            }
             _ => {
                 let vec = 0x8001_0004 + (pc - 0x8000_2000);
                 return Err(format!(

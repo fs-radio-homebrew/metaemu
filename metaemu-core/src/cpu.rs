@@ -586,6 +586,21 @@ impl MetaCpu {
                     eprintln!("WAKE_FIX3 node={:08x} mask={:08x} -> insert grp{} insn={}", node, mask, grp, self.instruction_count);
                 }
             }
+            // Timer-insert path 0x80021b54: reads insert-group from node[+0xC]
+            // and links the node into group[+0xC] (0x80021b98). node[+0xC] holds
+            // the group NUMBER while node[+0x14] holds the group BITMASK; they can
+            // diverge (e.g. main-init node b05bf078: [+0xC]=1 -> group1 list but
+            // mask=1 -> scheduler dispatches group0, finds it empty, node orphaned).
+            // Force the insert group to the mask's group so the scheduler visits it.
+            if pc == 0x8002_1b54 {
+                let node = self.threads[t].regs.d0[3];
+                let mask = self.memory.read32(node.wrapping_add(0x14)).unwrap_or(0);
+                if mask != 0 {
+                    let grp = 31 - mask.leading_zeros();
+                    self.threads[t].regs.d0[5] = grp;
+                    eprintln!("WAKE_FIX3b node={:08x} mask={:08x} -> insert grp{} insn={}", node, mask, grp, self.instruction_count);
+                }
+            }
         }
         // POLL_LOOP_FIX: poll-loop b03b72c4/b03b7314 attende evento-7 kernel
         // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.

@@ -597,12 +597,14 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let irq = irq_share.unwrap_or_else(|| Arc::new(Mutex::new(SystemIrqController::new())));
     let fsb = Arc::new(Mutex::new(FsbEngine::new(irq.clone())));
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
-        Arc::new(Mutex::new(ChipId::new(0x04830000, 0x20103, 0x20103))), // Chorus 3
+        Arc::new(Mutex::new(ChipId::new(0x0400_0000, 0x20103, 0x20103))), // Chorus 3 chip ID at 0x04000000
+        Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
         Arc::new(Mutex::new(IrqShare(irq.clone()))),
         Arc::new(Mutex::new(FsbShare(fsb))),
-        Arc::new(Mutex::new(MeosThreadControl::new(0x04000040))),
-        Arc::new(Mutex::new(SchedulerKick::new(0x04000100))),
+        Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
+        Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
+        Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
     ];
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
@@ -670,6 +672,49 @@ impl Peripheral for Uart {
     }
 
     fn name(&self) -> &str { "UART" }
+    fn base_addr(&self) -> u32 { self.base }
+    fn size(&self) -> u32 { 0x100 }
+}
+
+/// Front-panel OLED display controller at 0x02062000 (Chorus 3).
+/// The firmware initializes it by writing a sequence of commands to registers
+/// and then writes a vector of function pointers (interrupt handlers) to
+/// 0x04000000. We model a minimal state machine that accepts the init sequence.
+#[derive(Default)]
+pub struct DisplayController {
+    base: u32,
+    state: u8,
+}
+
+impl DisplayController {
+    pub fn new(base: u32) -> Self {
+        Self { base, state: 0 }
+    }
+}
+
+impl Peripheral for DisplayController {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let offset = addr - self.base;
+        match offset {
+            0x00 => Ok(0x01), // Status: ready
+            0x04 => Ok(0),    // Control
+            0x08 => Ok(0),    // Interrupt status
+            _ => Ok(0),
+        }
+    }
+
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        let offset = addr - self.base;
+        match offset {
+            0x00 => { self.state = (val & 0xFF) as u8; }
+            0x04 => { }
+            0x08 => { }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &str { "Display Controller (OLED)" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
 }
