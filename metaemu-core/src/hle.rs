@@ -83,30 +83,26 @@ impl MetaCpu {
     pub(crate) fn hle_rom(&mut self, pc: u32) -> Result<(), String> {
         let a = self.hle_args().a;
         let ret: u32 = match pc {
-            // vec 0x800100A8: memset(dst, c, n)  [call: (ptr, 0, 0x220)]
-            0x8000_20A4 => {
+            // vec 0x800100A8/AC/B0/B4: memset(dst, c, n)  [multiple entry points for alignment]
+            0x8000_20A4 ..= 0x8000_20BC => {
                 for i in 0..a[2] { self.hle_st8(a[0].wrapping_add(i), a[1])?; }
                 a[0]
             }
-            // vec 0x8001012C: strlen(s)  [kernel 0x8003ee7c: n=min(strlen(name),0x80)]
-            0x8000_2128 => {
+            // vec 0x8001012C/30/34: strlen(s)  [multiple entry points]
+            0x8000_2128 ..= 0x8000_2134 => {
                 let mut n = 0u32;
                 while self.hle_ld8(a[0].wrapping_add(n))? != 0 { n += 1; if n > 0x10_0000 { return Err("strlen: unterminated".into()); } }
                 n
             }
-            // vec 0x80010140: memcpy(dst, src, n) -> dst  [same site: copy name, then dst[n]=0]
-            0x8000_213C => {
+            // vec 0x80010140/44: memcpy(dst, src, n) -> dst  [multiple entry points]
+            0x8000_213C ..= 0x8000_2144 => {
                 for i in 0..a[2] { let b = self.hle_ld8(a[1].wrapping_add(i))?; self.hle_st8(a[0].wrapping_add(i), b)?; }
                 a[0]
             }
-            // vec 0x80010178: snprintf(buf, size, fmt, ...)  [kernel logger 0x8003e4ec:
-            // "[%7u.%06u]", "<%08x>", "[%s]", "System started [%u.%06u]"]
-            0x8000_2174 => self.hle_snprintf(a[0], a[1], a[2], &a[3..6])?,
-            // vec 0x80010184: vsnprintf(buf, size, fmt, ap)  [kernel 0x8003e7a4]
-            // Meta va_list (verified on "System started [%u.%06u]"): ap points
-            // at the last named arg slot, varargs at DECREASING addresses
-            // (stack grows up): va_arg = *(ap -= 4).
-            0x8000_2180 => {
+            // vec 0x80010178/7C: snprintf(buf, size, fmt, ...)  [multiple entry points]
+            0x8000_2174 ..= 0x8000_217C => self.hle_snprintf(a[0], a[1], a[2], &a[3..6])?,
+            // vec 0x80010184/88: vsnprintf(buf, size, fmt, ap)  [multiple entry points]
+            0x8000_2180 ..= 0x8000_2188 => {
                 let mut va = Vec::new();
                 for k in 1..=16u32 { va.push(self.memory.read32(a[3].wrapping_sub(4 * k)).unwrap_or(0)); }
                 self.hle_snprintf(a[0], a[1], a[2], &va)?
@@ -118,19 +114,21 @@ impl MetaCpu {
             // vec 0x80010278: modulo             [leap year: year % 100 == 0]
             // ASSUME signed (identical to unsigned for the observed operands)
             0x8000_2274 => if a[1] == 0 { 0 } else { (a[0] as i32).wrapping_rem(a[1] as i32) as u32 },
+            // vec 0x80010280: modulo/divide variant
+            0x8000_227C => if a[1] == 0 { 0 } else { a[0] % a[1] },
             // vec 0x80010284 / 0x80010288: __TBICtxSave / __TBICtxRestore
             // (TBIRES State in D1Ar1:D0Ar2 = pCtx : SaveMask<<16|TrigMask,
             // pExt in D1Ar3). Per Linux arch/metag/tbx/tbictx.S both return pExt
             // unchanged when no extended state is requested (XDX8/XAXX/XHL2/
             // XTDP/XEXT clear) and no catch buffer is dirty (never emulated).
-            0x8000_2280 | 0x8000_2284 => {
+            0x8000_2280 ..= 0x8000_2294 => {
                 if (a[1] >> 16) & 0x1F00 != 0 {
                     return Err(format!("__TBICtxSave/Restore with extended state {:#x} not supported", a[1]));
                 }
                 a[2]
             }
-            // vec 0x80010268: memset(dst, c, n)  [display init: clear framebuffer 0x2062000..0x2062080]
-            0x8000_2264 => {
+            // vec 0x80010268/6C: memset(dst, c, n)  [display init: clear framebuffer 0x2062000..0x2062080]
+            0x8000_2264 ..= 0x8000_226C => {
                 for i in 0..a[2] { self.hle_st8(a[0].wrapping_add(i), a[1])?; }
                 a[0]
             }

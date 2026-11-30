@@ -232,7 +232,25 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
             separate += 1;
         }
     }
-    for (b, data) in BANKS.iter().zip(banks) {
+    for (b, mut data) in BANKS.iter().zip(banks) {
+        // Patch vector table in SRAM bank (0x80010000) to point to HLE ROM routines
+        // instead of internal ROM at 0x7FE50000+
+        if b.0 == 0x8001_0000 {
+            // Vector table at offset 4 (VA 0x80010004)
+            // All HLE routines are at 0x80002xxx, branch offset from 0x80010xxx is ~0xFFC7FF
+            const BRANCH_TO_HLE: u32 = 0xA0FF_C7FF; // B <offset to 0x80002xxx>
+            let hle_vectors = [
+                0x8001_00A8, 0x8001_00AC, 0x8001_00B0, 0x8001_00B4, 0x8001_00B8, 0x8001_00BC,
+                0x8001_012C, 0x8001_0130, 0x8001_0134, 0x8001_0140, 0x8001_0144, 0x8001_0178, 0x8001_017C, 0x8001_0184, 0x8001_0188,
+                0x8001_0268, 0x8001_026C, 0x8001_0270, 0x8001_0274, 0x8001_027C, 0x8001_0278, 0x8001_0280, 0x8001_0284, 0x8001_0288, 0x8001_028C, 0x8001_0290, 0x8001_0294,
+            ];
+            for &vec in &hle_vectors {
+                let offset = (vec - b.0) as usize;
+                if offset + 4 <= data.len() {
+                    data[offset..offset+4].copy_from_slice(&BRANCH_TO_HLE.to_le_bytes());
+                }
+            }
+        }
         let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
         r.data = Some(data);
         memory.add_region(r);
