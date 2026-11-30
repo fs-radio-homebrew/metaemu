@@ -10,6 +10,7 @@ All Markdown documentation and source-code comments in this repository must be w
 - **Memory**: virtual RAM and MMIO; unmodelled accesses are logged and stored separately
 - **Experimental boot**: executes the 0037 core from an AT45DB dump; stage-3 loading is implemented in Rust (HLE), not yet as emulated META bootloader code
 - **SDL3 GUI**: 128x64 OLED, simulated input, debug overlay (registers, disassembly, memory, peripherals)
+- **Skin map editor** (`metaemu-skinmap`): draw display/button surfaces on a product photo and save `<nnnn>.json`
 - **Headless CLI**: automated tests, single-step, breakpoints, register dumps
 - **Cross-platform**: Linux and Windows (x86_64-pc-windows-gnu)
 
@@ -20,6 +21,7 @@ All Markdown documentation and source-code comments in this repository must be w
 cd metaemu
 cargo build --release -p metaemu-cli
 cargo build --release -p metaemu-ui
+cargo build --release -p metaemu-skinmap
 ```
 
 ### Windows (cross-compile)
@@ -96,6 +98,7 @@ metaemu/
 │       ├── flash.rs       # AT45DB flash and boot-chain parser
 │       └── loader.rs      # RAM-image, ELF and flash-boot loaders
 ├── metaemu-cli/           # Headless CLI
+├── metaemu-skinmap/       # Skin map editor (PNG -> <nnnn>.json)
 ├── metaemu-ui/            # SDL3 GUI
 └── xtask/                 # Build automation (decoder generation)
 ```

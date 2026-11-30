@@ -24,12 +24,13 @@ Implementation of new core:
 - static analysis of core to extend the Architecture Technical Manual
 - implementation into cpu.rs platform.rs
 
-- [ ]small program to map button function to button surface and create the <nnnn>.json
-    - open png
-    - draw display surface
-    - draw the button surgface (rectagles/circle) 
-    - select surface to delete or assign function
-    - save <nnnn>.json
+- [x] Small program to map button function to button surface and create the <nnnn>.json
+      - open png
+      - draw display surface
+      - draw the button surface (rectangles/circle)
+      - select surface to delete or assign function
+      - save <nnnn>.json
+      (`metaemu-skinmap`, see `metaemu/metaemu-skinmap/README.md`)
 
 
 - [ ] implement route to audio output of windows / linux

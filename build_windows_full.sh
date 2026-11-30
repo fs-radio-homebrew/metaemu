@@ -76,6 +76,19 @@ export PKG_CONFIG_PATH="$SDL3_DIR/lib/pkgconfig:${PKG_CONFIG_PATH}"
 export LIBRARY_PATH="$SDL3_DIR/lib:${LIBRARY_PATH}"
 export CPATH="$SDL3_DIR/include:${CPATH}"
 
+# The bundled SDL3 import libraries are named libSDL3.dll.a / libSDL3_image.dll.a,
+# but the linker looks for -lSDL3 / -lSDL3_image (libSDL3.a / libSDL3_image.a).
+# Create the expected symlinks so crates that enable the sdl3 "image" feature
+# (e.g. metaemu-skinmap) can link during cross-compilation.
+for _lib in SDL3 SDL3_image; do
+    if [[ -f "$SDL3_DIR/lib/lib${_lib}.dll.a" && ! -e "$SDL3_DIR/lib/lib${_lib}.a" ]]; then
+        ln -sf "lib${_lib}.dll.a" "$SDL3_DIR/lib/lib${_lib}.a"
+    fi
+done
+# Make the linker search the SDL3 lib dir explicitly (build scripts use pkg-config,
+# which does not always propagate -L to the final link step). Use cargo config
+# rustflags (space-safe) instead of RUSTFLAGS, which breaks on paths with spaces.
+
 # Create .cargo/config.toml if not exists
 CARGO_CONFIG="$PROJECT_DIR/.cargo/config.toml"
 mkdir -p "$(dirname "$CARGO_CONFIG")"
@@ -84,6 +97,7 @@ cat > "$CARGO_CONFIG" << EOF
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
 runner = "wine"
+rustflags = ["-L", "$SDL3_DIR/lib"]
 
 [env]
 PKG_CONFIG_ALLOW_CROSS = "1"
@@ -105,6 +119,10 @@ cargo build --target "$TARGET" $BUILD_FLAG -p metaemu-cli 2>&1 | tail -30
 echo ""
 echo "Building metaemu-ui..."
 cargo build --target "$TARGET" $BUILD_FLAG -p metaemu-ui 2>&1 | tail -30
+
+echo ""
+echo "Building metaemu-skinmap..."
+cargo build --target "$TARGET" $BUILD_FLAG -p metaemu-skinmap 2>&1 | tail -30
 
 BUILD_DIR="$PROJECT_DIR/target/$TARGET"
 if [[ "$MODE" == "release" ]]; then
@@ -129,6 +147,7 @@ DIST_DIR="$PROJECT_DIR/dist/windows-$MODE"
 mkdir -p "$DIST_DIR"
 cp "$BUILD_DIR"/metaemu-cli.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$BUILD_DIR"/metaemu-ui.exe "$DIST_DIR"/ 2>/dev/null || true
+cp "$BUILD_DIR"/metaemu-skinmap.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$SDL3_DIR/lib/SDL3.dll" "$DIST_DIR"/ 2>/dev/null || true
 # Copy SDL3_image.dll if exists
 cp "$SDL3_DIR/lib/SDL3_image.dll" "$DIST_DIR"/ 2>/dev/null || true

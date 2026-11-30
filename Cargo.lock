@@ -250,6 +250,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metaemu-skinmap"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "sdl3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "metaemu-ui"
 version = "0.1.0"
 dependencies = [
