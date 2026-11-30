@@ -16,8 +16,8 @@ fn main() -> anyhow::Result<()> {
         let r = &cpu.threads[t].regs;
         if pcs.contains(&r.pc) && last[t] != r.pc {
             println!(
-                "T{} pc={:08x} A0StP={:08x} D1Ar1={:08x} D0Ar2={:08x} D1Ar3={:08x} D0Ar4={:08x} D1Ar5={:08x} D0Ar6={:08x} ret={:08x} insn={}",
-                t, r.pc, r.a0[0], r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1], r.d1[4], cpu.instruction_count
+                "T{} pc={:08x} A0StP={:08x} D0.7={:08x} D1Ar1={:08x} D0Ar2={:08x} D1Ar3={:08x} D0Ar4={:08x} D1Ar5={:08x} D0Ar6={:08x} ret={:08x} insn={}",
+                t, r.pc, r.a0[0], r.d0[7], r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1], r.d1[4], cpu.instruction_count
             );
         }
         last[t] = cpu.threads[t].regs.pc;
