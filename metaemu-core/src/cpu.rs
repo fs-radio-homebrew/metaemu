@@ -575,12 +575,22 @@ impl MetaCpu {
     /// microsecond. TXTIMER is the free-running clock; TXTIMERI is armed with
     /// -delta and raises TIMER (bit 0) in TXSTATI when it overflows to >= 0
     /// (Linux drivers/clocksource/metag_generic.c). Same rule for TXTIMER/TXSTAT.
-    /// ASSUME: 10 instructions per microsecond.
-    pub const INSNS_PER_US: u64 = 10;
+    /// Cycles per instruction at the 166 MHz core clock. TXTIMER (ct4) is
+    /// clocked from the core clock, so ct4 advances by CPI each instruction
+    /// (delay values in the firmware are native TXTIMER ticks). Default 1 =
+    /// ideal RISC 1 cycle/insn; override with METAEMU_CPI.
+    pub const CPI: u32 = 1;
     fn tick_timers(&mut self) {
-        let div: u64 = std::env::var("METAEMU_INSNS_PER_US").ok().and_then(|v| v.parse().ok()).unwrap_or(Self::INSNS_PER_US);
-        if self.instruction_count % div != 0 { return; }
-        self.advance_timers(1);
+        // Legacy diagnostic: METAEMU_INSNS_PER_US=N -> 1 ct4 tick per N insns.
+        if let Ok(v) = std::env::var("METAEMU_INSNS_PER_US") {
+            let div: u64 = v.parse().unwrap_or(10);
+            if self.instruction_count % div != 0 { return; }
+            self.advance_timers(1);
+            return;
+        }
+        // Cycle-accurate: TXTIMER = core clock (166 MHz), ct4 += CPI per insn.
+        let cpi: u32 = std::env::var("METAEMU_CPI").ok().and_then(|v| v.parse().ok()).unwrap_or(Self::CPI);
+        self.advance_timers(cpi);
     }
     fn advance_timers(&mut self, us: u32) {
         for t in self.threads.iter_mut().filter(|t| t.running) {
