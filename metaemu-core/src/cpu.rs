@@ -179,6 +179,94 @@ enum Flow { Next, Jump(u32), Stop(String) }
 macro_rules! bail { ($($t:tt)*) => { return Ok(Flow::Stop(format!($($t)*))) } }
 
 impl MetaCpu {
+    fn disasm_args(t: &crate::isa::Template, insn: u32, pc: u32) -> String {
+        use crate::isa::Enc;
+        let mut out = String::new();
+        match t.enc {
+            Enc::None => {}
+            Enc::MovU2U => { // MOV rd, rs
+                let rd = (insn >> 16) & 0x1f;
+                let rs = (insn >> 11) & 0x1f;
+                out = format!("D{}.{}, D{}.{}", (insn>>21)&1, rd, (insn>>21)&1, rs);
+            }
+            Enc::Alu | Enc::Shift | Enc::Bitop | Enc::Cmp | Enc::MinMax => {
+                // Generic 3-reg form: rd, rn, rm
+                let rd = (insn >> 16) & 0x1f;
+                let rn = (insn >> 11) & 0x1f;
+                let rm = insn & 0x1f;
+                let unit = (insn >> 21) & 1;
+                if t.enc == Enc::Shift {
+                    let imm = (insn >> 6) & 0x1f;
+                    out = format!("D{}.{}, D{}.{}, #{}", unit, rd, unit, rn, imm);
+                } else if t.enc == Enc::Cmp {
+                    out = format!("D{}.{}, D{}.{}", unit, rd, unit, rn);
+                } else {
+                    out = format!("D{}.{}, D{}.{}, D{}.{}", unit, rd, unit, rn, unit, rm);
+                }
+            }
+            Enc::Branch => {
+                let cond = (insn >> 22) & 0xf;
+                let off = ((insn & 0x3fffff) as i32) << 10 >> 10; // sign-extend 22 bits
+                let target = pc.wrapping_add(4).wrapping_add((off as u32) << 2);
+                let c = ["EQ","NE","CS","CC","MI","PL","VS","VC","HI","LS","GE","LT","GT","LE","AL","NV"][cond as usize];
+                out = format!("{} {:08x}", c, target);
+            }
+            Enc::Jump | Enc::Callr => {
+                let tgt = (insn & 0x3fffff) as i32;
+                let target = pc.wrapping_add(4).wrapping_add((tgt as u32) << 2);
+                out = format!("{:08x}", target);
+            }
+            Enc::MovCt => {
+                let rd = (insn >> 16) & 0x1f;
+                let ct = (insn >> 11) & 0x1f;
+                let unit = (insn >> 21) & 1;
+                out = format!("D{}.{}, CT.{}", unit, rd, ct);
+            }
+            Enc::GetSet | Enc::GetSetExt => {
+                let rd = (insn >> 16) & 0x1f;
+                let spec = insn & 0x7ff;
+                let unit = (insn >> 21) & 1;
+                out = format!("D{}.{}, #{:x}", unit, rd, spec);
+            }
+            Enc::MovlTtrec => {
+                let rd = (insn >> 16) & 0x1f;
+                let imm = insn & 0xffff;
+                let unit = (insn >> 21) & 1;
+                out = format!("D{}.{}, #0x{:x}", unit, rd, imm);
+            }
+            Enc::MovPort => {
+                let rd = (insn >> 16) & 0x1f;
+                let port = (insn >> 11) & 0x1f;
+                let unit = (insn >> 21) & 1;
+                out = format!("D{}.{}, PORT.{}", unit, rd, port);
+            }
+            Enc::Kick => {
+                let t = (insn >> 16) & 0xf;
+                let n = insn & 0xffff;
+                out = format!("T{}, #{}", t, n);
+            }
+            Enc::Switch => {
+                let mask = insn & 0xffff;
+                out = format!("#0x{:x}", mask);
+            }
+            Enc::CondSet => {
+                let rd = (insn >> 16) & 0x1f;
+                let cond = (insn >> 22) & 0xf;
+                let unit = (insn >> 21) & 1;
+                let c = ["EQ","NE","CS","CC","MI","PL","VS","VC","HI","LS","GE","LT","GT","LE","AL","NV"][cond as usize];
+                out = format!("D{}.{}, {}", unit, rd, c);
+            }
+            Enc::Swap => {
+                let rd = (insn >> 16) & 0x1f;
+                let rs = (insn >> 11) & 0x1f;
+                let unit = (insn >> 21) & 1;
+                out = format!("D{}.{}, D{}.{}", unit, rd, unit, rs);
+            }
+            _ => { out = format!("(enc={:?})", t.enc); }
+        }
+        out
+    }
+
     pub fn new(memory: Memory, irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>) -> Self {
         let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
         threads[0].running = true;
@@ -504,7 +592,8 @@ impl MetaCpu {
         // Fix: salva D1.5 (state) in [gbp+0xa99e] all'ingresso (0xb03b72c4),
         // ripristina all'uscita (0xb03b7328), incrementa all'uscita.
         // Opt-in (METAEMU_POLL_FIX): NOT faithful, D1.5 is a pointer, not the state.
-        if std::env::var("METAEMU_POLL_FIX").is_ok() {
+        // Disabled by default - was interfering with state machine progression
+        if false && std::env::var("METAEMU_POLL_FIX").is_ok() {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
             let gbp = self.threads[t].regs.a1[0];
@@ -530,11 +619,39 @@ impl MetaCpu {
             }
             
             // Forza uscita poll-loop: forza D0Re0=0 a 0xb03b7318
-            if pc == 0xb03b_7318 {
+            // Opt-in only (METAEMU_EVENT7_FIX): not faithful, forces early exit
+            if std::env::var("METAEMU_EVENT7_FIX").is_ok() && pc == 0xb03b_7318 {
                 self.threads[t].regs.d0[0] = 0;
                 eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
             }
         }
+
+        // HANDLER_TABLE_FIX (opt-in): the state machine at 0xb03b7538 reads
+        // handler table base from GBP+0xa9dd, but this is never initialized by
+        // firmware init (contains deaddead/uninitialized). The real handler table is at
+        // b05bf2bc (initialized by poll-loop condition func at 0xb03b728c).
+        // Base for the table is b05bf2bc - 0x20 = b05bf29c.
+        if std::env::var("METAEMU_HANDLER_TABLE_FIX").is_ok() {
+            // Check thread 2 (the init thread) specifically
+            let t = 2;
+            let pc = self.threads[t].regs.pc;
+            if pc == 0xb03b_7538 {
+                let gbp = self.threads[t].regs.a1[0];
+                // Use 4-byte aligned address: GBP + 0xa9dc (not 0xa9dd which is unaligned)
+                let ptr_addr = gbp.wrapping_add(0xa9dc);
+                let current = self.memory.read32(ptr_addr).unwrap_or(0);
+                if current == 0xdead_dead || current == 0x65746172 || current == 0 {  // uninitialized or string data or zero
+                    match self.memory.write32(ptr_addr, 0xb05b_f29c) {
+                        Ok(()) => {
+                            let verify = self.memory.read32(ptr_addr).unwrap_or(0);
+                            eprintln!("HANDLER_TABLE_FIX: set GBP+0xa9dd = b05bf29c insn={}, verify={:08x}", self.instruction_count, verify);
+                        }
+                        Err(e) => eprintln!("HANDLER_TABLE_FIX: write failed: {}", e),
+                    }
+                }
+            }
+        }
+
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);
@@ -571,6 +688,13 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         };
+        // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
+        if std::env::var("METAEMU_TRACE_INSN").is_ok() {
+            let tmpl = self.decode.get(insn);
+            let mnemonic = tmpl.map(|t| t.name).unwrap_or("?");
+            let args = tmpl.map(|t| Self::disasm_args(t, insn, pc)).unwrap_or_default();
+            eprintln!("INSN T{} {:08x}: {:08x}  {:12} {}", t, pc, insn, mnemonic, args);
+        }
         trace!("T{} {:08x}: {:08x}", t, pc, insn);
         if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; }
         if self.trace.len() == 4096 { self.trace.pop_front(); }
