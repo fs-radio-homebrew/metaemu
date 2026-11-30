@@ -626,32 +626,6 @@ impl MetaCpu {
             }
         }
 
-        // HANDLER_TABLE_FIX (opt-in): the state machine at 0xb03b7538 reads
-        // handler table base from GBP+0xa9dd, but this is never initialized by
-        // firmware init (contains deaddead/uninitialized). The real handler table is at
-        // b05bf2bc (initialized by poll-loop condition func at 0xb03b728c).
-        // Base for the table is b05bf2bc - 0x20 = b05bf29c.
-        if std::env::var("METAEMU_HANDLER_TABLE_FIX").is_ok() {
-            // Check thread 2 (the init thread) specifically
-            let t = 2;
-            let pc = self.threads[t].regs.pc;
-            if pc == 0xb03b_7538 {
-                let gbp = self.threads[t].regs.a1[0];
-                // Use 4-byte aligned address: GBP + 0xa9dc (not 0xa9dd which is unaligned)
-                let ptr_addr = gbp.wrapping_add(0xa9dc);
-                let current = self.memory.read32(ptr_addr).unwrap_or(0);
-                if current == 0xdead_dead || current == 0x65746172 || current == 0 {  // uninitialized or string data or zero
-                    match self.memory.write32(ptr_addr, 0xb05b_f29c) {
-                        Ok(()) => {
-                            let verify = self.memory.read32(ptr_addr).unwrap_or(0);
-                            eprintln!("HANDLER_TABLE_FIX: set GBP+0xa9dd = b05bf29c insn={}, verify={:08x}", self.instruction_count, verify);
-                        }
-                        Err(e) => eprintln!("HANDLER_TABLE_FIX: write failed: {}", e),
-                    }
-                }
-            }
-        }
-
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);

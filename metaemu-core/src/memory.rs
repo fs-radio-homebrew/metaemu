@@ -181,8 +181,14 @@ impl Memory {
 
     /// Read 32-bit word
     pub fn read32(&self, addr: u32) -> Result<u32, MemError> {
+        // META hardware supports unaligned 32-bit accesses; emulate them
+        // byte-by-byte (little-endian) instead of raising an alignment fault.
         if addr & 3 != 0 {
-            return Err(MemError::Alignment { addr });
+            let b0 = self.read8(addr)? as u32;
+            let b1 = self.read8(addr.wrapping_add(1))? as u32;
+            let b2 = self.read8(addr.wrapping_add(2))? as u32;
+            let b3 = self.read8(addr.wrapping_add(3))? as u32;
+            return Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
         }
 
         // Fast path: check RAM regions first
@@ -228,8 +234,14 @@ impl Memory {
 
     /// Write 32-bit word
     pub fn write32(&mut self, addr: u32, val: u32) -> Result<(), MemError> {
+        // META hardware supports unaligned 32-bit accesses; emulate them
+        // byte-by-byte (little-endian) instead of raising an alignment fault.
         if addr & 3 != 0 {
-            return Err(MemError::Alignment { addr });
+            self.write8(addr, val as u8)?;
+            self.write8(addr.wrapping_add(1), (val >> 8) as u8)?;
+            self.write8(addr.wrapping_add(2), (val >> 16) as u8)?;
+            self.write8(addr.wrapping_add(3), (val >> 24) as u8)?;
+            return Ok(());
         }
 
         // Fast path: check RAM regions
