@@ -208,7 +208,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
     const BANKS: [(u32, u32, &str); 4] = [
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
-        (0xB000_0000, 0x0200_0000, "ddr_b0000000"),
+        (0xB000_0000, 0x0090_0000, "ddr_b0000000"),
         (0xE000_0000, 0x0004_0000, "coremem_e0000000"),
     ];
     let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
@@ -253,6 +253,44 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
         }
         let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
         r.data = Some(data);
+        // Debug: verify thread pointer at b05b75a0 (A1GbP-108 for thread 2)
+        if b.0 == 0xB000_0000 {
+            let offset = (0xb05b75a0 - b.0) as usize;
+            if offset + 4 <= r.data.as_ref().unwrap().len() {
+                let d = r.data.as_ref().unwrap();
+                let val = u32::from_le_bytes([d[offset], d[offset+1], d[offset+2], d[offset+3]]);
+                eprintln!("[LOADER] DDR bank at b05b75a0 = {:#x}", val);
+            }
+            // Fix: kernel expects current thread pointer at A1GbP-108 (b05b763c for T2)
+            // but firmware initializes TCB at A1GbP-264 (b05b75a0).
+            // Kernel context switch reads kernel object pointer (b05bf030 for T2) from A1GbP-108.
+            // This gets initialized by kernel init code, but first timer interrupt fires before that.
+            // Pre-initialize with T2's kernel object pointer.
+            let src_offset = (0xb05b75a0 - b.0) as usize;
+            let dst_offset = (0xb05b763c - b.0) as usize;
+            if src_offset + 4 <= r.data.as_ref().unwrap().len() && dst_offset + 4 <= r.data.as_ref().unwrap().len() {
+                let d = r.data.as_mut().unwrap();
+                let val = u32::from_le_bytes([d[src_offset], d[src_offset+1], d[src_offset+2], d[src_offset+3]]);
+                if val != 0 {
+                    // Firmware puts TCB at -264; kernel expects kernel object at -108.
+                    // T2 kernel object is at b05bf030 (from kernel FINDINGS.md)
+                    d[dst_offset..dst_offset+4].copy_from_slice(&0xb05bf030_u32.to_le_bytes());
+                    eprintln!("[LOADER] Fixed thread pointer at b05b763c = 0xb05bf030 (kernel object T2)");
+                }
+            }
+            // Fix: kernel object return address at offset 484 (0x1E4) = b05bf214 for T2.
+            // Context switch at 80021570 reads [kernel_obj+484] for return address.
+            // Initialize with T2's entry point (b0375000) so first context switch works.
+            let ret_offset = (0xb05bf214 - b.0) as usize;
+            if ret_offset + 4 <= r.data.as_ref().unwrap().len() {
+                let d = r.data.as_mut().unwrap();
+                d[ret_offset..ret_offset+4].copy_from_slice(&0xb0375000_u32.to_le_bytes());
+                // Verify the write
+                let val = u32::from_le_bytes([d[ret_offset], d[ret_offset+1], d[ret_offset+2], d[ret_offset+3]]);
+                eprintln!("[LOADER] Verified bank at offset {:#x} = {:#x}", ret_offset, val);
+                eprintln!("[LOADER] Fixed kernel object return address at b05bf214 = 0xb0375000 (T2 entry)");
+            }
+        }
         memory.add_region(r);
     }
     println!("[BOOT] {} VA spans loaded ({} outside the RAM banks)", spans.len(), separate);

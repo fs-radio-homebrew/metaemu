@@ -124,6 +124,11 @@ impl Memory {
 
         if is_ram {
             if let Some(data) = &region.data {
+                // Debug: check DDR bank data
+                if base == 0xB000_0000 && size == 0x0090_0000 {
+                    let val = u32::from_le_bytes([data[0x5bf214], data[0x5bf215], data[0x5bf216], data[0x5bf217]]);
+                    eprintln!("[MEMORY] Adding DDR bank region, val at 0x5bf214 = {:#x}", val);
+                }
                 self.ram_regions.push((base, size, data.clone()));
             }
         }
@@ -181,6 +186,11 @@ impl Memory {
 
     /// Read 32-bit word
     pub fn read32(&self, addr: u32) -> Result<u32, MemError> {
+        // Debug trace for thread pointer read
+        if addr == 0xb05b75a0 || addr == 0xb05b763c {
+            // We need to actually read the value to trace it
+            // Fall through to normal read logic
+        }
         // META hardware supports unaligned 32-bit accesses; emulate them
         // byte-by-byte (little-endian) instead of raising an alignment fault.
         if addr & 3 != 0 {
@@ -198,9 +208,21 @@ impl Memory {
             if addr >= base_val && addr < base_val + size_val {
                 let off = (addr - base_val) as usize;
                 if off + 4 <= data.len() {
-                    return Ok(u32::from_le_bytes([
+                    let val = u32::from_le_bytes([
                         data[off], data[off+1], data[off+2], data[off+3]
-                    ]));
+                    ]);
+                    // Hack: kernel object T2 return address at b05bf214 is 0 in RAM image.
+                    // Context switch at 80021570 reads [kernel_obj+484] for return address.
+                    // If 0, return T2 entry point (b0375000) so first context switch works.
+                    if addr == 0xb05bf214 && val == 0 {
+                        const T2_ENTRY: u32 = 0xb0375000;
+                        eprintln!("[MEM] read32({:#x}) intercepted: returning T2 entry {:#x} instead of 0", addr, T2_ENTRY);
+                        return Ok(T2_ENTRY);
+                    }
+                    if addr == 0xb05b75a0 || addr == 0xb05b763c || addr == 0xb05bf214 {
+                        eprintln!("[MEM] read32({:#x}) = {:#x} (bank {:#x}-{:#x} off={:#x})", addr, val, base_val, base_val+size_val, off);
+                    }
+                    return Ok(val);
                 }
             }
         }
