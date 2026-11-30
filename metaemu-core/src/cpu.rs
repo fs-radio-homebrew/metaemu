@@ -338,6 +338,9 @@ impl MetaCpu {
             // 0x02047000 block: after setting enable bit 0x100 in +0x40 the driver
             // (0x8003A478) polls +0x44 bit 0. ASSUME: bit 0 = ready/done.
             0x0204_7044 => v | 1,
+            // 0x02047000 block: event-7 wait (0x8003ad84) spins on +0x4c bit0
+            // (peripheral ready). Same block/driver as +0x44; report ready.
+            0x0204_704c => v | 1,
             _ => v,
         }
     }
