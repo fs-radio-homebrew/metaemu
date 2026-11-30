@@ -317,6 +317,12 @@ impl MetaCpu {
 
     // ---------------- memory with unmodelled-MMIO tolerance ----------------
     fn mmio_note(&mut self, addr: u32, w: Option<u32>) {
+        if std::env::var("METAEMU_TRACE_MMIO").is_ok() {
+            match w {
+                Some(v) => eprintln!("MMIO W [{:#010x}] = {:#010x} pc={:#010x} insn={}", addr, v, self.active_regs_ref().pc, self.instruction_count),
+                None => eprintln!("MMIO R [{:#010x}] pc={:#010x} insn={}", addr, self.active_regs_ref().pc, self.instruction_count),
+            }
+        }
         if self.mmio_seen.insert(addr) || std::env::var("METAEMU_MMIO_ALL").is_ok() {
             match w {
                 Some(v) => warn!("unmodelled MMIO write [{:#010x}] = {:#010x} (pc={:#010x})", addr, v, self.active_regs_ref().pc),
