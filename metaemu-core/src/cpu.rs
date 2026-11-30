@@ -87,6 +87,8 @@ pub struct ThreadContext {
     pub regs: RegisterFile,
     pub running: bool,
     pub halted: bool,
+    /// Saved D1.5 (state register) during ISR entry for register banking
+    pub isr_saved_d1_5: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,14 +490,37 @@ impl MetaCpu {
                 }
             }
         }
-        // EVENT7_FIX: poll-loop b03b72f8/b03b7314 attende evento-7 kernel
+        // POLL_LOOP_FIX: poll-loop b03b72c4/b03b7314 attende evento-7 kernel
         // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.
-        // Forza D0Re0=0 a 0xb03b7318 (dopo ritorno da 0xb03b71fc) per uscire dal poll-loop.
+        // Fix: salva D1.5 (state) in [gbp+0xa99e] all'ingresso (0xb03b72c4),
+        // ripristina all'uscita (0xb03b7328), incrementa all'uscita.
         {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
+            let gbp = self.threads[t].regs.a1[0];
+            let state_addr = gbp.wrapping_add(0xa99e);
+            
+            // Ingresso poll-loop: salva D1.5 in memoria globale
+            if pc == 0xb03b_72c4 {
+                let state = self.threads[t].regs.d1[5];
+                let _ = self.memory.write32(state_addr, state);
+                eprintln!("POLL_LOOP_FIX save state {} at 0xb03b72c4 insn={}", state, self.instruction_count);
+            }
+            
+            // Uscita poll-loop: ripristina D1.5 da memoria, incrementa
+            if pc == 0xb03b_7328 {
+                if let Ok(state) = self.memory.read32(state_addr) {
+                    self.threads[t].regs.d1[5] = state;
+                    let new_state = state.wrapping_add(1);
+                    self.threads[t].regs.d1[5] = new_state;
+                    let _ = self.memory.write32(state_addr, new_state);
+                    eprintln!("POLL_LOOP_FIX restore+inc state {}->{} at 0xb03b7328 insn={}", 
+                        self.threads[t].regs.d1[5].wrapping_sub(1), new_state, self.instruction_count);
+                }
+            }
+            
+            // Forza uscita poll-loop: forza D0Re0=0 a 0xb03b7318
             if pc == 0xb03b_7318 {
-                // Forza D0Re0=0 per uscire dal poll-loop (TST D0Re0,#0xff -> 0 -> BNE non taken)
                 self.threads[t].regs.d0[0] = 0;
                 eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
             }
@@ -688,13 +713,13 @@ impl MetaCpu {
     fn check_triggers(&mut self) {
         let me = self.active_thread as usize;
         let r = &mut self.threads[me].regs;
-        // ASSUME: background HALT (bit 2) is not maskable.
         let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
         if r.istat || pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);
+        self.threads[me].isr_saved_d1_5 = Some(r.d1[5]);
         let bit = 31 - pend.leading_zeros();
-        r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24; // TXDIVTIME.IRQENC
+        r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
         if std::env::var("METAEMU_TRACE_TRIG").is_ok() {
             eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", self.active_thread, bit, r.pc, pend, r.tr[3], self.instruction_count);
         }
@@ -729,6 +754,10 @@ impl MetaCpu {
             "RTH" => { let r = self.active_regs(); r.istat = !r.istat; return Ok(Flow::Next); }
             // RTI: return to background at PCX; PCX = where the next trigger enters.
             "RTI" => {
+                let me = self.active_thread as usize;
+                if let Some(saved) = self.threads[me].isr_saved_d1_5.take() {
+                    self.threads[me].regs.d1[5] = saved;
+                }
                 let r = self.active_regs();
                 r.istat = false;
                 let target = r.pcx;
