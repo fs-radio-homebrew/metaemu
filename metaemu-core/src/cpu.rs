@@ -467,6 +467,24 @@ impl MetaCpu {
         self.deliver_irqs();
         self.tick_timers();
         self.check_triggers();
+        // WAKE_FIX3 (opt-in diagnostic): the timer post inserts the node into the
+        // group list selected by node[+0xC], but that field holds the priority
+        // (1) while the group-mask [+0x14] is 0x400 (group 10). Force the insert
+        // group to the mask's group so the scheduler visits the list holding the
+        // node. Validates the group<->mask mismatch root cause.
+        if std::env::var("METAEMU_WAKE_FIX3").is_ok() {
+            let t = self.active_thread as usize;
+            let pc = self.threads[t].regs.pc;
+            if pc == 0x8002_19fc {
+                let node = self.threads[t].regs.d1[1];
+                let mask = self.memory.read32(node.wrapping_add(0x14)).unwrap_or(0);
+                if mask != 0 {
+                    let grp = 31 - mask.leading_zeros();
+                    let _ = self.memory.write32(node.wrapping_add(0xC), grp);
+                    eprintln!("WAKE_FIX3 node={:08x} mask={:08x} -> insert grp{} insn={}", node, mask, grp, self.instruction_count);
+                }
+            }
+        }
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);
