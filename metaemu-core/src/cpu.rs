@@ -361,6 +361,12 @@ impl MetaCpu {
             self.active_thread = saved;
             return Ok(v);
         }
+        if let Ok(w) = std::env::var("METAEMU_WATCH_READ") {
+            if a == u32::from_str_radix(w.trim_start_matches("0x"), 16).unwrap_or(u32::MAX) {
+                let pc = self.threads[self.active_thread as usize].regs.pc;
+                eprintln!("WATCH_READ {:08x} by T{} pc={:08x} insn={}", a, self.active_thread, pc, self.instruction_count);
+            }
+        }
         if a & 3 != 0 {
             let mut v = 0; for i in 0..4 { v |= self.ld8(a.wrapping_add(i))? << (8 * i); } return Ok(v);
         }
@@ -385,6 +391,9 @@ impl MetaCpu {
         // Scheduler kick: *(0x04000100)=0 clears it; *sched->hwRegs=1 (a CT
         // register of some thread) raises the kick trigger on that thread.
         if a == 0x0400_0100 {
+            if std::env::var("METAEMU_WATCH_WRITE").is_ok() {
+                eprintln!("WATCH_WRITE 04000100 v={:08x} by T{} pc={:08x} insn={}", v, self.active_thread, self.threads[self.active_thread as usize].regs.pc, self.instruction_count);
+            }
             self.mmio_regs.insert(a, v);
             // Read by the TBI restore path as "wakeup": set once a switch completed.
             if v == 0 {
@@ -493,6 +502,45 @@ impl MetaCpu {
         if self.trace.len() == 4096 { self.trace.pop_front(); }
         self.trace.push_back((t as u8, pc, insn));
 
+        // Strada 1: when every running thread is spinning in kernel/ROM code (or
+        // blocked) with no pending trigger, jump the timebase to the next timer
+        // expiry so the firmware's own scheduler runs the ready task. idle_skip
+        // self-gates (returns early unless all_blocked) and rate-limits via
+        // idle_skip_pause, so this is a no-op during normal execution.
+        self.idle_skip();
+
+        // HLE (opt-in, METAEMU_HLE_TIMERS): the MEOS software-task scheduler
+        // that would dequeue a fired timer callback and call [obj+0x24] is not
+        // modelled. When the kernel reaches the timer fire function
+        // (0x80020e90) we invoke the callback directly and return to the
+        // timer handler's post-fire point (0x80021f34). Faithful LLE stays the
+        // default; this only unblocks the init->audio path when explicitly on.
+        if std::env::var("METAEMU_HLE_TIMERS").is_ok() && pc == 0x8002_0e90 {
+            let obj = self.threads[t].regs.d0[3];
+            // The fire node (D0Ar2) is timer_obj+0xc; the callback lives at
+            // timer_obj+0x24 == node+0x18 (verified: node b0612060 -> cb at
+            // b0612078 = FUN_b03b7538).
+            if let Ok(cb) = self.memory.read32(obj.wrapping_add(0x18)) {
+                if cb != 0 && (0xb000_0000..0xb100_0000).contains(&cb) {
+                    // The callback (e.g. FUN_b03b7538) re-arms itself with D1Ar1 as
+                    // the timer object, so D1Ar1 MUST be the fire node (D0Ar2),
+                    // not a stored param (0) — otherwise the re-arm uses obj=0 and
+                    // the timer never fires again. p2 = node+0x1c (callback arg).
+                    let p2 = self.memory.read32(obj.wrapping_add(0x1c)).unwrap_or(0);
+                    let r = &mut self.threads[t].regs;
+                    r.d1[4] = 0x8002_1f34; // D1RtP: return past the fire
+                    r.d1[3] = obj;         // D1Ar1 = timer object (for re-arm)
+                    r.d0[3] = p2;          // D0Ar2
+                    r.pc = cb;
+                    if std::env::var("METAEMU_TRACE_HLE").is_ok() {
+                        eprintln!("HLE timer fire obj={:08x} cb={:08x} p2={:08x} insn={}", obj, cb, p2, self.instruction_count);
+                    }
+                    self.instruction_count += 1;
+                    return Ok(StopReason::None);
+                }
+            }
+        }
+
         let flow = match self.decode.get(insn) {
             None => Flow::Stop("no matching opcode template".into()),
             Some(tp) => self.exec(insn, pc, tp)?,
@@ -552,12 +600,18 @@ impl MetaCpu {
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
         if std::env::var("METAEMU_NO_IDLE_SKIP").is_ok() { return; }
-        // A thread is blocked when it sits in the blocking TXSTAT/TXSTATI read
-        // with nothing pending and unmasked (the MEOS idle state at interrupt
-        // level, TXSTATI == 0, is the common case and must be skipped too).
+        // A thread is blockable when nothing is pending and unmasked AND it is
+        // either (a) in the explicit blocking TXSTAT/TXSTATI read (r.waiting),
+        // or (b) spinning in kernel/ROM code (pc >= 0x8000_0000) — the MEOS
+        // idle loop (0x80020750) polls for work with interrupts enabled but
+        // nothing to do; on real HW the timer preempts it. Treating that spin
+        // as idle lets the timebase jump to the next timer expiry so the kernel
+        // scheduler runs the ready task (Strada 1: model the trigger, let the
+        // firmware's own scheduler dispatch).
         let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
             let r = &t.regs;
-            r.waiting && (r.tr[2] & r.tr[3]) & 0xFFFF == 0 && (r.tr[0] & r.tr[1]) & 0xFFFF == 0
+            let pending = (r.tr[2] & r.tr[3]) & 0xFFFF != 0 || (r.tr[0] & r.tr[1]) & 0xFFFF != 0;
+            !pending && (r.waiting || r.pc >= 0x8000_0000)
         });
         if !all_blocked { return; }
         if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
@@ -633,6 +687,8 @@ impl MetaCpu {
                 return Ok(Flow::Jump(target));
             }
             // Inter-thread locks: single-host emulation, nothing to arbitrate.
+            // (The kernel also brackets these with SWAP TXMASKI, which already
+            // masks the trigger, so LOCK as NOP is not the divergence.)
             "LOCK0" | "LOCK1" | "LOCK2" => return Ok(Flow::Next),
             _ => {}
         }

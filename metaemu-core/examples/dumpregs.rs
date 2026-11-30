@@ -15,8 +15,8 @@ fn main() -> anyhow::Result<()> {
     }
     for (i, t) in cpu.threads.iter().enumerate() {
         let r = &t.regs;
-        println!("T{} run={} halt={} istat={} waiting={} pc={:08x}",
-            i, t.running, t.halted, r.istat, r.waiting, r.pc);
+        println!("T{} run={} halt={} istat={} waiting={} pc={:08x} A1GbP={:08x} A0StP={:08x}",
+            i, t.running, t.halted, r.istat, r.waiting, r.pc, r.a1[0], r.a0[0]);
         println!("   TXTIMER(ct4)={:08x} TXTIMERI(ct13)={:08x}", r.ct[4], r.ct[13]);
         println!("   TXSTAT(tr0)={:08x} TXMASK(tr1)={:08x} TXSTATI(tr2)={:08x} TXMASKI(tr3)={:08x}",
             r.tr[0], r.tr[1], r.tr[2], r.tr[3]);
