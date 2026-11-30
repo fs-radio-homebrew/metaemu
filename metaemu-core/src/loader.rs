@@ -190,10 +190,12 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.threads[0].running = true;
     cpu.threads[0].regs.a0[0] = 0xE002_43C8; // A0StP (stack, grows up)
     cpu.threads[0].regs.pc = 0xE000_0000; // stage2_loader reset vector
-    cpu.threads[0].regs.a1[0] = 0; // a1 = ROM boot struct (0 = none)
-    // a2 = ROM boot flags: bit 0x14 field = 1 selects image A (DFU); 0 = image B.
+    // META ABI register numbering: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2,
+    // D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1 (verified on 5000 objdump MOVs).
+    cpu.threads[0].regs.d1[3] = 0; // D1Ar1 = ROM boot struct (0 = none)
+    // D0Ar2 = ROM boot flags: bit 0x14 field = 1 selects image A (DFU); 0 = image B.
     cpu.threads[0].regs.d0[3] = if image_a { 1u32 << 0x14 } else { 0 };
-    cpu.threads[0].regs.d1[3] = 0xE002_2EC0; // a3 = end of loaded blob
+    cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
     cpu.threads[0].regs.d1[4] = 0xE000_0000; // D1RtP = return to load base
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 

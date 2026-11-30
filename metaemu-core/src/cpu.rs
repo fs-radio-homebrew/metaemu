@@ -582,7 +582,7 @@ impl MetaCpu {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
             // Log every instruction in image B region for debugging
-            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 {
+            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 && std::env::var("METAEMU_TRACE_EXEC").is_ok() {
                 let insn = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
                 eprintln!("[CPU] EXEC pc={:#x} insn={:08x} insn_cnt={}", pc, insn, self.instruction_count);
             }
@@ -656,12 +656,11 @@ impl MetaCpu {
         {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
-            if pc == 0xb03b_72fc {
+            if pc == 0xb03b_72fc && std::env::var("METAEMU_SKIP_WAIT7").is_ok() {
                 // CALLR to kernel wait event 7 at 0x8003ad84 -> skip to return point b03b7300
                 self.threads[t].regs.pc = 0xb03b_7300;
                 eprintln!("[CPU] Skipped kernel wait call at b03b72fc -> b03b7300 insn={}", self.instruction_count);
             }
-            eprintln!("[CPU] Hack check: t={} pc={:#x} insn={}", t, pc, self.instruction_count);
         }
 
         let t = self.active_thread as usize;
@@ -940,6 +939,9 @@ impl MetaCpu {
             bail!("DSP/FPU instruction not implemented");
         }
         if tp.cond && !self.cond(w >> 1) {
+            if std::env::var("METAEMU_TRACE_COND").is_ok() {
+                eprintln!("[COND] skip pc={:#x} insn={:08x} name={} enc={:?} condcode={}", pc, w, tp.name, tp.enc, (w>>1)&0xf);
+            }
             return Ok(Flow::Next);
         }
         match tp.name {
@@ -1031,6 +1033,9 @@ impl MetaCpu {
                     r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
                 }
                 let Some(v) = self.rd(su, sn) else { bail!("MOV from unit {}", su) };
+                if std::env::var("METAEMU_TRACE_MOV").is_ok() && pc < 0xE004_0000 {
+                    eprintln!("[MOV] pc={:#x} insn={:08x} du={} dn={} su={} sn={} v={:#x}", pc, w, du, dn, su, sn, v);
+                }
                 match self.wr(du, dn, v) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
             }
             Enc::MovCt => {

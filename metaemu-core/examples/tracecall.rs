@@ -20,9 +20,16 @@ fn main() -> anyhow::Result<()> {
     let oled_interval: Option<u64> = std::env::var("METAEMU_TRACE_OLED").ok().and_then(|v| v.parse().ok());
     let mut next_oled_dump = oled_interval.unwrap_or(u64::MAX);
 
+    let mut hist: std::collections::VecDeque<u32> = std::collections::VecDeque::with_capacity(32);
     while cpu.instruction_count < max {
         let t = cpu.active_thread as usize;
         let r = &cpu.threads[t].regs;
+        if hist.len() == 32 { hist.pop_front(); }
+        hist.push_back(r.pc);
+        if pcs.contains(&r.pc) && last[t] != r.pc && std::env::var("TC_HIST").is_ok() {
+            let h: Vec<String> = hist.iter().map(|p| format!("{:08x}", p)).collect();
+            println!("HIST {}", h.join(" "));
+        }
         if pcs.contains(&r.pc) && last[t] != r.pc {
             println!(
                 "T{} pc={:08x} A0StP={:08x} D0.7={:08x} D1Ar1={:08x} D0Ar2={:08x} D1Ar3={:08x} D0Ar4={:08x} D1Ar5={:08x} D0Ar6={:08x} ret={:08x} insn={}",
