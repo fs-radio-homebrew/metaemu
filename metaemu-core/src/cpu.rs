@@ -488,6 +488,18 @@ impl MetaCpu {
                 }
             }
         }
+        // EVENT7_FIX: poll-loop b03b72f8/b03b7314 attende evento-7 kernel
+        // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.
+        // Forza D0Re0=0 a 0xb03b7318 (dopo ritorno da 0xb03b71fc) per uscire dal poll-loop.
+        {
+            let t = self.active_thread as usize;
+            let pc = self.threads[t].regs.pc;
+            if pc == 0xb03b_7318 {
+                // Forza D0Re0=0 per uscire dal poll-loop (TST D0Re0,#0xff -> 0 -> BNE non taken)
+                self.threads[t].regs.d0[0] = 0;
+                eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
+            }
+        }
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);
