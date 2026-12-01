@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 3 { anyhow::bail!("usage: logdump <flash> <max>"); }
     let max: u64 = a[2].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
 
     let mut a1gbp: u32 = 0;
     let mut last = String::new();

@@ -173,13 +173,10 @@ pub struct MetaCpu {
     /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
     /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
     bitbang_loop_count: u32,
-    /// (pc, vector) of ROM calls, for HLE development (METAEMU_ROM_TRACE=1).
+    /// (pc, vector) of ROM calls, for ROM-vector tracing (METAEMU_ROM_TRACE=1).
     pub rom_trace: Vec<(u32, u32)>,
     /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
     pub stop_rom: Option<u32>,
-    /// Intercept 0x80000000..0x8000FFFF with the Rust ROM HLE (legacy path).
-    /// The LLE boot maps the clean-room ROM image there instead and clears it.
-    pub hle_rom_enabled: bool,
     /// Write log for a PC (METAEMU_TRACE_PC=hex): "pc: addr <- value".
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
 }
@@ -316,7 +313,6 @@ impl MetaCpu {
             bitbang_loop_count: 0,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
-            hle_rom_enabled: true,
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
     }
@@ -510,8 +506,6 @@ impl MetaCpu {
         match self.memory.read32(a) { Ok(v) => Ok(v), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, None); Ok(self.mmio_read(a)) } Err(e) => Err(e.to_string()) }
     }
     fn ld16(&mut self, a: u32) -> Result<u32, String> { Ok(self.ld8(a)? | (self.ld8(a.wrapping_add(1))? << 8)) }
-    pub(crate) fn hle_st8(&mut self, a: u32, v: u32) -> Result<(), String> { self.st8(a, v) }
-    pub(crate) fn hle_ld8(&mut self, a: u32) -> Result<u32, String> { self.ld8(a) }
     fn watch_hit(&self, a: u32, v: u32, size: u32) {
         if self.watch.iter().any(|&(s, e)| a < e && a.wrapping_add(size) > s) {
             let r = self.active_regs_ref();
@@ -700,22 +694,6 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         }
-        if self.hle_rom_enabled && (crate::hle::ROM_BASE..crate::hle::ROM_END).contains(&pc) {
-            let vec = self.memory.read32(0x8001_0000 + (pc - crate::hle::ROM_BASE) / 4).unwrap_or(0);
-            if self.stop_rom == Some(vec) {
-                self.last_fault = Some(Fault { pc, insn: 0, what: format!("stop before ROM vector {:#x}", vec) });
-                self.stop_reason = StopReason::Breakpoint;
-                return Ok(self.stop_reason);
-            }
-            if env_on!("METAEMU_ROM_TRACE") { self.rom_trace.push((pc, vec)); }
-            if let Err(what) = self.hle_rom(pc) {
-                self.last_fault = Some(Fault { pc, insn: 0, what });
-                self.stop_reason = StopReason::Exception(ExceptionKind::IllegalInstruction);
-                return Ok(self.stop_reason);
-            }
-            self.instruction_count += 1;
-            return Ok(StopReason::None);
-        }
         let insn = match self.memory.read32(pc) {
             Ok(v) => v,
             Err(e) => {
@@ -747,12 +725,7 @@ impl MetaCpu {
         // idle_skip_pause, so this is a no-op during normal execution.
         self.idle_skip();
 
-        // HLE (opt-in, METAEMU_HLE_TIMERS): the MEOS software-task scheduler
-        // that would dequeue a fired timer callback and call [obj+0x24] is not
-        // modelled. When the kernel reaches the timer fire function
-        // (0x80020e90) we invoke the callback directly and return to the
-        // timer handler's post-fire point (0x80021f34). Faithful LLE stays the
-        // default; this only unblocks the init->audio path when explicitly on.
+        // Timer fire callback dispatch when METAEMU_HLE_TIMERS is enabled.
         if env_on!("METAEMU_HLE_TIMERS") && pc == 0x8002_0e90 {
             let obj = self.threads[t].regs.d0[3];
             // The fire node (D0Ar2) is timer_obj+0xc; the callback lives at

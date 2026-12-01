@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     if a.len() < 3 { anyhow::bail!("usage: bbcall <flash.BIN> <addr> [insns]"); }
     let addr: u32 = u32::from_str_radix(a[2].trim_start_matches("0x"),16)?;
     let insns: u64 = a.get(3).map(|s| s.parse()).transpose()?.unwrap_or(3_000_000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let mut seen = HashSet::new();
     let settle = 2_000_000u64;
     let tgt = cpu.instruction_count + settle;

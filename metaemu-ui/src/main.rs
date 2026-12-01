@@ -1,4 +1,4 @@
-use metaemu_core::{create_cpu_0037, create_cpu_from_flash, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_0037, create_cpu_from_flash_lle, MetaCpu, StopReason};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;
@@ -58,14 +58,14 @@ impl EmulatorApp {
     pub fn new_flash(flash_path: PathBuf, scale: u32) -> anyhow::Result<Self> {
         println!("metaemu-ui: Flash Boot mode");
         let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
-        let cpu = create_cpu_from_flash(flash_str)?;
+        let cpu = create_cpu_from_flash_lle(flash_str)?;
         Self::new_internal(cpu, scale)
     }
 
     /// Create from raw flash dump (AT45DB) with a skin background.
     pub fn new_flash_skin(flash_path: PathBuf, scale: u32, skin_path: String) -> anyhow::Result<Self> {
         let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
-        let cpu = create_cpu_from_flash(flash_str)?;
+        let cpu = create_cpu_from_flash_lle(flash_str)?;
         Self::new_internal_skin(cpu, scale, Some(skin_path))
     }
 

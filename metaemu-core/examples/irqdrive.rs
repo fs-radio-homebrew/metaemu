@@ -10,7 +10,7 @@ fn main() -> anyhow::Result<()> {
     let period: u64 = a.get(3).map(|s| s.parse()).transpose()?.unwrap_or(500_000);
     let rounds: u32 = a.get(4).map(|s| s.parse()).transpose()?.unwrap_or(40);
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(flash)?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(flash)?;
     let mut seen: HashSet<u32> = HashSet::new();
     // settle
     let tgt = cpu.instruction_count + 2_000_000;

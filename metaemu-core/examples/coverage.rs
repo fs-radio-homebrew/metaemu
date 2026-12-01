@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
     let max: u64 = a[2].parse()?;
     let lo = u32::from_str_radix(&a[3], 16)?;
     let hi = u32::from_str_radix(&a[4], 16)?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let mut pages: BTreeSet<u32> = BTreeSet::new();
     while cpu.instruction_count < max {
         let pc = cpu.active_regs_ref().pc;

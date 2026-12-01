@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     if a.len() < 2 { anyhow::bail!("usage: fsbdump <flash.BIN> [insns]"); }
     let insns: u64 = a.get(2).map(|s| s.parse()).transpose()?.unwrap_or(2_000_000);
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let fsb = cpu.fsb.clone().ok_or_else(|| anyhow::anyhow!("no FSB engine"))?;
     let mut seen = HashSet::new();
     settle(&mut cpu, insns, &mut seen)?;

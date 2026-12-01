@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
     }
     let max: u64 = a[2].parse()?;
     let trace_mmio = a.get(3).map(|s| s == "1" || s == "true").unwrap_or(false);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
 
     let mut pc_counts: BTreeMap<u32, u64> = BTreeMap::new();
     let mut late_b0_counts: BTreeMap<u32, u64> = BTreeMap::new();

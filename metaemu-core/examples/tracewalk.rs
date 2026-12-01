@@ -8,7 +8,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("usage: tracewalk <flash.BIN> <max_instr>");
     }
     let max: u64 = a[2].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let mut seen: Vec<(u64, u8, u32)> = Vec::new();
     let cap: usize = 80;
     let mut consec_same = 0u64;

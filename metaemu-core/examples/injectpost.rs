@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
     let max: u64 = a[6].parse()?;
     let inject_max: usize = std::env::var("METAEMU_INJECT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let mut injected = 0usize;
     let mut armed = false;
     while cpu.instruction_count < max {

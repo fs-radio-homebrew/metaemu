@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use metaemu_core::{create_cpu_0037, create_cpu_0286, create_cpu_from_flash, load_homebrew_elf, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_0037, create_cpu_0286, load_homebrew_elf, MetaCpu, StopReason};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -53,7 +53,7 @@ enum Commands {
         dump_regs: bool,
     },
 
-    /// Run 0037 from raw AT45DB flash dump (full boot chain)
+    /// Run 0037 from raw AT45DB flash dump (LLE boot chain)
     RunFlash {
         /// Path to raw flash dump (.BIN)
         #[arg(short, long)]
@@ -70,11 +70,6 @@ enum Commands {
 
         #[arg(long)]
         dump_regs: bool,
-
-        /// True LLE boot: start from the on-chip ROM at 0x80000000 and run the
-        /// real stage2 -> image B -> stage3 chain (no HLE core preload).
-        #[arg(long)]
-        lle: bool,
     },
 
     /// Load and run homebrew ELF firmware
@@ -113,8 +108,8 @@ fn main() -> anyhow::Result<()> {
         Commands::Run0286 { map, max_instr, step, breakpoint, dump_regs } => {
             run_core("0286", &map, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs, lle } => {
-            run_flash(&flash, max_instr, step, breakpoint, dump_regs, lle)
+        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
+            run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
         Commands::RunElf { elf, max_instr, step, breakpoint, dump_regs } => {
             run_elf(&elf, max_instr, step, breakpoint, dump_regs)
@@ -219,17 +214,12 @@ fn run_flash(
     step: bool,
     breakpoints: Vec<u32>,
     dump_regs: bool,
-    lle: bool,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode from {} ===", flash_path.display());
 
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
-    let mut cpu = if lle {
-        metaemu_core::create_cpu_from_flash_lle(flash_str)?
-    } else {
-        create_cpu_from_flash(flash_str)?
-    };
-    println!("Flash boot: CPU initialized ({})", if lle { "LLE" } else { "HLE" });
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle(flash_str)?;
+    println!("Flash boot: CPU initialized (LLE)");
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);

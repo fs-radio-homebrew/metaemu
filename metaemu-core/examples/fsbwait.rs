@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
     let ch: usize = a[2].parse()?; let irq: u32 = a[3].parse()?;
     let words: Vec<u32> = a[4].split(',').map(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"),16)).collect::<Result<_,_>>()?;
     let insns: u64 = a.get(5).map(|s| s.parse()).transpose()?.unwrap_or(3_000_000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
     let fsb = cpu.fsb.clone().unwrap();
     let mut seen = HashSet::new();
     settle(&mut cpu, 2_000_000, &mut seen)?;
