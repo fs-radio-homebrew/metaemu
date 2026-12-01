@@ -1,0 +1,115 @@
+use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
+use std::collections::HashMap;
+use log::{debug, trace, warn};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+pub struct SystemIrqController {
+    /// Pending external triggers: IRQ n is bit n (128 sources).
+    pending: u128,
+    /// Level source state, indexed by IRQ number.
+    level: u128,
+    level_sense: u128,
+    enabled: u128,
+    /// HWVECnEXT: trigger vector (low 4 bits) and target thread (bits 31:16).
+    vector: Vec<u32>,
+    meta_status: [u32; 4],
+}
+
+impl SystemIrqController {
+    pub fn new() -> Self {
+        Self { vector: vec![0; 128], ..Default::default() }
+    }
+
+    /// Assert an external IRQ from a device. `level` holds the source active
+    /// until `set_level(irq, false)`; edge sources pulse it.
+    pub fn trigger(&mut self, irq: u32) { self.set_level(irq, true); }
+    pub fn set_level(&mut self, irq: u32, active: bool) {
+        if irq >= 128 { return; }
+        if active && (!self.level & (1u128 << irq) != 0 || self.level_sense & (1u128 << irq) == 0) {
+            self.pending |= 1u128 << irq;
+        }
+        self.level = (self.level & !(1u128 << irq)) | ((active as u128) << irq);
+    }
+    fn bank_mask(&self, bank: usize) -> u32 {
+        let lo = (bank * 32) as u128;
+        ((self.pending | self.level) >> lo) as u32
+    }
+    fn set_bank(&mut self, bank: usize, v: u32, is_pending: bool) {
+        let lo = (bank * 32) as u128;
+        let mask = (v as u128) << lo;
+        if is_pending { self.pending &= !mask; } // write-1-to-clear
+        else { self.level = (self.level & !mask) | mask; }
+    }
+
+    pub fn selftest_ready(&self) -> bool {
+        self.enabled & (1u128 << 33) != 0 && self.vector[33] & 0xF != 0
+    }
+    /// IRQ number for a HWVECnEXT address (banked: +0x1000 per 32 IRQs).
+    fn vec_irq(addr: u32) -> Option<usize> {
+        if !(0x0482_0700..0x0482_3800).contains(&addr) { return None; }
+        let off = addr - 0x0482_0700;
+        let (bank, within) = (off / 0x1000, off % 0x1000);
+        (within < 0x100 && within % 8 == 0).then(|| (bank * 32 + within / 8) as usize)
+    }
+    /// Deliver enabled, pending triggers to their META threads.
+    pub fn deliver(&self, threads: &mut [crate::ThreadContext]) -> usize {
+        let mut delivered = 0;
+        for irq in 0..128u32 {
+            if self.pending & (1u128 << irq) == 0 || self.enabled & (1u128 << irq) == 0 { continue; }
+            let trig = self.vector[irq as usize] & 0xF;
+            if !(4..8).contains(&trig) { continue; }
+            let thread = (trig - 4) as usize;
+            if thread >= threads.len() || !threads[thread].running { continue; }
+            // External triggers are interrupt-level triggers (TXSTATI).
+            threads[thread].regs.tr[2] |= 1u32 << trig;
+            delivered += 1;
+        }
+        delivered
+    }
+}
+
+impl Peripheral for SystemIrqController {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let v = match addr {
+            0x0482_0000 => self.meta_status.iter().enumerate().fold(0, |v, (i, &s)| v | s << (i * 4)),
+            0x0482_0010..=0x0482_0028 => self.bank_mask(((addr - 0x0482_0010) / 8) as usize),
+            0x0482_0030..=0x0482_0048 => (self.level_sense >> (((addr - 0x0482_0030) / 8) * 32)) as u32,
+            0x0482_0050..=0x0482_0068 => (self.enabled >> (((addr - 0x0482_0050) / 8) * 32)) as u32,
+            a if Self::vec_irq(a).is_some() => self.vector[Self::vec_irq(a).unwrap()],
+            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+        };
+        trace!("system IRQ read [{:#x}] -> {:#x}", addr, v);
+        Ok(v)
+    }
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        match addr {
+            0x0482_0000 => {
+                for t in 0..4 { self.meta_status[t] = (self.meta_status[t] & !(0xF << (t * 4))) | ((val >> (t * 4)) & 0xF); }
+            }
+            0x0482_0010..=0x0482_0028 => self.set_bank(((addr - 0x0482_0010) / 8) as usize, val, true),
+            0x0482_0030..=0x0482_0048 => {
+                let bank = ((addr - 0x0482_0030) / 8) as usize;
+                self.level_sense = (self.level_sense & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+                self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+            }
+            0x0482_0050..=0x0482_0068 => {
+                let bank = ((addr - 0x0482_0050) / 8) as usize;
+                self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+            }
+            a if Self::vec_irq(a).is_some() => {
+                let irq = Self::vec_irq(a).unwrap();
+                self.vector[irq] = val;
+                debug!("IRQ {} routed to trigger {} (thread {})", irq, val & 0xF, (val & 0xF).wrapping_sub(4));
+            }
+            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+        }
+        Ok(())
+    }
+    fn name(&self) -> &str { "System interrupt controller" }
+    fn irq_controller(&self) -> Option<Arc<Mutex<crate::peripherals::SystemIrqController>>> { None }
+    fn base_addr(&self) -> u32 { 0x0482_0000 }
+    fn size(&self) -> u32 { 0x3800 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+}
