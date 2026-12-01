@@ -118,11 +118,17 @@ impl Peripheral for FsbEngine {
         if trace_mmio() { eprintln!("[FSB] ch={} off={:#x} <- {:#x}", ch, off, val); }
         match off {
             0x00 => {
-                // Data write (TX path)
-                if (c.ctrl_raw & 0x0400_0000) == 0 {
-                    let mut bus = self.spi1.lock().unwrap();
-                    bus.tx.push_back(val as u8);
-                }
+                // DMA buffer address (src for mem->periph, dst for periph->mem).
+                // imageB writes the command/RX buffer pointer here (e.g.
+                // 0xE0001B74) before starting the channel. Earlier this was
+                // mis-modelled as a TX data FIFO, which left c.addr = 0 and made
+                // the DMA read from 0x00000000 (all zeros).
+                c.addr = val;
+            }
+            0x1C => {
+                // Transfer length (bytes), programmed alongside addr on some
+                // paths. Keep the low 16 bits; the ctrl word also carries len.
+                c.ctrl_raw = (c.ctrl_raw & !0xFFFF) | (val & 0xFFFF);
             }
             0x04 => {
                 // Ctrl: bit16 = start, bit26 = dir (0=mem->periph, 1=periph->mem)
