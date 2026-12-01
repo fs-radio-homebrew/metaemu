@@ -54,6 +54,7 @@ impl Peripheral for Spi1Master {
         if trace_mmio() { eprintln!("[SPI1] R {:#x} reg[{}]={:#x}", addr, o, self.regs.get(o).copied().unwrap_or(0)); }
         Ok(match o {
             0x04 => self.regs[o] & 0xFFF,
+            0x08 => 0, // start register reads as 0 (transfer complete; bit0 self-clears)
             0x24 => self.bus.lock().unwrap().rx.len() as u32,
             0x28 => self.regs[o] | 0x4, // busy | complete
             0x60 => self.read_fifo(),
