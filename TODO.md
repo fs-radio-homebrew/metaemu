@@ -1,44 +1,116 @@
-- [ ] Implement an SDL interface matching the radio.
-- [ ] Add a command-line option and/or automatic radio detection and interface rendering.
-- [ ] Add automatic detection of radio model to spply skin and peripherials interface rendering.
-- [ ] Use the screenshot and 0037 manual in `doc/roberts_istream2/` to create the first UI.
-- [ ] Create a shell script to build the Windows binary.
-- [ ] Create a shell script to build the Linux binary.
-- [ ] Translate all Markdown files and source-code comments to English.
+# TODO.md — metaemu (Roberts iStream2 / Technisat DigitRadio 580, FS2026-0500 0037)
 
-## Interrupt controller and boot diagnosis
+## Stato architetturale
 
-- [x] Model the 0037 system interrupt controller (`0x04820000`), including
-      pending/level/enable/vector registers and IRQ n -> META trigger 4+n.
-- [x] Identify the attached IRQs in 0037: 5, 33, 34, 60, 8 and 72.
-      IRQ 33/34 handlers access the MCP controller at `0x02001000`.
-- [ ] Verify why the self-test IRQ does not unblock MEOS. Capture the target
-      thread PC/TXSTAT/TXPOLL before and after delivery; check whether the
-      thread is enabled and whether a higher-priority trigger is active.
-- [ ] Identify the devices behind IRQ 5, 8, 60 and 72 from their handlers.
-      IRQ 37 and 81 are not attached by this 0037 image.
-- [ ] Implement the MCP controller protocol only after identifying its data
-      format; do not synthesize serial or panel data to force boot.
+Emulatore **LLE** (low-level) del core Imagination META (metag) + periferiche 0037.
+Boot reale: parte da `stage2_loader` @ `0xE0000000`, esegue imageB → stage3 →
+DMA script di boot → EXEC core. **NO HLE** (divieto esplicito utente: la ROM
+on-chip non si simula con shortcut Rust; il clean-room ROM è codice META reale
+in `metaemu/rom/` eseguito dalla CPU).
 
-## Other improvements
-- [ ] implement route to audio output of windows / linux
-- [ ] implement reading an mp3 to emulate radio fm/dab
+Branch attivo: `lle-experiment`. Build headless: `cargo build --release -p metaemu-core --example tracecall`.
 
+---
 
-- [ ] switch to a new git branch and try strict LLE (low level emulator) instead of HLE
+## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 
-- [ ] implement DFU boot mode just for fun
+`mod.rs` contiene ancora vecchie definizioni `struct`+`impl` che **shadowano**
+le versioni per-file (stesso pattern che ha causato i bug CoreMemPort e At45Flash).
+Il compilatore emette `warning: struct X is never constructed` sulla versione
+per-file (morta) mentre quella in mod.rs resta attiva.
 
+Duplicati da rimuovere da `mod.rs` (hanno già la versione per-file corretta):
 
-## Implementation of new core
-- static analysis of core to extend the Architecture Technical Manual
-- implementation into cpu.rs platform.rs
+- [ ] `Uart`            → `uart.rs`
+- [ ] `DisplayController` → `display.rs`
+- [ ] `Spi1Master`      → `spi1.rs`
+- [ ] `Spi1Bus`         → `spi1.rs`
+- [ ] `FsbEngine`       → `fsb.rs`
+- [ ] `FsbMsg`          → `fsb_msg.rs`
+- [ ] `FsbChannel`, `FsbShare` → `fsb.rs` / `fsb_msg.rs`
+- [ ] `At45Slave`       → `at45_slave.rs`
+- [ ] `BlackboxDevice`  → `blackbox.rs`
 
-- [x] Small program to map button function to button surface and create the <nnnn>.json
-      - open png
-      - draw display surface
-      - draw the button surface (rectangles/circle)
-      - select surface to delete or assign function
-      - save <nnnn>.json
-      (`metaemu-skinmap`, see `metaemu/metaemu-skinmap/README.md`)
+NOTA: `SystemIrqController`, `IrqShare`, `IrqSelfTest`, `DmaJob` in mod.rs sono
+le **uniche** definizioni (le per-file `irq*.rs` le referenziano) → NON rimuovere
+finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
+---
+
+## 🔴 Boot LLE — catena di avvio (in corso)
+
+- [x] Partenza da `stage2_loader` @ 0xE0000000 (branch offset 19-bit corretto).
+- [x] Selezione boot image: `METAEMU_BOOT_IMAGE=A|DFU` (default B, normale).
+      Manca ancora un **flag CLI esplicito** in `metaemu-cli`.
+- [x] `CoreMemPort` @ 0x04830300: mapping bank→phys_addr, fetch data multi-RAM.
+- [x] Rimossa copia stale `CoreMemPort` da mod.rs.
+- [x] `At45Flash` BSP window (offset 0x48 status, 0x00 cmd, 0x04 addr, 0x0C data).
+- [x] Rimossa copia stale `At45Flash` da mod.rs.
+- [x] DMA contiguo script di boot (41 record × 520 B = 21320 B) → SRAM 0x80010000.
+      COREMEM ora legge dati reali (type=5 DATA, type=4 ZERO).
+- [ ] **RISOLVERE**: crash `InvalidInstruction @ 0x8001A444` — sovrapposizione in
+      SRAM tra script DMA'd (0x80010000..0x80015348) e vector table/kernel.
+      Verificare se bank=0x11 deve mappare a SRAM dedicata allo script (non kernel),
+      oppure se lo script va in un altro indirizzo.
+- [ ] stage3 → EXEC core: raggiungere il caricamento ed esecuzione del core 0037.
+- [ ] GPIO, clock/reset, IRQ routing completi per activation display/audio.
+- [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi.
+
+### Diagnostica boot (opt-in, default-off)
+- [x] `tracecall`, `livedump`, `dumpregs`, `probe_record` (examples headless).
+- [x] `METAEMU_TRACE_INSN`, `METAEMU_TRACE_MMIO`, `METAEMU_TRACE_OLED`, ecc.
+- [ ] Rimuovere preload-script fragile una volta che il DMA hardware è fedele.
+
+---
+
+## Interrupt controller e boot diagnosis
+
+- [x] Modellato system IRQ controller 0x04820000 (pending/level/enable/vector,
+      IRQ n → trigger 4+n). `system_irq.rs`.
+- [x] IRQ 0037 identificati: 5, 33, 34, 60, 8, 72. IRQ 33/34 → MCP 0x02001000.
+- [ ] Verificare perché il self-test IRQ non sblocca MEOS (cattura PC/TXSTAT/TXPOLL
+      del thread target prima/dopo delivery; abilitato? trigger a priorità più alta?).
+- [ ] Identificare i device dietro IRQ 5, 8, 60, 72 dai rispettivi handler.
+      IRQ 37 e 81 NON sono attaccati in questa immagine 0037.
+- [ ] Implementare il protocollo MCP solo dopo aver identificato il data format;
+      NON sintetizzare serial/panel data per forzare il boot.
+
+---
+
+## Implementazione nuovo core (META122)
+
+- [ ] Static analysis del core per estendere l'Architecture Technical Manual
+      (`docs/META122_RECONSTRUCTED_ARM.md`).
+- [ ] Implementazione fedele in `cpu.rs` / `platform.rs`.
+- [ ] CPI/frequency esatti (ora `ct4 += CPI`, CPI default 1 — non è la freq reale).
+
+---
+
+## UI / skin (script build, SDL)
+
+- [ ] Interfaccia SDL che ricalca la radio.
+- [ ] Flag CLI + auto-detection modello radio → skin + rendering periferiche.
+- [ ] Auto-detect modello per applicare `<nnnn>.json` skin.
+- [ ] Usare screenshot + manuale 0037 in `doc/roberts_istream2/` per la prima UI.
+- [x] Tool `metaemu-skinmap` (map button→surface, genera `<nnnn>.json`).
+- [x] `build_windows.sh`, `build_windows_full.sh`.
+- [ ] Build script Linux (SDL3 non linkabile senza sudo su questo host — bloccato).
+- [ ] Tradurre tutti i Markdown e i commenti del codice in inglese.
+
+---
+
+## Audio / output (futuro)
+
+- [ ] Route audio output verso Windows/Linux.
+- [ ] Leggere un MP3 per emulare radio FM/DAB.
+- [ ] Implementare DFU boot mode "just for fun".
+
+---
+
+## Note
+
+- Flash: `dump/Roberts istream2 at45db 528 22nov24.BIN` (4.325.504 B, 8192 pag × 528).
+- Script boot: AT45 0xAA800 (pagina 682), record 520 B, header `[u16 type,u16 len,u32 next]`,
+  tipi 5=DATA, 4=ZERO, 0=LOAD, 3=EXEC; concatenati via `next`.
+- Disasm: `~/metag-tc/mtc/bin/metag-unknown-linux-uclibc-objdump -D -b binary -m metag -EL`.
+- Ghidra: `/home/eddi/ghra_12.1.4_PUBLIC`, project `ghidra-workspace/fs0037_ram`.
