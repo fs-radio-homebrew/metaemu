@@ -12,3 +12,8 @@
 *.isu
 *.log
 __pycache__/
+
+# isutool compiled binaries (built from the .rs sources, never commit)
+/metaemu-isutool/isu_to_flash
+/metaemu-isutool/isu_to_sap
+/metaemu-isutool/find_common_blocks
