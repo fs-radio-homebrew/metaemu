@@ -130,6 +130,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
     let irq = Arc::new(Mutex::new(SystemIrqController::new()));
+    let irq_share = Arc::new(Mutex::new(IrqShare(irq.clone())));
     let fsb = Arc::new(Mutex::new(FsbEngine::new(0x0200_1000, irq.clone())));
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
     
@@ -138,13 +139,17 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))),
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
-        Arc::new(Mutex::new(IrqShare(irq.clone()))),
+        irq_share.clone(),
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
-        Arc::new(Mutex::new(At45Flash::new(0x0200_0000, flash_data))), // AT45 DataFlash at 0x02000000
+        {
+            let mut at45 = At45Flash::new(0x0200_0000, flash_data);
+            at45.set_irq_share(irq_share.clone());
+            Arc::new(Mutex::new(at45))
+        }, // AT45 DataFlash at 0x02000000
     ];
     
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
@@ -162,6 +167,7 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
     let irq = Arc::new(Mutex::new(SystemIrqController::new()));
+    let irq_share = Arc::new(Mutex::new(IrqShare(irq.clone())));
     let fsb = Arc::new(Mutex::new(FsbEngine::new(0x0200_1000, irq.clone())));
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
     
@@ -170,13 +176,17 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))),
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))),
-        Arc::new(Mutex::new(IrqShare(irq.clone()))),
+        irq_share.clone(),
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(Uart::new(0x0204_0000))),
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))),
-        Arc::new(Mutex::new(At45Flash::new(0x0200_0000, flash_data))),
+        {
+            let mut at45 = At45Flash::new(0x0200_0000, flash_data);
+            at45.set_irq_share(irq_share.clone());
+            Arc::new(Mutex::new(at45))
+        }, // AT45 DataFlash at 0x02000000
     ];
     
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {

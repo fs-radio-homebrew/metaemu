@@ -114,3 +114,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
   tipi 5=DATA, 4=ZERO, 0=LOAD, 3=EXEC; concatenati via `next`.
 - Disasm: `~/metag-tc/mtc/bin/metag-unknown-linux-uclibc-objdump -D -b binary -m metag -EL`.
 - Ghidra: `/home/eddi/ghra_12.1.4_PUBLIC`, project `ghidra-workspace/fs0037_ram`.
+
+
+- [ ] At45 db star irq when cs toggle enough... probably there is the FSB or other hardware 
+      that have a microcontroller. probably we should emulate it and make it to start when the power come up
