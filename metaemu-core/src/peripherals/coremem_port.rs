@@ -25,10 +25,15 @@ pub struct CoreMemPort {
     extra_rams: Vec<(Arc<Mutex<Vec<u8>>>, u32, u32)>, // (data, base, size)
     /// Callback per lettura indirizzi fisici arbitrari (fallback per bank non mappati)
     read_phys: Option<Arc<dyn Fn(u32) -> u32 + Send + Sync>>,
+    /// Word writes queued by the data port (drained by the memory layer via
+    /// take_bus_writes, exactly like the FSB engine). Image B programs this
+    /// port (ctrl +0x10 bit1 = write, bank, word addr) and pushes payload words
+    /// through +0x08 to copy a LOAD record into core memory (e.g. 0x80010000).
+    pending_bus_writes: Vec<(u32, u32)>,
 }
 
 impl CoreMemPort {
-    pub fn new(base: u32) -> Self { Self { base, ctrl: 0, addr: 0, data: 0, ram: None, ram_base: 0, ram_size: 0, extra_rams: Vec::new(), read_phys: None } }
+    pub fn new(base: u32) -> Self { Self { base, ctrl: 0, addr: 0, data: 0, ram: None, ram_base: 0, ram_size: 0, extra_rams: Vec::new(), read_phys: None, pending_bus_writes: Vec::new() } }
     pub fn set_ram(&mut self, ram: Arc<Mutex<Vec<u8>>>) { self.ram = Some(ram); }
     pub fn add_ram(&mut self, ram: Arc<Mutex<Vec<u8>>>, base: u32, size: u32) { self.extra_rams.push((ram, base, size)); }
     pub fn set_read_phys(&mut self, f: Arc<dyn Fn(u32) -> u32 + Send + Sync>) { self.read_phys = Some(f); }
@@ -114,11 +119,27 @@ impl Peripheral for CoreMemPort {
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = (addr - self.base) as usize;
         match o {
-            0x08 => { self.data = val; self.addr = (self.addr + 4) & 0x3FFFC; }
+            0x08 => {
+                self.data = val;
+                let bank = ((self.ctrl >> 20) & 0xFF) as u32;
+                // ctrl bit1 = write: push the word to the translated physical
+                // address via the bus-write queue (drained by the memory layer).
+                // The data port auto-increments self.addr, so use it (not the
+                // fixed ctrl word_addr) as the destination for each word.
+                if self.ctrl & 0x2 != 0 {
+                    let word_addr = (self.addr >> 2) & 0x3FFF;
+                    if let Some(phys) = self.translate_addr(bank, word_addr) {
+                        self.pending_bus_writes.push((phys, val));
+                    }
+                }
+                self.addr = (self.addr + 4) & 0x3FFFC;
+            }
             0x10 => {
                 if trace_mmio() { eprintln!("[MMIO] coremem ctrl <- {val:08x}"); }
                 self.ctrl = val;
-                self.addr = val & 0x3FFFC;
+                // Data-port byte address = word_addr (ctrl bits[17:2]) << 2.
+                let word_addr = (val >> 2) & 0x3FFF;
+                self.addr = (word_addr << 2) & 0x3FFFC;
                 self.fetch_data();
             }
             _ => {}
@@ -130,6 +151,6 @@ impl Peripheral for CoreMemPort {
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.pending_bus_writes) }
     fn dma_complete(&mut self, _job: &DmaJob) {}
 }
