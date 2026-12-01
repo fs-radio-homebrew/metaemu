@@ -193,43 +193,39 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     // The script is at AT45 flash address 0xAA800, record headers are 32 bytes each
     // linked via 'next' field. We extract and place them contiguously.
     // Patch 'next' fields to be SRAM offsets from script_sram_base (divided by 4 for word_addr).
-    let script_sram_base = 0x8010_0000u32;
+    // The firmware (stage3) reads the boot script via the core-memory port with
+    // bank=0x11 -> SRAM 0x80010000, word stride 0x82 (= 520 bytes / 4). So each
+    // record is a full 520-byte block (8-byte header + 512-byte payload), and the
+    // records are expected CONTIGUOUSLY at 0x80010000. We DMA the whole AT45
+    // script chain into SRAM here (the structural equivalent of the hardware
+    // script-DMA that programs these 520-byte transfers one record at a time).
+    let script_sram_base = 0x8001_0000u32;
     let sram_bank_base = 0x8001_0000u32;
     if let Some((_, sram_data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0x8001_0000) {
         let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
+        let at45_to_offset = |a: u32| -> usize { ((a >> 10) as usize) * 528 + ((a & 0x3FF) as usize) };
         let mut addr = 0xAA800u32;
         let mut sram_offset = (script_sram_base - sram_bank_base) as usize;
-        let mut prev_offset = 0usize;
+        let mut count = 0u32;
         for _ in 0..5000 { // max records
-            let page = addr >> 10;
-            let byte = addr & 0x3FF;
-            let flash_offset = (page as usize) * 528 + (byte as usize);
-            if flash_offset + 32 > flash_data.len() { break; }
-            let rec = &flash_data[flash_offset..flash_offset+32];
-            if sram_offset + 32 > sram_data.len() { break; }
-            sram_data[sram_offset..sram_offset+32].copy_from_slice(rec);
-            let nxt = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
-            // Patch next field to be word offset from script_sram_base
-            // The core-mem port ctrl uses word_addr = (offset / 4)
-            if nxt != 0 && nxt != addr {
-                let next_sram_offset = prev_offset + 32;
-                let next_word_addr = (next_sram_offset / 4) as u32;
-                // Write patched next field (word_addr in bits 15:2 of ctrl)
-                // But the firmware reads 'next' as AT45 address, then computes ctrl.
-                // We can't easily patch this without knowing the firmware's computation.
-                // Instead, patch 'next' to be the SRAM offset (byte) so firmware can use it directly.
-                // Actually, the firmware at 0xE00032D0 reads 'next' via D0FrT++ (post-increment)
-                // and uses it to compute the next record's address.
-                // Let's patch 'next' to be the byte offset from script_sram_base.
-                let patched_next = (next_sram_offset) as u32;
-                sram_data[sram_offset+4..sram_offset+8].copy_from_slice(&patched_next.to_le_bytes());
-            }
+            let flash_offset = at45_to_offset(addr);
+            if flash_offset + 8 > flash_data.len() { break; }
+            // 8-byte header: [u16 type, u16 len, u32 next]
+            let _rtype = u16::from_le_bytes([flash_data[flash_offset], flash_data[flash_offset+1]]);
+            let len = u16::from_le_bytes([flash_data[flash_offset+2], flash_data[flash_offset+3]]) as usize;
+            let nxt = u32::from_le_bytes([flash_data[flash_offset+4], flash_data[flash_offset+5], flash_data[flash_offset+6], flash_data[flash_offset+7]]);
+            // Copy the full 520-byte record (header + up to 512 payload) contiguously.
+            let block = 520usize;
+            if flash_offset + block > flash_data.len() { break; }
+            if sram_offset + block > sram_data.len() { break; }
+            sram_data[sram_offset..sram_offset+block].copy_from_slice(&flash_data[flash_offset..flash_offset+block]);
+            count += 1;
+            sram_offset += block;
+            let _ = len;
             if nxt == 0 || nxt == addr { break; }
             addr = nxt;
-            prev_offset = sram_offset;
-            sram_offset += 32;
         }
-        println!("[BOOT] Pre-loaded boot script headers into SRAM at {:x}", script_sram_base);
+        println!("[BOOT] DMA'd {} boot-script records ({} B) into SRAM at {:#x}", count, count as usize * 520, script_sram_base);
     }
     
     // Add all banks to memory
