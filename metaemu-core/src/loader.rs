@@ -154,21 +154,9 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         eprintln!("[LOADER] Verify E002294C = {:#x} (expected a300d020)", val);
     }
     
-    // Patch vector table in SRAM bank
-    if let Some((_, data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0x8001_0000) {
-        const BRANCH_TO_HLE: u32 = 0xA0FF_C7FF;
-        let hle_vectors = [
-            0x8001_00A8u32, 0x8001_00ACu32, 0x8001_00B0u32, 0x8001_00B4u32, 0x8001_00B8u32, 0x8001_00BCu32,
-            0x8001_012Cu32, 0x8001_0130u32, 0x8001_0134u32, 0x8001_0140u32, 0x8001_0144u32, 0x8001_0178u32, 0x8001_017Cu32, 0x8001_0184u32, 0x8001_0188u32,
-            0x8001_0268u32, 0x8001_026Cu32, 0x8001_0270u32, 0x8001_0274u32, 0x8001_027Cu32, 0x8001_0278u32, 0x8001_0280u32, 0x8001_0284u32, 0x8001_0288u32, 0x8001_028Cu32, 0x8001_0290u32, 0x8001_0294u32,
-        ];
-        for &vec in &hle_vectors {
-            let offset = (vec - 0x8001_0000u32) as usize;
-            if offset + 4 <= data.len() {
-                data[offset..offset+4].copy_from_slice(&BRANCH_TO_HLE.to_le_bytes());
-            }
-        }
-    }
+    // Vector table patch (BNVR -> HLE ROM) disabled for LLE mode.
+    // In LLE, the boot script DMA loads the real vectors into SRAM.
+    // Re-enable only for HLE mode.
     
     // Fix thread pointer and return address for T2
     if let Some((_, data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0xB000_0000) {
