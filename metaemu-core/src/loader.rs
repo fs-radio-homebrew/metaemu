@@ -258,16 +258,21 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.threads[0].running = false;
     cpu.threads[1].running = false;
 
-    // Thread 0 (T2) runs the ROM reset vector (0x80000000)
+    // Thread 0 runs the stage2_loader entry at 0xE0000000 (after ROM would have
+    // loaded the blob via the 128-byte chain). The stage2_loader expects:
+    //   D0Ar2 (D0.3) = boot mode (0 = normal, 1 = DFU recovery)
+    //   D1Ar1 (D1.3) = ROM boot descriptor pointer (0xE000F000)
+    //   D1RtP (D1.4) = return address (0 = none)
+    //   A0StP (A0.0) = stack pointer (grows up)
     cpu.threads[0].running = true;
-    cpu.threads[0].regs.a0[0] = 0xE002_43C8; // A0StP (stack, grows up)
-    cpu.threads[0].regs.pc = 0x8000_0000; // ROM reset vector
+    cpu.threads[0].regs.a0[0] = 0xE001_B000; // A0StP (stack, grows up)
+    cpu.threads[0].regs.pc = 0xE000_0000;    // stage2_loader entry 0 (inits D0.7=D1Ar3)
 
-    // META ABI register numbering: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2,
-    // D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1 (verified on 5000 objdump MOVs).
+    // META ABI: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2, D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1
     cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
+    cpu.threads[0].regs.d0[3] = 0;             // D0Ar2 = boot mode (0 = normal)
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
-    cpu.threads[0].regs.d1[4] = 0xE000_0000; // D1RtP = return to load base
+    cpu.threads[0].regs.d1[4] = 0;             // D1RtP = no return
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
     // Thread 1 (T0) - halt

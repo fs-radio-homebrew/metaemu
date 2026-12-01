@@ -1108,10 +1108,19 @@ impl MetaCpu {
             Enc::Swap => {
                 let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
                 let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
-                let (Some(a), Some(b)) = (self.rd(su, sn), self.rd(du, dn)) else { bail!("SWAP unit") };
-                let j1 = self.wr(su, sn, b).map_err(anyhow::Error::msg)?;
-                let j2 = self.wr(du, dn, a).map_err(anyhow::Error::msg)?;
-                Ok(match j1.or(j2) { Some(t) => Flow::Jump(t), None => Flow::Next })
+                // SWAP PC,D1RtP is encoded with unit 0xA for PC (a3200aa0).
+                let su = if su == 0xA { U_PC } else { su };
+                let du = if du == 0xA { U_PC } else { du };
+                let pc = self.active_regs_ref().pc;
+                let a = if su == U_PC { pc } else { self.rd(su, sn).unwrap_or(0) };
+                // SWAP PC,D1RtP acts as a call: the non-PC register gets the
+                // return address (PC+4, the delay-slot successor).
+                let b = if du == U_PC { pc.wrapping_add(4) } else { self.rd(du, dn).unwrap_or(0) };
+                if su == U_PC { self.active_regs().pc = b; } else { self.wr(su, sn, b).map_err(anyhow::Error::msg)?; }
+                if du == U_PC { self.active_regs().pc = a; } else { self.wr(du, dn, a).map_err(anyhow::Error::msg)?; }
+                let np = self.active_regs_ref().pc;
+                if std::env::var("METAEMU_SWAP_DBG").is_ok() { eprintln!("[SWAP] su={} sn={} du={} dn={} a={:#x} b={:#x} newpc={:#x}", su, sn, du, dn, a, b, np); }
+                Ok(if su == U_PC || du == U_PC { Flow::Jump(np) } else { Flow::Next })
             }
             Enc::GetSet => self.exec_get_set(w, tp),
             Enc::GetSetExt => self.exec_get_set_ext(w, tp),
