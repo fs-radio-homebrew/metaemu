@@ -32,6 +32,11 @@ impl ChipId {
 impl Peripheral for ChipId {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let offset = (addr - self.base) as usize;
+        // +0x38 is a hardware status register (mirror of the core-memory port
+        // ready/busy line): stage3 polls it for != 0 (transfer complete). The
+        // core-memory port (0x04830300, +0x318) is always ready in this model,
+        // so report ready here too rather than the (zero) descriptor byte.
+        if offset == 0x38 { return Ok(1); }
         if trace_mmio() { eprintln!("[CHIPID] R {:#x} = {:#x}", addr, self.regs.get(offset).copied().unwrap_or(0)); }
         if offset + 4 <= self.regs.len() {
             Ok(u32::from_le_bytes([self.regs[offset], self.regs[offset+1], self.regs[offset+2], self.regs[offset+3]]))
