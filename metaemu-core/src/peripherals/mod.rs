@@ -52,7 +52,7 @@ mod display;
 mod system_irq;
 mod fsb;
 mod fsb_msg;
-mod coremem_port;
+pub mod coremem_port;
 mod spi1;
 mod at45_slave;
 mod blackbox;
@@ -111,19 +111,23 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     
     fsb.lock().unwrap().attach_at45(flash_data.clone());
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
+    let core_mem_port = Arc::new(Mutex::new(CoreMemPort::new(0x0483_0000)));
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
-        Arc::new(Mutex::new(CoreMemPort::new(0x0483_0000))),
+        core_mem_port.clone(),
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))), // Function pointer table at 0x04000000 (set via 0x02047150)
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
         Arc::new(Mutex::new(IrqShare(irq.clone()))),
-        Arc::new(Mutex::new(FsbShare(fsb))),
+        Arc::new(Mutex::new(FsbShare(fsb.clone()))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
         Arc::new(Mutex::new(At45Flash::new(0x0200_0000, flash_data))), // AT45 DataFlash at 0x02000000
     ];
+    // Give CoreMemPort access to main RAM for data fetching
+    // The RAM is at 0xB000_0000 in the memory map (DDR bank)
+    // We'll pass the CPU's memory reference later in loader.rs
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }

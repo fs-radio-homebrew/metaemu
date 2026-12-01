@@ -1,9 +1,10 @@
-- Implement an SDL interface matching the radio.
-- Add a command-line option and/or automatic radio detection and interface rendering.
-- Use the screenshot and 0037 manual in `doc/roberts_istream2/` to create the first UI.
-- Create a shell script to build the Windows binary.
-- Create a shell script to build the Linux binary.
-- Translate all Markdown files and source-code comments to English.
+- [ ] Implement an SDL interface matching the radio.
+- [ ] Add a command-line option and/or automatic radio detection and interface rendering.
+- [ ] Add automatic detection of radio model to spply skin and peripherials interface rendering.
+- [ ] Use the screenshot and 0037 manual in `doc/roberts_istream2/` to create the first UI.
+- [ ] Create a shell script to build the Windows binary.
+- [ ] Create a shell script to build the Linux binary.
+- [ ] Translate all Markdown files and source-code comments to English.
 
 ## Interrupt controller and boot diagnosis
 

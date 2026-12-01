@@ -188,6 +188,50 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         }
     }
     
+    // Pre-load boot script record headers into SRAM at 0x8010_0000
+    // (where core-mem port bank=0x11 maps to)
+    // The script is at AT45 flash address 0xAA800, record headers are 32 bytes each
+    // linked via 'next' field. We extract and place them contiguously.
+    // Patch 'next' fields to be SRAM offsets from script_sram_base (divided by 4 for word_addr).
+    let script_sram_base = 0x8010_0000u32;
+    let sram_bank_base = 0x8001_0000u32;
+    if let Some((_, sram_data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0x8001_0000) {
+        let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
+        let mut addr = 0xAA800u32;
+        let mut sram_offset = (script_sram_base - sram_bank_base) as usize;
+        let mut prev_offset = 0usize;
+        for _ in 0..5000 { // max records
+            let page = addr >> 10;
+            let byte = addr & 0x3FF;
+            let flash_offset = (page as usize) * 528 + (byte as usize);
+            if flash_offset + 32 > flash_data.len() { break; }
+            let rec = &flash_data[flash_offset..flash_offset+32];
+            if sram_offset + 32 > sram_data.len() { break; }
+            sram_data[sram_offset..sram_offset+32].copy_from_slice(rec);
+            let nxt = u32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]);
+            // Patch next field to be word offset from script_sram_base
+            // The core-mem port ctrl uses word_addr = (offset / 4)
+            if nxt != 0 && nxt != addr {
+                let next_sram_offset = prev_offset + 32;
+                let next_word_addr = (next_sram_offset / 4) as u32;
+                // Write patched next field (word_addr in bits 15:2 of ctrl)
+                // But the firmware reads 'next' as AT45 address, then computes ctrl.
+                // We can't easily patch this without knowing the firmware's computation.
+                // Instead, patch 'next' to be the SRAM offset (byte) so firmware can use it directly.
+                // Actually, the firmware at 0xE00032D0 reads 'next' via D0FrT++ (post-increment)
+                // and uses it to compute the next record's address.
+                // Let's patch 'next' to be the byte offset from script_sram_base.
+                let patched_next = (next_sram_offset) as u32;
+                sram_data[sram_offset+4..sram_offset+8].copy_from_slice(&patched_next.to_le_bytes());
+            }
+            if nxt == 0 || nxt == addr { break; }
+            addr = nxt;
+            prev_offset = sram_offset;
+            sram_offset += 32;
+        }
+        println!("[BOOT] Pre-loaded boot script headers into SRAM at {:x}", script_sram_base);
+    }
+    
     // Add all banks to memory
     let mut memory = Memory::new();
     // Clean-room boot ROM (metaemu/rom, real META code, executed by the CPU).
@@ -201,11 +245,31 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     }
     
     let peripherals = create_peripherals_0037(None);
+    
+    // Find RAM banks to give to CoreMemPort (script may be in SRAM or DDR)
+    let sram_bank = memory.regions().find(|r| r.base == 0x8001_0000).and_then(|r| r.data.clone());
+    let ddr_bank = memory.regions().find(|r| r.base == 0xB000_0000).and_then(|r| r.data.clone());
+    
     for p in &peripherals {
         let pl = p.lock().unwrap();
         memory.add_region(crate::memory::MemRegion::mmio(
             pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()
         ));
+    }
+    
+    // Give CoreMemPort access to RAM banks for boot script data
+    for p in &peripherals {
+        let mut pl = p.lock().unwrap();
+        if pl.name() == "core-memory port" {
+            if let Some(core_mem) = pl.as_any_mut().downcast_mut::<crate::peripherals::coremem_port::CoreMemPort>() {
+                if let Some(sram) = &sram_bank {
+                    core_mem.add_ram(Arc::new(Mutex::new(sram.clone())), 0x8001_0000, 0x0003_0000);
+                }
+                if let Some(ddr) = &ddr_bank {
+                    core_mem.add_ram(Arc::new(Mutex::new(ddr.clone())), 0xB000_0000, 0x0200_0000);
+                }
+            }
+        }
     }
     
     let irq_controller = peripherals.iter().find_map(|p| {
