@@ -174,6 +174,9 @@ pub struct MetaCpu {
     lzo_seen: bool,
     lzo_done: bool,
     lzo_last: u64,
+    /// BOOT_TRACE known-function entry logger state.
+    bootfn_last_name: Option<String>,
+    bootfn_last: u64,
     /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
     /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
     bitbang_loop_count: u32,
@@ -327,6 +330,8 @@ impl MetaCpu {
             lzo_seen: false,
             lzo_done: false,
             lzo_last: 0,
+            bootfn_last_name: None,
+            bootfn_last: 0,
             bitbang_loop_count: 0,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
@@ -619,10 +624,20 @@ impl MetaCpu {
                 self.lzo_seen = true;
                 self.lzo_last = self.instruction_count;
             } else if self.lzo_seen && !self.lzo_done
-                && self.instruction_count.saturating_sub(self.lzo_last) > 2_000_000 {
+                && self.instruction_count.saturating_sub(self.lzo_last) > 10_000_000 {
                 self.lzo_done = true;
                 let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
                 eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
+            }
+            // BOOT_TRACE: log entries into known boot functions (high-level flow).
+            if let Some(name) = Self::bootfn_name(pc) {
+                let dup = self.bootfn_last_name.as_deref() == Some(name)
+                    && self.instruction_count.saturating_sub(self.bootfn_last) < 100_000;
+                if !dup {
+                    eprintln!("[BOOTFN] i={} {} ({:#x})", self.instruction_count, name, pc);
+                    self.bootfn_last_name = Some(name.to_string());
+                    self.bootfn_last = self.instruction_count;
+                }
             }
         }
         // WAKE_FIX3: the timer post inserts the node into the
@@ -998,6 +1013,29 @@ impl MetaCpu {
     }
 
     /// Simple round-robin between running hardware threads.
+    /// Known boot-function entry points for BOOT_TRACE (high-level flow).
+    fn bootfn_name(pc: u32) -> Option<&'static str> {
+        Some(match pc {
+            0x8000_0000 => "ROM _rom_start",
+            0x8000_0014 => "ROM block_check",
+            0x8000_0018 => "ROM delay_unit",
+            0x8000_405c => "ROM block_check_impl",
+            0x8002_21b4 => "ROM crc16",
+            0xE000_0000 => "stage2 entry",
+            0xE000_0084 => "stage2 dispatch",
+            0xE000_0108 => "stage2 memcpy",
+            0xE003_0000 => "stage2 relocated",
+            0xE000_00d4 => "imageB init",
+            0xE000_0e00 => "imageB record-processor",
+            0xE000_1d84 => "imageB main",
+            0x8001_0000 => "stage3 entry",
+            0x8001_05c0 => "stage3 LZO",
+            0x8002_0750 => "MEOS idle loop",
+            0xE000_3a68 => "stage3 MEOS-init poll",
+            _ => return None,
+        })
+    }
+
     fn schedule(&mut self) {
         if self.slice_left > 0 { self.slice_left -= 1; return; }
         self.slice_left = self.timeslice;
