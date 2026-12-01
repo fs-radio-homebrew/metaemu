@@ -23,13 +23,17 @@ pub struct AdcController {
     config: u32,
     /// 0x0204704C: ADC data register (bit 0 = done, bits [10:1] = sample)
     data: u32,
+    /// 0x02047154: GPIO register (bit 0 = SPI1 CS?)
+    gpio_154: u32,
+    /// 0x02047164: GPIO register (bits 0-1 = SPI1 CLK/MOSI?)
+    gpio_164: u32,
     /// Deterministic 2-bit jitter for entropy (from AGENTS.md)
     jitter: u32,
 }
 
 impl AdcController {
     pub fn new(base: u32) -> Self {
-        Self { base, enable: 0, config: 0, data: 0, jitter: 0 }
+        Self { base, enable: 0, config: 0, data: 0, gpio_154: 0, gpio_164: 0, jitter: 0 }
     }
 
     fn start_conversion(&mut self) {
@@ -48,7 +52,9 @@ impl Peripheral for AdcController {
         Ok(match offset {
             0x048 => self.config,
             0x04C => self.data,
+            0x154 => self.gpio_154,
             0x158 => self.enable,
+            0x164 => self.gpio_164,
             _ => 0,
         })
     }
@@ -59,7 +65,9 @@ impl Peripheral for AdcController {
         match offset {
             0x048 => { self.config = val; }
             0x04C => { self.start_conversion(); }
+            0x154 => { self.gpio_154 = val; }
             0x158 => { self.enable = val; }
+            0x164 => { self.gpio_164 = val; }
             _ => {}
         }
         Ok(())
