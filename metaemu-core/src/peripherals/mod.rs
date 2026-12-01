@@ -136,6 +136,17 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let fsb = Arc::new(Mutex::new(FsbEngine::new(0x0200_1000, irq.clone())));
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
     
+    // Initialize FSB channel 1 (SPI1/AT45) as if ROM did it
+    {
+        let mut fsb_eng = fsb.lock().unwrap();
+        if fsb_eng.chans.len() > 1 {
+            fsb_eng.chans[1].config = 0x0101_0CD8; // SPI1 peripheral select
+            fsb_eng.chans[1].ctrl_raw = 0; // not started
+            fsb_eng.chans[1].addr = 0; // will be set by firmware
+            if trace_mmio() { eprintln!("[FSB] ch1 initialized: config=0x01010CD8"); }
+        }
+    }
+    
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(CoreMemPort::new(0x0483_0300))),
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
