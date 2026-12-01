@@ -87,6 +87,10 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 - [ ] platform devices
 
+# extra
+
+- [ ] crare tool per convertire un immagine isu in dump flash
+
 ---
 
 ## UI / skin (script build, SDL)
