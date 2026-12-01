@@ -821,6 +821,28 @@ impl MetaCpu {
         } else {
             self.bitbang_loop_count = 0;
         }
+
+        // DEBUG: imageB memcpy loop at 0xE00010F4-0xE0001148. Print D0Ar2 (count)
+        // and D1Ar1 (src) every 100k iterations to diagnose infinite loop.
+        if pc >= 0xE000_10F4 && pc <= 0xE000_1148 {
+            if self.instruction_count % 100_000 == 0 {
+                let r = &self.threads[t].regs;
+                eprintln!("[COPY] pc={:#x} D0Ar2(count)={:#x} D1Ar1(src)={:#x} D0.5(dst)={:#x} insn={}", pc, r.d0[3], r.d1[3], r.d0[5], self.instruction_count);
+            }
+            // WORKAROUND: force-exit memcpy loop after 5000 iterations (hardware DMA
+            // not emulated; src is zeros so copy is useless anyway).
+            self.bitbang_loop_count += 1;
+            if self.bitbang_loop_count >= 5000 {
+                self.bitbang_loop_count = 0;
+                self.threads[t].regs.pc = 0xE000_114C;
+                if env_on!("METAEMU_TRACE_HLE") {
+                    eprintln!("[WORKAROUND] force-exit memcpy loop at insn={}", self.instruction_count);
+                }
+                return Ok(StopReason::None);
+            }
+        } else {
+            self.bitbang_loop_count = 0;
+        }
         if self.single_step {
             self.single_step = false;
             self.stop_reason = StopReason::SingleStep;
