@@ -11,10 +11,15 @@
 	.global _rom_start
 _rom_start:
 	.org 0x0000
-	B	rom_unimpl_0000
-	.org 0x0014
+	MOV    D0.3, #0              /* D0Ar2 = 0 -> Image B (normal boot) */
+	MOVT   A0.3, #0xE000        /* A0.3 = 0xE0000000 (stage2_loader base) */
+	ADD    A0.3, A0.3, #0x0     /* A0.3 = 0xE0000000 */
+	; READ GPIO pin 0x02047154 bit0 for boot mode (Image A DFU vs normal)
+	GETW   D0.5, [A0.2]
+	CMP   D0.5, #0
+	JNE   D0.3, D0.5            /* if GPIO bit0 == 1 -> Image A (DFU) */
 	B	_rom_block_check	/* type-5 record block validation */
-	.org 0x0018
+	.org 0x0014
 	B	_rom_delay_unit		/* script op 0: one delay unit */
 	.org 0x003c
 	B	rom_unimpl_003c
