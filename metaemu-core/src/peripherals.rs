@@ -25,15 +25,21 @@ pub trait Peripheral: Send + Sync {
     /// The bus (Memory) executes it: reads `tx_len` bytes at `tx_addr`, calls
     /// `dma_exchange`, writes the result at `rx_addr`, then `dma_complete`.
     fn take_dma(&mut self) -> Option<DmaJob> { None }
+    /// Bus-master word writes produced by the last register access.
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
     fn dma_exchange(&mut self, _job: &DmaJob, _tx: &[u8]) -> Vec<u8> { Vec::new() }
     fn dma_complete(&mut self, _job: &DmaJob) {}
 }
 
-/// A memory<->peripheral DMA transaction (one TX and one RX channel pair).
+/// One DMA channel transfer. `to_periph`: memory -> peripheral (the bus reads
+/// `len` bytes at `addr` and hands them over); otherwise peripheral -> memory
+/// (the peripheral returns `len` bytes the bus writes at `addr`).
 #[derive(Debug, Clone, Copy)]
 pub struct DmaJob {
-    pub tx_ch: usize, pub tx_addr: u32, pub tx_len: u32,
-    pub rx_ch: usize, pub rx_addr: u32, pub rx_len: u32,
+    pub ch: usize,
+    pub addr: u32,
+    pub len: u32,
+    pub to_periph: bool,
     /// Peripheral select word written to channel +0x08 (e.g. 0x01010CD8 = SPI1).
     pub periph: u32,
 }
@@ -538,11 +544,23 @@ pub struct ChipId {
     base: u32,
     id: u32,
     revision: u32,
+    /// Core-memory access port (+0x308 data, +0x310 control, +0x318 status),
+    /// used by image B (0xE0000280) to load code into the META core SRAM:
+    ///   ctrl bit1 = write, bits[27:20] = bank (0x10+k -> 0x80000000+k*64K),
+    ///   bits[15:2] = word address; each data write stores one word and
+    ///   auto-increments; status bit0 = ready.
+    port_ctrl: u32,
+    port_addr: u32,
+    bus_writes: Vec<(u32, u32)>,
 }
 
 impl ChipId {
     pub fn new(base: u32, id: u32, revision: u32) -> Self {
-        Self { base, id, revision }
+        Self { base, id, revision, port_ctrl: 0, port_addr: 0, bus_writes: Vec::new() }
+    }
+    fn port_target(ctrl: u32) -> u32 {
+        let bank = (ctrl >> 20) & 0xFF;
+        0x8000_0000u32.wrapping_add(bank.wrapping_sub(0x10) << 16) | (ctrl & 0xFFFC)
     }
 }
 
@@ -552,12 +570,23 @@ impl Peripheral for ChipId {
         match offset {
             0x00 => Ok(self.id),
             0x30 => Ok(self.revision), // 0x04830030 - clock/subsystem enable
+            0x310 => Ok(self.port_ctrl),
+            0x318 => Ok(1), // core-memory port ready (transfers complete immediately)
             _ => Ok(0),
         }
     }
 
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let offset = addr - self.base;
+        match offset {
+            0x310 => { self.port_ctrl = val; self.port_addr = Self::port_target(val); }
+            0x308 if self.port_ctrl & 2 != 0 => {
+                self.bus_writes.push((self.port_addr, val));
+                // Auto-increment inside the 64 KiB bank window.
+                self.port_addr = (self.port_addr & !0xFFFF) | (self.port_addr.wrapping_add(4) & 0xFFFF);
+            }
+            _ => {}
+        }
         if offset == 0x30 {
             // Clock enable write
             trace!("ChipID: Clock enable write {:08X}", val);
@@ -565,6 +594,7 @@ impl Peripheral for ChipId {
         Ok(())
     }
 
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.bus_writes) }
     fn name(&self) -> &str { "Chip ID / Revision" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x1000 }
@@ -714,7 +744,10 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     });
     
     fsb.lock().unwrap().attach_at45(flash_data.clone());
+    let spi1_bus = fsb.lock().unwrap().spi1_bus();
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
+        Arc::new(Mutex::new(CoreMemPort::new(0x0483_0000))),
+        Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
         Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))), // Function pointer table at 0x04000000 (set via 0x02047150)
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
         Arc::new(Mutex::new(IrqShare(irq.clone()))),
@@ -1155,6 +1188,17 @@ pub struct FsbEngine {
     irq: Arc<Mutex<SystemIrqController>>,
     /// SPI1 slave: AT45 DataFlash (raw 528-byte-page dump), reached by DMA.
     at45: Option<Vec<u8>>,
+    /// SPI1 bus state shared with the SPI1 master registers.
+    spi1: Arc<Mutex<Spi1Bus>>,
+}
+
+/// SPI1 shared state: programmed receive count (master +0x04 = count-1) and
+/// the RX FIFO filled by the slave while CS is low; drained by RX DMA and by
+/// PIO reads of master +0x60.
+#[derive(Default)]
+pub struct Spi1Bus {
+    pub count: u32,
+    pub rx: std::collections::VecDeque<u8>,
 }
 
 /// DMA peripheral-select word for the SPI1 master (0x02043300), observed in
@@ -1164,7 +1208,7 @@ pub const DMA_PERIPH_SPI1: u32 = 0x0101_0CD8;
 impl FsbEngine {
     pub fn new(irq: Arc<Mutex<SystemIrqController>>) -> Self {
         // 0x02001000..0x02001200 spans 16 channels of 0x20 bytes.
-        Self { chans: vec![FsbChannel::default(); 16], irq, at45: None }
+        Self { chans: vec![FsbChannel::default(); 16], irq, at45: None, spi1: Arc::new(Mutex::new(Spi1Bus::default())) }
     }
 
     fn index(addr: u32) -> Option<(usize, usize)> {
@@ -1183,29 +1227,30 @@ impl FsbEngine {
     }
 
     pub fn attach_at45(&mut self, data: Vec<u8>) { self.at45 = Some(data); }
+    pub fn spi1_bus(&self) -> Arc<Mutex<Spi1Bus>> { self.spi1.clone() }
 
-    /// A DMA pair is ready when an RX (periph->mem) channel and a TX
-    /// (mem->periph) channel for the same peripheral both have start set.
+    /// The first started, not yet completed channel (start = ctrl bit16).
     fn pending_dma(&self) -> Option<DmaJob> {
-        let armed = |c: &FsbChannel| c.ctrl_raw & 0x1_0000 != 0 && !c.dma_done;
-        let rx = (0..self.chans.len()).find(|&i| armed(&self.chans[i]) && self.chans[i].ctrl_raw & 0x0400_0000 != 0)?;
-        let periph = self.chans[rx].config;
-        let tx = (0..self.chans.len()).find(|&i| i != rx && armed(&self.chans[i])
-            && self.chans[i].ctrl_raw & 0x0400_0000 == 0 && self.chans[i].config == periph)?;
-        Some(DmaJob {
-            tx_ch: tx, tx_addr: self.chans[tx].addr, tx_len: self.chans[tx].ctrl_raw & 0xFFFF,
-            rx_ch: rx, rx_addr: self.chans[rx].addr, rx_len: self.chans[rx].ctrl_raw & 0xFFFF,
-            periph,
-        })
+        let ch = (0..self.chans.len()).find(|&i| { let c = &self.chans[i]; c.ctrl_raw & 0x1_0000 != 0 && !c.dma_done })?;
+        let c = &self.chans[ch];
+        Some(DmaJob { ch, addr: c.addr, len: c.ctrl_raw & 0xFFFF, to_periph: c.ctrl_raw & 0x0400_0000 == 0, periph: c.config })
     }
 
-    /// SPI1 + AT45: the TX bytes are the command phase, the RX bytes are
-    /// clocked in afterwards (CS held low by GPIO across the whole transfer).
+    /// SPI1 + AT45. TX: the command phase; the slave answers with the
+    /// programmed count (master +0x04 + 1) of bytes into the RX FIFO.
+    /// RX: drain `len` bytes from the FIFO.
     fn spi_exchange(&self, job: &DmaJob, tx: &[u8]) -> Vec<u8> {
-        let n = job.rx_len as usize;
-        let Some(f) = &self.at45 else { return vec![0xFF; n] };
-        if job.periph != DMA_PERIPH_SPI1 || tx.is_empty() { return vec![0xFF; n]; }
-        At45Slave::respond(f, tx, n)
+        if job.periph != DMA_PERIPH_SPI1 { return if job.to_periph { Vec::new() } else { vec![0xFF; job.len as usize] }; }
+        let mut bus = self.spi1.lock().unwrap();
+        if job.to_periph {
+            if let (Some(f), false) = (&self.at45, tx.is_empty()) {
+                let n = bus.count as usize + 1;
+                bus.rx = At45Slave::respond(f, tx, n).into();
+            }
+            Vec::new()
+        } else {
+            (0..job.len).map(|_| bus.rx.pop_front().unwrap_or(0xFF)).collect()
+        }
     }
 
     pub fn read32(&mut self, addr: u32) -> Result<u32, String> {
@@ -1325,12 +1370,102 @@ impl Peripheral for FsbShare {
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().spi_exchange(job, tx) }
     fn dma_complete(&mut self, job: &DmaJob) {
         let mut e = self.0.lock().unwrap();
-        for ch in [job.tx_ch, job.rx_ch] {
-            let c = &mut e.chans[ch];
-            c.ctrl_raw &= !0x1_0000;
-            c.dma_done = true;
-        }
+        let c = &mut e.chans[job.ch];
+        c.ctrl_raw &= !0x1_0000;
+        c.dma_done = true;
     }
+}
+
+/// On-chip core-memory access port (0x04830300, mirrored from the boot
+/// descriptor at 0xE00F0000/0x04830000). Image B's copy loop (0xE0000280)
+/// programs it to move `D0Ar2` words:
+///   +0x00..+0x07  descriptor (mirror of the ROM boot descriptor)
+///   +0x08  data window, auto-incrementing (read/write)
+///   +0x10  control: bit1 = write, bits[27:20] = bank, bits[15:2] = word addr
+///   +0x18  status: bit0 = ready (the loop waits for it before each access)
+/// Note: no descriptor is synthesized by this model - the loader places it.
+pub struct CoreMemPort {
+    base: u32,
+    ctrl: u32,
+    addr: u32,
+    data: u32,
+}
+impl CoreMemPort {
+    pub fn new(base: u32) -> Self { Self { base, ctrl: 0, addr: 0, data: 0 } }
+    fn window(&self) -> u32 { 0x8000_0000 + (((self.ctrl >> 20) & 0xFF).wrapping_sub(0x10) << 16) + self.addr }
+}
+impl Peripheral for CoreMemPort {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let o = (addr - self.base) as usize;
+        Ok(match o {
+            0x08 => { let v = self.data; self.addr = (self.addr + 4) & 0x3FFFC; self.data = 0; v }
+            0x18 => 1, // ready
+            0x10 => self.ctrl,
+            _ => 0,
+        })
+    }
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        let o = (addr - self.base) as usize;
+        match o {
+            0x08 => { self.data = val; self.addr = (self.addr + 4) & 0x3FFFC; }
+            0x10 => { if trace_mmio() { eprintln!("[MMIO] coremem ctrl <- {val:08x}"); } self.ctrl = val; self.addr = val & 0x3FFFC; }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn name(&self) -> &str { "core-memory port" }
+    fn base_addr(&self) -> u32 { self.base }
+    fn size(&self) -> u32 { 0x100 } // 0x04830000..0x048300FF only: +0x100.. is RAM
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
+    fn dma_complete(&mut self, _job: &DmaJob) {}
+}
+
+fn trace_mmio() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
+}
+
+/// SPI1 master (0x02043300), PIO side. Image B programs it (cfg +0x00,
+/// count-1 +0x04, start +0x08 bit0, timing +0x10..+0x1C, +0x4C..+0x54) and,
+/// after a DMA transfer, reads the `len & 7` remaining bytes by PIO:
+///   +0x24  RX FIFO level (polled until non-zero)
+///   +0x60  RX data (one byte per read)
+///   +0x28  status: bit2 complete, bit3/bit0 busy
+pub struct Spi1Master {
+    base: u32,
+    regs: [u32; 64],
+    bus: Arc<Mutex<Spi1Bus>>,
+}
+impl Spi1Master {
+    pub fn new(base: u32, bus: Arc<Mutex<Spi1Bus>>) -> Self { Self { base, regs: [0; 64], bus } }
+}
+impl Peripheral for Spi1Master {
+    fn read32(&mut self, addr: u32) -> Result<u32, String> {
+        let o = (addr - self.base) as usize;
+        Ok(match o {
+            0x24 => self.bus.lock().unwrap().rx.len() as u32,
+            0x60 => self.bus.lock().unwrap().rx.pop_front().map(|b| b as u32).unwrap_or(0xFF),
+            // Transfer status: bit2 = complete, bit3/bit0 = busy. Transfers
+            // finish instantly here. Derived from two independent drivers:
+            // stage3 (0x80010338: wait bit2, then !bit3, then !bit0) and
+            // image B (0xE0000B44: wait (v|1)!=1, then !bit3).
+            0x28 => 0x4,
+            _ => self.regs[(o / 4) & 63],
+        })
+    }
+    fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
+        let o = (addr - self.base) as usize;
+        self.regs[(o / 4) & 63] = val;
+        if o == 0x04 { self.bus.lock().unwrap().count = val & 0xFFF; }
+        Ok(())
+    }
+    fn name(&self) -> &str { "SPI1 master" }
+    fn base_addr(&self) -> u32 { self.base }
+    fn size(&self) -> u32 { 0x100 }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
 
 /// AT45 DataFlash slave (binary 528-byte pages), addressed as the firmware

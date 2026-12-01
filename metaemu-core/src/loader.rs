@@ -58,6 +58,9 @@ pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
 
 /// Where the ROM model places its boot-device descriptor (top of core memory,
 /// outside the blob, the stage2 copy at 0xE0030000 and image B's stack).
+/// Clean-room replacement boot ROM image (build: `make -C rom`).
+const CLEANROOM_ROM: &[u8] = include_bytes!("../../rom/rom.bin");
+
 const ROM_BOOT_DESC: u32 = 0xE00F_0000;
 
 /// Build the LLE CPU, selecting image A (DFU) or image B (normal boot) via the
@@ -92,10 +95,11 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let mut memory = Memory::new();
     
     // Physical RAM banks
-    const BANKS: [(u32, u32, &str); 4] = [
+    const BANKS: [(u32, u32, &str); 5] = [
+        (0x0400_0000, 0x0100_0000, "coremem_04000000"),
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
-        (0xB000_0000, 0x0090_0000, "ddr_b0000000"),
+        (0xB000_0000, 0x0200_0000, "ddr_b0000000"), // 32 MiB SDRAM (LZO buffer reaches 0xB0BD9D0C)
         (0xE000_0000, 0x0010_0000, "coremem_e0000000"),
     ];
     let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
@@ -131,7 +135,13 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     put(136, hdr(2));
     put(96, 1);
     put(200, hdr(3));
-    println!("[ROM] boot descriptor @ {:#x}: script={:#x} type=1 spicfg={:#x}", ROM_BOOT_DESC, hdr(2), hdr(3));
+    // Image B copies the descriptor to 0x04830000 (0xE000048C) and stage3
+    // passes that pointer to the ROM callback table (0xE0003A68), so the
+    // same 0x100-byte descriptor must also be visible in core-memory.
+    let cm_base = BANKS.iter().position(|b| b.0 == 0x0400_0000).unwrap();
+    let desc: Vec<u8> = banks[e0000_bank_idx][desc_off..desc_off + 0x100].to_vec();
+    banks[cm_base][0x0030_0000..0x0030_0000 + 0x100].copy_from_slice(&desc);
+    println!("[ROM] boot descriptor @ {:#x}: script={:#x} type=1 spicfg={:#x} (+ mirror @ 0x04830000)", ROM_BOOT_DESC, hdr(2), hdr(3));
     // Debug: verify chain data at 0xE002294C (offset 0x2294C in bank)
     let check_offset = 0x2294C;
     if check_offset + 4 <= banks[e0000_bank_idx].len() {
@@ -180,6 +190,10 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     
     // Add all banks to memory
     let mut memory = Memory::new();
+    // Clean-room boot ROM (metaemu/rom, real META code, executed by the CPU).
+    let mut rom = CLEANROOM_ROM.to_vec();
+    rom.resize(0x1_0000, 0);
+    memory.add_region(crate::memory::MemRegion::rom(0x8000_0000, 0x1_0000, "cleanroom_rom".to_string(), rom));
     for (b, data) in BANKS.iter().zip(banks) {
         let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
         r.data = Some(data);
@@ -203,6 +217,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     
     let mut cpu = MetaCpu::new(memory, irq_controller);
     cpu.fsb = fsb;
+    cpu.hle_rom_enabled = false; // LLE: the CPU executes the ROM image
     
     // Start from the stage2_loader reset vector (0xE0000000), NOT image B.
     // Image B is linked for load base 0xE0000000 but sits at chain offset
@@ -405,7 +420,7 @@ pub fn create_cpu_from_flash(flash_path: &str) -> Result<MetaCpu> {
     const BANKS: [(u32, u32, &str); 4] = [
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
-        (0xB000_0000, 0x0090_0000, "ddr_b0000000"),
+        (0xB000_0000, 0x0200_0000, "ddr_b0000000"), // 32 MiB SDRAM (LZO buffer reaches 0xB0BD9D0C)
         (0xE000_0000, 0x0010_0000, "coremem_e0000000"),
     ];
     let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();

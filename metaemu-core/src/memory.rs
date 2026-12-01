@@ -120,7 +120,14 @@ impl Memory {
     pub fn add_region(&mut self, region: MemRegion) {
         let base = region.base;
         let size = region.size;
+        // Peripheral MMIO windows must be split out of the RAM fast path, or
+        // every access would hit the backing store instead of the device.
         let is_ram = region.perms.write && region.peripheral.is_none();
+        if region.peripheral.is_some() {
+            if let Some(pos) = self.ram_regions.iter().position(|(b, sz, _)| base < b + sz && base + size > *b) {
+                self.ram_regions.remove(pos);
+            }
+        }
 
         if is_ram {
             if let Some(data) = &region.data {
@@ -290,6 +297,8 @@ impl Memory {
                     let r = p.lock().unwrap().write32(addr, val).map_err(MemError::Peripheral);
                     let job = p.lock().unwrap().take_dma();
                     if let Some(job) = job { self.run_dma(&p, job); }
+                    let bw = p.lock().unwrap().take_bus_writes();
+                    for (a, v) in bw { let _ = self.write32(a, v); }
                     return r;
                 }
 
@@ -411,13 +420,13 @@ struct RamSpan {
     perms: String, // "rx", "rw", "ro"
 }
 impl Memory {
-    /// Bus-master DMA: memory -> peripheral (TX) then peripheral -> memory (RX).
+    /// Bus-master DMA for one channel (memory <-> peripheral).
     fn run_dma(&mut self, p: &Arc<Mutex<dyn Peripheral>>, job: crate::peripherals::DmaJob) {
-        let tx: Vec<u8> = (0..job.tx_len).map(|i| self.read8(job.tx_addr.wrapping_add(i)).unwrap_or(0)).collect();
+        let tx: Vec<u8> = if job.to_periph { (0..job.len).map(|i| self.read8(job.addr.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
         let rx = p.lock().unwrap().dma_exchange(&job, &tx);
-        for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.rx_addr.wrapping_add(i as u32), *b); }
+        if !job.to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.addr.wrapping_add(i as u32), *b); } }
         p.lock().unwrap().dma_complete(&job);
-        if trace_mmio() { eprintln!("[DMA] tx {:08x}+{} {:02x?} -> rx {:08x}+{} {:02x?}", job.tx_addr, job.tx_len, tx, job.rx_addr, job.rx_len, &rx[..rx.len().min(16)]); }
+        if trace_mmio() { eprintln!("[DMA] ch{} {} {:08x}+{} {:02x?}", job.ch, if job.to_periph { "mem->periph" } else { "periph->mem" }, job.addr, job.len, if job.to_periph { &tx[..tx.len().min(16)] } else { &rx[..rx.len().min(16)] }); }
     }
 }
 

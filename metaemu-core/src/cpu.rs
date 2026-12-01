@@ -20,6 +20,18 @@ use anyhow::Result;
 use log::{debug, trace, warn};
 use std::collections::{HashMap, HashSet};
 
+
+/// Cached METAEMU_* environment lookups (the per-instruction paths used to
+/// call std::env::var on every step).
+macro_rules! env_on { ($n:literal) => {{
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os($n).is_some())
+}} }
+macro_rules! env_val { ($n:literal) => {{
+    static V: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    V.get_or_init(|| std::env::var($n).ok()).as_ref()
+}} }
+
 pub const NUM_HW_THREADS: usize = 4;
 
 // Unit numbers (enum metag_unit)
@@ -56,11 +68,15 @@ pub struct RegisterFile {
     pub kicks_i: u32,
     /// Blocked on a TXSTAT/TXSTATI read (waiting for a trigger).
     pub waiting: bool,
+    /// Read pipeline: `GETx RA,[addr]` (unit RD as destination) issues a load
+    /// whose (lo, hi) result is queued; each read of RD pops the oldest one
+    /// (e.g. `SETB [D1.5++],RD`, 0x80010488 in the stage3 LZO copy loop).
+    pub rd_fifo: std::cell::RefCell<std::collections::VecDeque<(u32, u32)>>,
 }
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, rd_fifo: Default::default() }
     }
 }
 
@@ -158,6 +174,9 @@ pub struct MetaCpu {
     pub rom_trace: Vec<(u32, u32)>,
     /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
     pub stop_rom: Option<u32>,
+    /// Intercept 0x80000000..0x8000FFFF with the Rust ROM HLE (legacy path).
+    /// The LLE boot maps the clean-room ROM image there instead and clears it.
+    pub hle_rom_enabled: bool,
     /// Write log for a PC (METAEMU_TRACE_PC=hex): "pc: addr <- value".
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
 }
@@ -293,6 +312,7 @@ impl MetaCpu {
             irq_selftest_done: false,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
+            hle_rom_enabled: true,
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
     }
@@ -345,6 +365,7 @@ impl MetaCpu {
             // Reading PC yields the address of the next instruction: this is what
             // makes `SWAP PC,D1RtP` work as a call (verified on the CRT0 ctor loop).
             U_PC => if n == 0 { r.pc.wrapping_add(4) } else { r.pcx },
+            U_RD => r.rd_fifo.borrow_mut().pop_front().map(|(lo, _)| lo).unwrap_or(0),
             U_TR => match n & 7 {
                 4 => r.tr[0] & r.tr[1], // TXPOLL  = TXSTAT  & TXMASK
                 6 => r.tr[2] & r.tr[3], // TXPOLLI = TXSTATI & TXMASKI
@@ -354,7 +375,7 @@ impl MetaCpu {
         })
     }
     /// Returns Some(new_pc) when the write targets the PC.
-    fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
+    pub fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
         let n = (no & 31) as usize;
         let t = self.active_thread;
         let ic = self.instruction_count;
@@ -397,7 +418,7 @@ impl MetaCpu {
                 2 => { r.tr[2] &= !v; if v & 2 != 0 && r.kicks_i > 0 { r.kicks_i -= 1; } if r.kicks_i > 0 { r.tr[2] |= 2; } }
                 4 | 6 => {}
                 k => {
-                    if k == 3 && std::env::var("METAEMU_TRACE_TXMASKI").is_ok() {
+                    if k == 3 && env_on!("METAEMU_TRACE_TXMASKI") {
                         eprintln!("TXMASKI T{} pc={:08x}: {:08x} -> {:08x} (insn={})", t, r.pc, r.tr[3], v, ic);
                     }
                     r.tr[k] = v;
@@ -411,13 +432,13 @@ impl MetaCpu {
 
     // ---------------- memory with unmodelled-MMIO tolerance ----------------
     fn mmio_note(&mut self, addr: u32, w: Option<u32>) {
-        if std::env::var("METAEMU_TRACE_MMIO").is_ok() {
+        if env_on!("METAEMU_TRACE_MMIO") {
             match w {
                 Some(v) => eprintln!("MMIO W [{:#010x}] = {:#010x} pc={:#010x} insn={}", addr, v, self.active_regs_ref().pc, self.instruction_count),
                 None => eprintln!("MMIO R [{:#010x}] pc={:#010x} insn={}", addr, self.active_regs_ref().pc, self.instruction_count),
             }
         }
-        if self.mmio_seen.insert(addr) || std::env::var("METAEMU_MMIO_ALL").is_ok() {
+        if self.mmio_seen.insert(addr) || env_on!("METAEMU_MMIO_ALL") {
             match w {
                 Some(v) => warn!("unmodelled MMIO write [{:#010x}] = {:#010x} (pc={:#010x})", addr, v, self.active_regs_ref().pc),
                 None => warn!("unmodelled MMIO read  [{:#010x}] -> 0 (pc={:#010x})", addr, self.active_regs_ref().pc),
@@ -473,7 +494,7 @@ impl MetaCpu {
             self.active_thread = saved;
             return Ok(v);
         }
-        if let Ok(w) = std::env::var("METAEMU_WATCH_READ") {
+        if let Some(w) = env_val!("METAEMU_WATCH_READ") {
             if a == u32::from_str_radix(w.trim_start_matches("0x"), 16).unwrap_or(u32::MAX) {
                 let pc = self.threads[self.active_thread as usize].regs.pc;
                 eprintln!("WATCH_READ {:08x} by T{} pc={:08x} insn={}", a, self.active_thread, pc, self.instruction_count);
@@ -503,7 +524,7 @@ impl MetaCpu {
         // Scheduler kick: *(0x04000100)=0 clears it; *sched->hwRegs=1 (a CT
         // register of some thread) raises the kick trigger on that thread.
         if a == 0x0400_0100 {
-            if std::env::var("METAEMU_WATCH_WRITE").is_ok() {
+            if env_on!("METAEMU_WATCH_WRITE") {
                 eprintln!("WATCH_WRITE 04000100 v={:08x} by T{} pc={:08x} insn={}", v, self.active_thread, self.threads[self.active_thread as usize].regs.pc, self.instruction_count);
             }
             self.mmio_regs.insert(a, v);
@@ -582,7 +603,7 @@ impl MetaCpu {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
             // Log every instruction in image B region for debugging
-            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 && std::env::var("METAEMU_TRACE_EXEC").is_ok() {
+            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 && env_on!("METAEMU_TRACE_EXEC") {
                 let insn = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
                 eprintln!("[CPU] EXEC pc={:#x} insn={:08x} insn_cnt={}", pc, insn, self.instruction_count);
             }
@@ -617,7 +638,7 @@ impl MetaCpu {
         // ripristina all'uscita (0xb03b7328), incrementa all'uscita.
         // Opt-in (METAEMU_POLL_FIX): NOT faithful, D1.5 is a pointer, not the state.
         // Disabled by default - was interfering with state machine progression
-        if false && std::env::var("METAEMU_POLL_FIX").is_ok() {
+        if false && env_on!("METAEMU_POLL_FIX") {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
             let gbp = self.threads[t].regs.a1[0];
@@ -645,7 +666,7 @@ impl MetaCpu {
             // Forza uscita poll-loop: forza D0Re0=1 a 0xb03b7318 per matchare D0[7]=1 e uscire dal loop
             // Opt-in only (METAEMU_EVENT7_FIX): not faithful, forces early exit
             // Disabled for LLE boot - image B has its own poll loop at different address
-            if false && std::env::var("METAEMU_EVENT7_FIX").is_ok() && pc == 0xb03b_7318 {
+            if false && env_on!("METAEMU_EVENT7_FIX") && pc == 0xb03b_7318 {
                 self.threads[t].regs.d0[0] = 1;
                 eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
             }
@@ -656,7 +677,7 @@ impl MetaCpu {
         {
             let t = self.active_thread as usize;
             let pc = self.threads[t].regs.pc;
-            if pc == 0xb03b_72fc && std::env::var("METAEMU_SKIP_WAIT7").is_ok() {
+            if pc == 0xb03b_72fc && env_on!("METAEMU_SKIP_WAIT7") {
                 // CALLR to kernel wait event 7 at 0x8003ad84 -> skip to return point b03b7300
                 self.threads[t].regs.pc = 0xb03b_7300;
                 eprintln!("[CPU] Skipped kernel wait call at b03b72fc -> b03b7300 insn={}", self.instruction_count);
@@ -675,14 +696,14 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         }
-        if (crate::hle::ROM_BASE..crate::hle::ROM_END).contains(&pc) {
+        if self.hle_rom_enabled && (crate::hle::ROM_BASE..crate::hle::ROM_END).contains(&pc) {
             let vec = self.memory.read32(0x8001_0000 + (pc - crate::hle::ROM_BASE) / 4).unwrap_or(0);
             if self.stop_rom == Some(vec) {
                 self.last_fault = Some(Fault { pc, insn: 0, what: format!("stop before ROM vector {:#x}", vec) });
                 self.stop_reason = StopReason::Breakpoint;
                 return Ok(self.stop_reason);
             }
-            if std::env::var("METAEMU_ROM_TRACE").is_ok() { self.rom_trace.push((pc, vec)); }
+            if env_on!("METAEMU_ROM_TRACE") { self.rom_trace.push((pc, vec)); }
             if let Err(what) = self.hle_rom(pc) {
                 self.last_fault = Some(Fault { pc, insn: 0, what });
                 self.stop_reason = StopReason::Exception(ExceptionKind::IllegalInstruction);
@@ -704,7 +725,7 @@ impl MetaCpu {
             eprintln!("[CPU] CRASH REGION pc={:#x} insn_cnt={}", pc, self.instruction_count);
         }
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
-        if std::env::var("METAEMU_TRACE_INSN").is_ok() {
+        if env_on!("METAEMU_TRACE_INSN") {
             let tmpl = self.decode.get(insn);
             let mnemonic = tmpl.map(|t| t.name).unwrap_or("?");
             let args = tmpl.map(|t| Self::disasm_args(t, insn, pc)).unwrap_or_default();
@@ -728,7 +749,7 @@ impl MetaCpu {
         // (0x80020e90) we invoke the callback directly and return to the
         // timer handler's post-fire point (0x80021f34). Faithful LLE stays the
         // default; this only unblocks the init->audio path when explicitly on.
-        if std::env::var("METAEMU_HLE_TIMERS").is_ok() && pc == 0x8002_0e90 {
+        if env_on!("METAEMU_HLE_TIMERS") && pc == 0x8002_0e90 {
             let obj = self.threads[t].regs.d0[3];
             // The fire node (D0Ar2) is timer_obj+0xc; the callback lives at
             // timer_obj+0x24 == node+0x18 (verified: node b0612060 -> cb at
@@ -745,7 +766,7 @@ impl MetaCpu {
                     r.d1[3] = obj;         // D1Ar1 = timer object (for re-arm)
                     r.d0[3] = p2;          // D0Ar2
                     r.pc = cb;
-                    if std::env::var("METAEMU_TRACE_HLE").is_ok() {
+                    if env_on!("METAEMU_TRACE_HLE") {
                         eprintln!("HLE timer fire obj={:08x} cb={:08x} p2={:08x} insn={}", obj, cb, p2, self.instruction_count);
                     }
                     self.instruction_count += 1;
@@ -805,7 +826,7 @@ impl MetaCpu {
     fn insn_cycles(&self, tp: &crate::isa::Template, insn: u32, taken: bool) -> u32 {
         use crate::isa::Enc::*;
         // Fixed-CPI override for diagnostics / A-B comparison.
-        if let Ok(v) = std::env::var("METAEMU_CPI") {
+        if let Some(v) = env_val!("METAEMU_CPI") {
             return v.parse().unwrap_or(Self::CPI);
         }
         match tp.enc {
@@ -832,7 +853,7 @@ impl MetaCpu {
     }
     fn tick_timers(&mut self) {
         // Legacy diagnostic: METAEMU_INSNS_PER_US=N -> 1 ct4 tick per N insns.
-        if let Ok(v) = std::env::var("METAEMU_INSNS_PER_US") {
+        if let Some(v) = env_val!("METAEMU_INSNS_PER_US") {
             let div: u64 = v.parse().unwrap_or(10);
             if self.instruction_count % div != 0 { return; }
             self.advance_timers(1);
@@ -865,7 +886,7 @@ impl MetaCpu {
     /// When every running thread is blocked waiting for a trigger, jump the
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
-        if std::env::var("METAEMU_NO_IDLE_SKIP").is_ok() { return; }
+        if env_on!("METAEMU_NO_IDLE_SKIP") { return; }
         // A thread is blockable when nothing is pending and unmasked AND it is
         // either (a) in the explicit blocking TXSTAT/TXSTATI read (r.waiting),
         // or (b) spinning in kernel/ROM code (pc >= 0x8000_0000) — the MEOS
@@ -909,10 +930,10 @@ impl MetaCpu {
         if r.istat || pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);
-        if std::env::var("METAEMU_ISR_BANK_D15").is_ok() { self.threads[me].isr_saved_d1_5 = Some(r.d1[5]); }
+        if env_on!("METAEMU_ISR_BANK_D15") { self.threads[me].isr_saved_d1_5 = Some(r.d1[5]); }
         let bit = 31 - pend.leading_zeros();
         r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
-        if std::env::var("METAEMU_TRACE_TRIG").is_ok() {
+        if env_on!("METAEMU_TRACE_TRIG") {
             eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", self.active_thread, bit, r.pc, pend, r.tr[3], self.instruction_count);
         }
         debug!("T{} trigger {} -> {:#010x}", self.active_thread, bit, r.pc);
@@ -939,7 +960,7 @@ impl MetaCpu {
             bail!("DSP/FPU instruction not implemented");
         }
         if tp.cond && !self.cond(w >> 1) {
-            if std::env::var("METAEMU_TRACE_COND").is_ok() {
+            if env_on!("METAEMU_TRACE_COND") {
                 eprintln!("[COND] skip pc={:#x} insn={:08x} name={} enc={:?} condcode={}", pc, w, tp.name, tp.enc, (w>>1)&0xf);
             }
             return Ok(Flow::Next);
@@ -963,6 +984,8 @@ impl MetaCpu {
             // (The kernel also brackets these with SWAP TXMASKI, which already
             // masks the trigger, so LOCK as NOP is not the divergence.)
             "LOCK0" | "LOCK1" | "LOCK2" => return Ok(Flow::Next),
+            // NOP (0xA0FFFFFE, exact match in the binutils table): no operation.
+            "NOP" => return Ok(Flow::Next),
             _ => {}
         }
         let r = match tp.enc {
@@ -1033,7 +1056,7 @@ impl MetaCpu {
                     r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
                 }
                 let Some(v) = self.rd(su, sn) else { bail!("MOV from unit {}", su) };
-                if std::env::var("METAEMU_TRACE_MOV").is_ok() && pc < 0xE004_0000 {
+                if env_on!("METAEMU_TRACE_MOV") && pc < 0xE004_0000 {
                     eprintln!("[MOV] pc={:#x} insn={:08x} du={} dn={} su={} sn={} v={:#x}", pc, w, du, dn, su, sn, v);
                 }
                 match self.wr(du, dn, v) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
@@ -1249,7 +1272,7 @@ impl MetaCpu {
         let ru = (w >> 1) & 0xf;
         let mut rn = (w >> 19) & 31;
         if !is_get && ru == U_RD { rn = 0; }
-        if ru == U_RD || ru == U_FX { bail!("GET/SET with unit {} not implemented", ru); }
+        if ru == U_FX { bail!("GET/SET with unit {} not implemented", ru); }
         let bu = short_unit(w >> 5);
         let bn = (w >> 14) & 31;
         let ua = (w >> 7) & 1 != 0;
@@ -1263,7 +1286,16 @@ impl MetaCpu {
         let (addr, newbase) = if ua {
             if pp { (basev, Some(basev.wrapping_add(off))) } else { let b = basev.wrapping_add(off); (b, Some(b)) }
         } else { (basev.wrapping_add(off), None) };
-        if is_get {
+        if is_get && ru == U_RD {
+            // Read-pipeline prefetch (MOVx RA,[...]): queue the loaded value.
+            let (lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
+            self.active_regs().rd_fifo.borrow_mut().push_back((lo, hi));
+        } else if !is_get && ru == U_RD {
+            let (lo, hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+            if let Err(e) = self.st(addr, size, lo, hi) { bail!("{}", e) }
+            if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
+        } else if is_get {
             let (lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
             if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
             let j = self.wr(ru, rn, lo).map_err(anyhow::Error::msg)?;
