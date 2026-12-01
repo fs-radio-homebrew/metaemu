@@ -56,6 +56,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] GPIO, clock/reset, IRQ routing completi per activation display/audio.
 - [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi.
 
+
 ### Diagnostica boot (opt-in, default-off)
 - [x] `tracecall`, `livedump`, `dumpregs`, `probe_record` (examples headless).
 - [x] `METAEMU_TRACE_INSN`, `METAEMU_TRACE_MMIO`, `METAEMU_TRACE_OLED`, ecc.
@@ -83,6 +84,8 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       (`docs/META122_RECONSTRUCTED_ARM.md`).
 - [ ] Implementazione fedele in `cpu.rs` / `platform.rs`.
 - [ ] CPI/frequency esatti (ora `ct4 += CPI`, CPI default 1 — non è la freq reale).
+
+- [ ] platform devices
 
 ---
 
@@ -116,5 +119,3 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - Ghidra: `/home/eddi/ghra_12.1.4_PUBLIC`, project `ghidra-workspace/fs0037_ram`.
 
 
-- [ ] At45 db start irq when cs toggle enough... probably there is the FSB or other hardware 
-      that have a microcontroller. probably we should emulate it and make it to start when the power come up

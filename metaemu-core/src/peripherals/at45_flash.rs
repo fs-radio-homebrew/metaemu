@@ -31,6 +31,11 @@ pub struct At45Flash {
     cs_toggle_count: u32,
     /// IrqShare to generate interrupt when CS toggles enough
     irq_share: Option<Arc<Mutex<IrqShare>>>,
+    /// Bit-bang SPI state: write to addr_reg (offset 0x04) toggles clock bit 0
+    bitbang_clk_count: u32,
+    bitbang_byte_buffer: u8,
+    bitbang_ready: bool,
+    bitbang_clk_high: bool,
 }
 
 impl At45Flash {
@@ -45,6 +50,10 @@ impl At45Flash {
             bsp_busy_cycles: 0,
             cs_toggle_count: 0,
             irq_share: None,
+            bitbang_clk_count: 0,
+            bitbang_byte_buffer: 0,
+            bitbang_ready: false,
+            bitbang_clk_high: false,
         }
     }
 
@@ -147,8 +156,8 @@ impl Peripheral for At45Flash {
                     0
                 }
             }
-            0x10 => if self.bsp_is_ready() { 0x01 } else { 0x00 }, // Status alt
-            0x48 => if self.bsp_is_ready() { 0x01 } else { 0x00 }, // Status (polled by stage2_loader)
+            0x10 => if self.bsp_is_ready() || self.bitbang_ready { 0x01 } else { 0x00 }, // Status alt
+            0x48 => if self.bsp_is_ready() || self.bitbang_ready { 0x01 } else { 0x00 }, // Status (polled by stage2_loader)
             0x204 => 0, // SPI control register (read returns 0)
             _ => {
                 if trace_mmio() { eprintln!("[AT45] read32 addr={:#x} offset={:#x} UNKNOWN", addr, offset); }
@@ -169,7 +178,24 @@ impl Peripheral for At45Flash {
             }
             0x04 => {
                 // Address register (page<<10 | byte)
-                self.addr = val;
+                // Firmware bit-bangs SPI clock by writing bit 0 of addr_reg
+                // 1 = clock high, 0 = clock low. Count rising edges.
+                let clk = (val & 1) != 0;
+                if clk && !self.bitbang_clk_high {
+                    // Rising edge: shift in bit (assume data on MOSI is bit 0 of val?)
+                    // Firmware puts bit 0 of addr_reg as clock. Data bit is elsewhere.
+                    // Simplified: count rising edges, after 8 set ready.
+                    self.bitbang_clk_count += 1;
+                    if self.bitbang_clk_count >= 8 {
+                        self.bitbang_ready = true;
+                        if trace_mmio() { eprintln!("[AT45] bit-bang SPI byte complete, ready set"); }
+                    }
+                    self.bitbang_clk_high = true;
+                } else if !clk {
+                    self.bitbang_clk_high = false;
+                }
+                // Also update address register if higher bits changed
+                self.addr = val & !1;
             }
             0x08 => {
                 // Control register
