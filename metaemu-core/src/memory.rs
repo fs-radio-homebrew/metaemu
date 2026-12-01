@@ -426,6 +426,12 @@ impl Memory {
         let rx = p.lock().unwrap().dma_exchange(&job, &tx);
         if !job.to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.addr.wrapping_add(i as u32), *b); } }
         p.lock().unwrap().dma_complete(&job);
+        // A full-duplex SPI transfer (e.g. the AT45 continuous read) runs its RX
+        // channel paired with the TX channel. The engine queues the RX-buffer
+        // writes here (take_bus_writes) so the response bytes land in memory
+        // even though the firmware only explicitly starts the TX channel.
+        let bw = p.lock().unwrap().take_bus_writes();
+        for (a, v) in bw { let _ = self.write32(a, v); }
         if trace_mmio() { eprintln!("[DMA] ch{} {} {:08x}+{} {:02x?}", job.ch, if job.to_periph { "mem->periph" } else { "periph->mem" }, job.addr, job.len, if job.to_periph { &tx[..tx.len().min(16)] } else { &rx[..rx.len().min(16)] }); }
     }
 }

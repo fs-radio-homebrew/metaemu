@@ -110,6 +110,7 @@ impl Peripheral for FsbShare {
     fn take_dma(&mut self) -> Option<DmaJob> { self.0.lock().unwrap().take_dma() }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().dma_exchange(job, tx) }
     fn dma_complete(&mut self, job: &DmaJob) { self.0.lock().unwrap().dma_complete(job) }
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { self.0.lock().unwrap().take_bus_writes() }
 }
 
 impl Peripheral for IrqShare {
@@ -136,9 +137,13 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     let fsb = Arc::new(Mutex::new(FsbEngine::new(0x0200_1000, irq.clone())));
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
     
-    // Initialize FSB channel 1 (SPI1/AT45) as if ROM did it
+    // Initialize FSB channel 1 (SPI1/AT45) as if ROM did it, and attach the
+    // AT45 flash contents so the SPI1/AT45 DMA exchange returns real data (the
+    // boot-script records) instead of 0xFF. Without this the firmware reads a
+    // bogus record type and panics (imageB 0x248 -> 0x264 bit-bang).
     {
         let mut fsb_eng = fsb.lock().unwrap();
+        fsb_eng.attach_at45(flash_data.clone());
         if fsb_eng.chans.len() > 1 {
             fsb_eng.chans[1].config = 0x0101_0CD8; // SPI1 peripheral select
             fsb_eng.chans[1].ctrl_raw = 0; // not started

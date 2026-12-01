@@ -28,6 +28,9 @@ pub struct FsbEngine {
     spi1: Arc<Mutex<Spi1Bus>>,
     at45: Option<Vec<u8>>,
     irq: Arc<Mutex<SystemIrqController>>,
+    /// RX-buffer writes queued after a full-duplex TX exchange, drained by the
+    /// memory layer via take_bus_writes().
+    pending_bus_writes: Vec<(u32, u32)>,
 }
 
 impl FsbEngine {
@@ -38,6 +41,7 @@ impl FsbEngine {
             spi1: Arc::new(Mutex::new(Spi1Bus::new())),
             at45: None,
             irq,
+            pending_bus_writes: Vec::new(),
         }
     }
 
@@ -48,7 +52,11 @@ impl FsbEngine {
     pub fn pending_dma(&self) -> Option<DmaJob> {
         let ch = (0..self.chans.len()).find(|&i| { let c = &self.chans[i]; c.ctrl_raw & 0x1_0000 != 0 && !c.dma_done })?;
         let c = &self.chans[ch];
-        Some(DmaJob { ch: ch as u8, addr: c.addr, len: c.ctrl_raw & 0xFFFF, ctrl_raw: c.ctrl_raw, to_periph: c.ctrl_raw & 0x0400_0000 == 0 })
+        // DmaJob.ctrl_raw carries the channel's *config* (peripheral select,
+        // e.g. DMA_PERIPH_SPI1) because spi_exchange()/dma_complete() dispatch on
+        // the peripheral, not the raw control word. Direction/len come from the
+        // control word.
+        Some(DmaJob { ch: ch as u8, addr: c.addr, len: c.ctrl_raw & 0xFFFF, ctrl_raw: c.config, to_periph: c.ctrl_raw & 0x0400_0000 == 0 })
     }
 
     /// SPI1 + AT45. TX: the command phase; the slave answers with the
@@ -59,12 +67,21 @@ impl FsbEngine {
         let mut bus = self.spi1.lock().unwrap();
         if job.to_periph {
             if let (Some(f), false) = (&self.at45, tx.is_empty()) {
-                let n = bus.count as usize + 1;
+                // The AT45 continuous read keeps clocking out bytes for as long as
+                // CS stays low; the paired RX channel decides how many to keep.
+                // Generate a full 528-byte page worth (the largest record) so the
+                // RX drain always has enough, independent of the SPI count reg.
+                let n = (bus.count as usize + 1).max(528);
                 bus.rx = At45Slave::respond(f, tx, n).into();
             }
         }
         // Return RX bytes (or dummy for TX)
-        if job.to_periph { Vec::new() } else { bus.rx.drain(..job.len as usize).collect() }
+        if job.to_periph { Vec::new() } else {
+            let take = (job.len as usize).min(bus.rx.len());
+            let mut v: Vec<u8> = bus.rx.drain(..take).collect();
+            v.resize(job.len as usize, 0xFF);
+            v
+        }
     }
 }
 
@@ -158,11 +175,46 @@ impl Peripheral for FsbEngine {
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { None } // overridden by FsbShare
     fn take_dma(&mut self) -> Option<DmaJob> { self.pending_dma() }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.spi_exchange(job, tx) }
+    fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.pending_bus_writes) }
     fn dma_complete(&mut self, job: &DmaJob) {
         let ch = job.ch as usize;
         if ch < self.chans.len() {
             self.chans[ch].ctrl_raw &= !0x1_0000;
             self.chans[ch].dma_done = true;
+        }
+        // When the SPI1/AT45 TX channel (the one that issued the command) just
+        // completed, the AT45 response is now sitting in the SPI1 RX FIFO. The
+        // paired RX channel's buffer must receive it. Find a configured, not-yet
+        // started RX channel (dir bit26=1, SPI1 periph) and copy the response
+        // into its buffer as word-aligned bus writes.
+        if job.to_periph && job.ctrl_raw == DMA_PERIPH_SPI1 {
+            // Locate the RX channel: SPI1 periph select, RX direction (bit26).
+            let rx_ch = (0..self.chans.len()).find(|&i| {
+                let c = &self.chans[i];
+                c.config == DMA_PERIPH_SPI1 && (c.ctrl_raw & 0x0400_0000) != 0 && c.addr != 0
+            });
+
+            if let Some(ci) = rx_ch {
+                let (addr, len) = { let c = &self.chans[ci]; (c.addr, (c.ctrl_raw & 0xFFFF) as usize) };
+                let bytes: Vec<u8> = {
+                    let mut bus = self.spi1.lock().unwrap();
+                    let take = len.min(bus.rx.len());
+                    bus.rx.drain(..take).collect()
+                };
+                // Pad to len with 0xFF (AT45 drives MISO high past the data).
+                let mut buf = bytes;
+                buf.resize(len, 0xFF);
+                if trace_mmio() { eprintln!("[FSB] RX ch{} -> {:#x}+{} {:02x?}", ci, addr, len, &buf[..buf.len().min(16)]); }
+                // Queue word writes to the RX buffer.
+                for (i, chunk) in buf.chunks(4).enumerate() {
+                    let mut w = [0u8; 4];
+                    w[..chunk.len()].copy_from_slice(chunk);
+                    let v = u32::from_le_bytes(w);
+                    self.pending_bus_writes.push((addr.wrapping_add((i * 4) as u32), v));
+                }
+                // Mark the RX channel complete too.
+                self.chans[ci].dma_done = true;
+            }
         }
     }
 }
