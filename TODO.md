@@ -90,6 +90,9 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 # extra
 
 - [ ] crare tool per convertire un immagine isu in dump flash
+- [ ] emulate networking to host (wifi)
+- [ ] emulate enetworking to host (eth)
+
 
 ---
 
