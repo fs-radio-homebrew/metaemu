@@ -170,6 +170,10 @@ pub struct MetaCpu {
     pending_cycles: u32,
     idle_skip_pause: u32,
     irq_selftest_done: bool,
+    /// BOOT_TRACE LZO-completion detector state.
+    lzo_seen: bool,
+    lzo_done: bool,
+    lzo_last: u64,
     /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
     /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
     bitbang_loop_count: u32,
@@ -320,6 +324,9 @@ impl MetaCpu {
             pending_cycles: 1,
             idle_skip_pause: 0,
             irq_selftest_done: false,
+            lzo_seen: false,
+            lzo_done: false,
+            lzo_last: 0,
             bitbang_loop_count: 0,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
@@ -602,6 +609,22 @@ impl MetaCpu {
         self.deliver_irqs();
         self.tick_timers();
         self.check_triggers();
+        // BOOT_TRACE: detect when stage3's LZO decompressor (copy loop in
+        // 0x80010000..0x80010700) has finished, i.e. PC stays out of that
+        // region for > 2M instructions after having run in it. Prints once.
+        {
+            let pc = self.threads[self.active_thread as usize].regs.pc;
+            let in_lzo = pc >= 0x8001_0000 && pc < 0x8001_0700;
+            if in_lzo {
+                self.lzo_seen = true;
+                self.lzo_last = self.instruction_count;
+            } else if self.lzo_seen && !self.lzo_done
+                && self.instruction_count.saturating_sub(self.lzo_last) > 2_000_000 {
+                self.lzo_done = true;
+                let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
+                eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
+            }
+        }
         // WAKE_FIX3: the timer post inserts the node into the
         // group list selected by node[+0xC], but that field holds the priority
         // (1) while the group-mask [+0x14] is 0x400 (group 10). Force the insert

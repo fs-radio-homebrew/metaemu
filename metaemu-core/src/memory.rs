@@ -397,6 +397,15 @@ impl Memory {
     pub fn regions(&self) -> impl Iterator<Item = &MemRegion> {
         self.regions.values()
     }
+
+    /// Count nonzero 32-bit words in [base, base+size) (best-effort, RAM only).
+    pub fn count_nonzero(&self, base: u32, size: u32) -> usize {
+        let mut n = 0;
+        for off in (0..size).step_by(4) {
+            if self.read32(base.wrapping_add(off)).unwrap_or(0) != 0 { n += 1; }
+        }
+        n
+    }
 }
 
 impl Default for Memory {
