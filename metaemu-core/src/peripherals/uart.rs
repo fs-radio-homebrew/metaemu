@@ -12,6 +12,8 @@ pub struct Uart {
     status: u32,
     control: u32,
     baud: u32,
+    /// Line buffer for METAEMU_TRACE_PRINTF (firmware printf output in LLE).
+    pf_buf: String,
 }
 
 impl Uart {
@@ -23,6 +25,7 @@ impl Uart {
             status: 0x02, // TX ready
             control: 0,
             baud: 115200,
+            pf_buf: String::new(),
         }
     }
 }
@@ -49,6 +52,23 @@ impl Peripheral for Uart {
                     print!("{}", ch as char);
                     use std::io::{self, Write};
                     io::stdout().flush().ok();
+                }
+                // METAEMU_TRACE_PRINTF: buffer the firmware's printf output and
+                // emit whole lines with a tag (LLE equivalent of the old HLE
+                // printf tracer). Flushes on newline or when the buffer fills.
+                if std::env::var("METAEMU_TRACE_PRINTF").is_ok() && ch != 0 {
+                    if ch == b'\n' {
+                        eprintln!("[PRINTF] {}", self.pf_buf);
+                        self.pf_buf.clear();
+                    } else if ch == b'\r' {
+                        // ignore CR
+                    } else {
+                        self.pf_buf.push(ch as char);
+                        if self.pf_buf.len() >= 200 {
+                            eprintln!("[PRINTF] {}", self.pf_buf);
+                            self.pf_buf.clear();
+                        }
+                    }
                 }
                 self.tx_data = val;
             }
