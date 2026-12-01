@@ -64,5 +64,6 @@ impl Peripheral for Timer {
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn irq_line(&self) -> Option<u32> { Some(self.irq) }
+    fn irq_line(&mut self, _irq: u32) { }
+    // Timer provides its IRQ line via as_any downcast
 }

@@ -39,7 +39,7 @@ impl Peripheral for FsbShare {
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().spi_exchange(job, tx) }
     fn dma_complete(&mut self, job: &DmaJob) {
         let mut e = self.0.lock().unwrap();
-        let c = &mut e.chans[job.ch];
+        let c = &mut e.chans[job.ch as usize];
         c.ctrl_raw &= !0x1_0000;
         c.dma_done = true;
     }

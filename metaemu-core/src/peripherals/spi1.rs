@@ -8,6 +8,13 @@
 pub struct Spi1Bus {
     pub count: u32,
     pub rx: std::collections::VecDeque<u8>,
+    pub tx: std::collections::VecDeque<u8>,
+}
+
+impl Spi1Bus {
+    pub fn new() -> Self {
+        Self::default()
+    }
 }
 
 /// DMA peripheral-select word for the SPI1 master (0x02043300), observed in
@@ -29,30 +36,41 @@ pub struct Spi1Master {
     regs: [u32; 64],
     bus: Arc<Mutex<Spi1Bus>>,
 }
+
 impl Spi1Master {
-    pub fn new(base: u32, bus: Arc<Mutex<Spi1Bus>>) -> Self { Self { base, regs: [0; 64], bus } }
+    pub fn new(base: u32, bus: Arc<Mutex<Spi1Bus>>) -> Self {
+        Self { base, regs: [0; 64], bus }
+    }
+
+    fn read_fifo(&mut self) -> u32 {
+        let mut bus = self.bus.lock().unwrap();
+        if !bus.rx.is_empty() { bus.rx.pop_front().unwrap() as u32 } else { 0xFF }
+    }
 }
+
 impl Peripheral for Spi1Master {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = (addr - self.base) as usize;
+        if trace_mmio() { eprintln!("[SPI1] R {:#x} reg[{}]={:#x}", addr, o, self.regs.get(o).copied().unwrap_or(0)); }
         Ok(match o {
+            0x04 => self.regs[o] & 0xFFF,
             0x24 => self.bus.lock().unwrap().rx.len() as u32,
-            0x60 => self.bus.lock().unwrap().rx.pop_front().map(|b| b as u32).unwrap_or(0xFF),
-            // Transfer status: bit2 = complete, bit3/bit0 = busy. Transfers
-            // finish instantly here. Derived from two independent drivers:
-            // stage3 (0x80010338: wait bit2, then !bit3, then !bit0) and
-            // image B (0xE0000B44: wait (v|1)!=1, then !bit3).
-            0x28 => 0x4,
-            _ => self.regs[(o / 4) & 63],
+            0x28 => self.regs[o] | 0x4, // busy | complete
+            0x60 => self.read_fifo(),
+            _ => self.regs.get(o).copied().unwrap_or(0),
         })
     }
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = (addr - self.base) as usize;
-        self.regs[(o / 4) & 63] = val;
-        if o == 0x04 { self.bus.lock().unwrap().count = val & 0xFFF; }
+        if trace_mmio() { eprintln!("[SPI1] W {:#x} reg[{}] <- {:#x}", addr, o, val); }
+        if o < self.regs.len() { self.regs[o] = val; }
+        if o == 0x08 && (val & 1) != 0 {
+            // start bit - kick SPI exchange
+            if trace_mmio() { eprintln!("[SPI1] start exchange count={}", self.regs[0x04] + 1); }
+        }
         Ok(())
     }
-    fn name(&self) -> &str { "SPI1 master" }
+    fn name(&self) -> &str { "SPI1 Master" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }

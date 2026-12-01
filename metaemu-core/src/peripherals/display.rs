@@ -11,25 +11,39 @@ use std::sync::{Arc, Mutex};
 /// Includes a 128x64 1bpp framebuffer for rendering.
 pub struct DisplayController {
     base: u32,
-    /// 1bpp framebuffer: 128x64 = 1024 bytes
-    framebuffer: Vec<u8>,
-    /// Command register
-    cmd_reg: u32,
-    /// Data register
-    data_reg: u32,
-    /// Status register
     status_reg: u32,
+    cmd_reg: u32,
+    data_reg: u32,
+    framebuffer: Vec<u8>,
 }
 
 impl DisplayController {
     pub fn new(base: u32) -> Self {
         Self {
             base,
-            framebuffer: vec![0u8; 1024], // 128x64/8
+            status_reg: 0,
             cmd_reg: 0,
             data_reg: 0,
-            status_reg: 0x01, // Ready
+            framebuffer: vec![0; 128 * 64 / 8], // 1024 bytes
         }
+    }
+
+    /// Render framebuffer as ASCII art (128x64 1bpp).
+    pub fn render_ascii(&self) -> String {
+        let w = 128;
+        let h = 64;
+        let mut s = String::with_capacity(w * (h + 1));
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let byte = idx / 8;
+                let bit = 7 - (idx % 8);
+                let pixel = if byte < self.framebuffer.len() && (self.framebuffer[byte] >> bit) & 1 != 0 { '#' } else { '.' };
+                s.push(pixel);
+            }
+            s.push('\n');
+        }
+        s
     }
 }
 
