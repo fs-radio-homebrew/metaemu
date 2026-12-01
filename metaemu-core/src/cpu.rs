@@ -843,6 +843,13 @@ impl MetaCpu {
         } else {
             self.bitbang_loop_count = 0;
         }
+
+        // DEBUG: imageB bit-bang loop entry at 0xE0000264. Print return address
+        // (D1RtP) on first hit to identify caller (interrupt vector 0x44/0xc4?).
+        if pc == 0xE000_0264 && self.bitbang_loop_count == 0 {
+            let r = &self.threads[t].regs;
+            eprintln!("[BITBANG] entry at insn={} D1RtP(ret)={:#x} D0Ar2={:#x} D1Ar1={:#x}", self.instruction_count, r.d1[4], r.d0[3], r.d1[3]);
+        }
         if self.single_step {
             self.single_step = false;
             self.stop_reason = StopReason::SingleStep;
