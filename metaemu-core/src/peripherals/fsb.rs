@@ -109,18 +109,18 @@ impl Peripheral for FsbEngine {
             0x04 => c.ctrl_raw,
             0x08 => c.config,
             0x0C => {
-                // Status register. The firmware (imageB 0x9EC) polls channel 1
-                // status bit 17 (0x20000) = DMA transfer complete, and bit 16
-                // (0x10000) = channel ready. Set bit 17 once the DMA has been
-                // serviced (dma_done) so the poll loop at 0x9F8 exits.
-                let mut s = 0x10000;
-                if c.dma_done { s |= 0x20000; }
-                if (c.ctrl_raw & 0x0400_0000) != 0 {
-                    // RX direction
-                    let bus = self.spi1.lock().unwrap();
-                    if !bus.rx.is_empty() { s |= 0x20000; }
+                // Channel status. imageB (0x974) polls this and waits for the
+                // value to become exactly 0x20000: bit17 (0x20000) = transfer
+                // COMPLETE, bit16 (0x10000) = channel BUSY/active. While a DMA is
+                // in flight the channel is busy (0x10000); once serviced
+                // (dma_done) it is complete and no longer busy -> 0x20000.
+                if c.dma_done {
+                    0x20000
+                } else if c.ctrl_raw & 0x1_0000 != 0 {
+                    0x10000 // started, not yet serviced
+                } else {
+                    0
                 }
-                s
             }
             0x10 => 0, // Cleared at init
             _ => 0,
@@ -182,40 +182,13 @@ impl Peripheral for FsbEngine {
             self.chans[ch].ctrl_raw &= !0x1_0000;
             self.chans[ch].dma_done = true;
         }
-        // When the SPI1/AT45 TX channel (the one that issued the command) just
-        // completed, the AT45 response is now sitting in the SPI1 RX FIFO. The
-        // paired RX channel's buffer must receive it. Find a configured, not-yet
-        // started RX channel (dir bit26=1, SPI1 periph) and copy the response
-        // into its buffer as word-aligned bus writes.
-        if job.to_periph && job.ctrl_raw == DMA_PERIPH_SPI1 {
-            // Locate the RX channel: SPI1 periph select, RX direction (bit26).
-            let rx_ch = (0..self.chans.len()).find(|&i| {
-                let c = &self.chans[i];
-                c.config == DMA_PERIPH_SPI1 && (c.ctrl_raw & 0x0400_0000) != 0 && c.addr != 0
-            });
-
-            if let Some(ci) = rx_ch {
-                let (addr, len) = { let c = &self.chans[ci]; (c.addr, (c.ctrl_raw & 0xFFFF) as usize) };
-                let bytes: Vec<u8> = {
-                    let mut bus = self.spi1.lock().unwrap();
-                    let take = len.min(bus.rx.len());
-                    bus.rx.drain(..take).collect()
-                };
-                // Pad to len with 0xFF (AT45 drives MISO high past the data).
-                let mut buf = bytes;
-                buf.resize(len, 0xFF);
-                if trace_mmio() { eprintln!("[FSB] RX ch{} -> {:#x}+{} {:02x?}", ci, addr, len, &buf[..buf.len().min(16)]); }
-                // Queue word writes to the RX buffer.
-                for (i, chunk) in buf.chunks(4).enumerate() {
-                    let mut w = [0u8; 4];
-                    w[..chunk.len()].copy_from_slice(chunk);
-                    let v = u32::from_le_bytes(w);
-                    self.pending_bus_writes.push((addr.wrapping_add((i * 4) as u32), v));
-                }
-                // Mark the RX channel complete too.
-                self.chans[ci].dma_done = true;
-            }
-        }
+        // The AT45 continuous read is a two-channel transfer: the firmware first
+        // starts the TX channel (which issues the 0xE8 command and, in
+        // spi_exchange(), fills the SPI1 RX FIFO from the flash), then starts the
+        // RX channel, whose own run_dma()/dma_exchange() drains the FIFO into the
+        // destination buffer. We must NOT also copy the FIFO here on TX
+        // completion: doing so wrote the response twice and left the RX channel
+        // draining an empty/mis-aligned FIFO, corrupting the second record.
     }
 }
 

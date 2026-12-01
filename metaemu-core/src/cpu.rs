@@ -227,15 +227,25 @@ impl MetaCpu {
                 }
             }
             Enc::Branch => {
-                let cond = (insn >> 22) & 0xf;
-                let off = ((insn & 0x3fffff) as i32) << 10 >> 10; // sign-extend 22 bits
-                let target = pc.wrapping_add(4).wrapping_add((off as u32) << 2);
-                let c = ["EQ","NE","CS","CC","MI","PL","VS","VC","HI","LS","GE","LT","GT","LE","AL","NV"][cond as usize];
+                let cond = (insn >> 1) & 0xf;
+                // 19-bit signed word offset at bits [23:5], target = PC + (off<<2)
+                // (identical to the execution path; the old 22-bit form was wrong).
+                let off = sext((insn >> 5) & 0x7ffff, 19).wrapping_mul(4);
+                let target = pc.wrapping_add(off as u32);
+                // Codes match fn cond(): 0=AL,1=EQ,2=NE,3=CS,4=CC,5=MI,6=PL,
+                // 7=VS,8=VC,9=HI,10=LS,11=GE,12=LT,13=GT,14=LE,15=NV.
+                let c = ["AL","EQ","NE","CS","CC","MI","PL","VS","VC","HI","LS","GE","LT","GT","LE","NV"][cond as usize];
                 out = format!("{} {:08x}", c, target);
             }
-            Enc::Jump | Enc::Callr => {
+            Enc::Jump => {
                 let tgt = (insn & 0x3fffff) as i32;
                 let target = pc.wrapping_add(4).wrapping_add((tgt as u32) << 2);
+                out = format!("{:08x}", target);
+            }
+            Enc::Callr => {
+                // 19-bit PC-relative word offset at bits [23:5] (matches exec).
+                let off = sext((insn >> 5) & 0x7ffff, 19).wrapping_mul(4);
+                let target = pc.wrapping_add(off as u32);
                 out = format!("{:08x}", target);
             }
             Enc::MovCt => {
