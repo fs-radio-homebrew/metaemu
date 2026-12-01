@@ -182,6 +182,13 @@ impl Peripheral for FsbEngine {
             self.chans[ch].ctrl_raw &= !0x1_0000;
             self.chans[ch].dma_done = true;
         }
+        // For the SPI1/AT45 RX channel, record the end-of-buffer address
+        // (dst + len) so image B's poll on the SPI1 master config register
+        // (0x02043300) sees the transfer as complete.
+        if !job.to_periph && job.ctrl_raw == DMA_PERIPH_SPI1 {
+            let end = job.addr.wrapping_add(job.len);
+            self.spi1.lock().unwrap().dma_end = end;
+        }
         // The AT45 continuous read is a two-channel transfer: the firmware first
         // starts the TX channel (which issues the 0xE8 command and, in
         // spi_exchange(), fills the SPI1 RX FIFO from the flash), then starts the

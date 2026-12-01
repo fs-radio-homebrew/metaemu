@@ -9,6 +9,10 @@ pub struct Spi1Bus {
     pub count: u32,
     pub rx: std::collections::VecDeque<u8>,
     pub tx: std::collections::VecDeque<u8>,
+    /// End address of the last completed DMA transfer (dst buffer + len).
+    /// Image B polls the SPI1 master config register (0x02043300) until it
+    /// equals this value to confirm the chunk read completed.
+    pub dma_end: u32,
 }
 
 impl Spi1Bus {
@@ -53,6 +57,12 @@ impl Peripheral for Spi1Master {
         let o = (addr - self.base) as usize;
         if trace_mmio() { eprintln!("[SPI1] R {:#x} reg[{}]={:#x}", addr, o, self.regs.get(o).copied().unwrap_or(0)); }
         Ok(match o {
+            0x00 => {
+                // Config register. After a DMA transfer completes, image B polls
+                // this until it equals the end-of-buffer address (dst + len).
+                let end = self.bus.lock().unwrap().dma_end;
+                if end != 0 { end } else { self.regs[o] }
+            }
             0x04 => self.regs[o] & 0xFFF,
             0x08 => 0, // start register reads as 0 (transfer complete; bit0 self-clears)
             0x24 => self.bus.lock().unwrap().rx.len() as u32,
