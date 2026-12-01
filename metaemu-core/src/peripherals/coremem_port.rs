@@ -1,6 +1,6 @@
 //! Core-memory port window used to transfer words/descriptors into META core memory and poll readiness.
 
-use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
+use super::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};
 
@@ -99,8 +99,7 @@ impl CoreMemPort {
 impl Peripheral for CoreMemPort {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = (addr - self.base) as usize;
-        let port_o = if o >= 0x300 && o < 0x400 { o - 0x300 } else { o };
-        Ok(match port_o {
+        Ok(match o {
             0x08 => {
                 let v = self.data;
                 self.addr = (self.addr + 4) & 0x3FFFC;
@@ -109,14 +108,12 @@ impl Peripheral for CoreMemPort {
             }
             0x18 => 1, // ready
             0x10 => self.ctrl,
-            0x00..=0x7F => 0, // descriptor mirror (unimplemented)
             _ => 0,
         })
     }
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = (addr - self.base) as usize;
-        let port_o = if o >= 0x300 && o < 0x400 { o - 0x300 } else { o };
-        match port_o {
+        match o {
             0x08 => { self.data = val; self.addr = (self.addr + 4) & 0x3FFFC; }
             0x10 => {
                 if trace_mmio() { eprintln!("[MMIO] coremem ctrl <- {val:08x}"); }
@@ -130,7 +127,7 @@ impl Peripheral for CoreMemPort {
     }
     fn name(&self) -> &str { "core-memory port" }
     fn base_addr(&self) -> u32 { self.base }
-    fn size(&self) -> u32 { 0x1000 }
+    fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }

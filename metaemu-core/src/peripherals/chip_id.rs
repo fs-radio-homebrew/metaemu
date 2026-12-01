@@ -63,7 +63,7 @@ impl Peripheral for ChipId {
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.bus_writes) }
     fn name(&self) -> &str { "Chip ID / Revision" }
     fn base_addr(&self) -> u32 { self.base }
-    fn size(&self) -> u32 { 0x1000 }
+    fn size(&self) -> u32 { 0x300 } // 0x04830000..0x048302FF (0x300+ is the core-memory port)
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }

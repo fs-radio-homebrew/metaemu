@@ -111,7 +111,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     
     fsb.lock().unwrap().attach_at45(flash_data.clone());
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
-    let core_mem_port = Arc::new(Mutex::new(CoreMemPort::new(0x0483_0000)));
+    let core_mem_port = Arc::new(Mutex::new(CoreMemPort::new(0x0483_0300)));
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         core_mem_port.clone(),
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
@@ -746,7 +746,7 @@ impl Peripheral for FsbShare {
     }
 }
 
-fn trace_mmio() -> bool {
+pub fn trace_mmio() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
 }
