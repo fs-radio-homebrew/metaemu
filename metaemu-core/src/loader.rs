@@ -273,6 +273,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.threads[0].regs.d0[3] = 0;             // D0Ar2 = boot mode (0 = normal)
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
     cpu.threads[0].regs.d1[4] = 0;             // D1RtP = no return
+    cpu.threads[0].regs.d1[5] = 0xE000_0000; // D1.5 = PIC load base (imageB reloc)
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
     // Thread 1 (T0) - halt
