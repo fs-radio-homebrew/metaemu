@@ -241,25 +241,21 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         ));
     }
     
-    // Give CoreMemPort access to all RAM banks
+    // 2. Build a complete snapshot of all RAM regions AFTER all peripherals have been added
     let memory_snapshot: Vec<(u32, u32, Vec<u8>)> = memory.regions().filter_map(|r| r.data.as_ref().map(|d| (r.base, r.size, d.clone()))).collect();
+    
+    // 3. Now wire CoreMemPort.read_phys to that complete snapshot
     for p in &peripherals {
         let mut pl = p.lock().unwrap();
         if pl.name() == "core-memory port" {
             if let Some(core_mem) = pl.as_any_mut().downcast_mut::<crate::peripherals::coremem_port::CoreMemPort>() {
+                // 1. Add RAM banks (SRAM + DDR) directly to CoreMemPort
                 if let Some(sram) = &sram_bank {
                     core_mem.add_ram(Arc::new(Mutex::new(sram.clone())), 0x8001_0000, 0x0003_0000);
                 }
                 if let Some(ddr) = &ddr_bank {
                     core_mem.add_ram(Arc::new(Mutex::new(ddr.clone())), 0xB000_0000, 0x0200_0000);
                 }
-                // Add all RAM regions for complete phys_addr coverage
-                for (base, size, data) in &memory_snapshot {
-                    if *base != 0x8001_0000 && *base != 0xB000_0000 {
-                        core_mem.add_ram(Arc::new(Mutex::new(data.clone())), *base, *size);
-                    }
-                }
-                // Fallback: direct memory read for any phys_addr (handles descriptor mirror, ROM, etc.)
                 let snapshot = memory_snapshot.clone();
                 core_mem.set_read_phys(Arc::new(move |addr: u32| {
                     for (base, size, data) in &snapshot {

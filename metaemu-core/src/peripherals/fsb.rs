@@ -92,8 +92,12 @@ impl Peripheral for FsbEngine {
             0x04 => c.ctrl_raw,
             0x08 => c.config,
             0x0C => {
-                // Status: RX pending = 0x20000, ready = 0x10000, error = 0x12
+                // Status register. The firmware (imageB 0x9EC) polls channel 1
+                // status bit 17 (0x20000) = DMA transfer complete, and bit 16
+                // (0x10000) = channel ready. Set bit 17 once the DMA has been
+                // serviced (dma_done) so the poll loop at 0x9F8 exits.
                 let mut s = 0x10000;
+                if c.dma_done { s |= 0x20000; }
                 if (c.ctrl_raw & 0x0400_0000) != 0 {
                     // RX direction
                     let bus = self.spi1.lock().unwrap();
@@ -125,7 +129,11 @@ impl Peripheral for FsbEngine {
                 let was_started = c.ctrl_raw & 0x1_0000 != 0;
                 c.ctrl_raw = val;
                 if !was_started && (val & 0x1_0000) != 0 {
-                    // Channel start - if SPI1/AT45 (ch 1), kick DMA logic
+                    // Channel start. A new transfer clears the completion flag;
+                    // the memory layer then calls take_dma()/dma_complete() to
+                    // service it (which re-sets dma_done). The firmware polls
+                    // status bit 17 (0x20000) for completion.
+                    c.dma_done = false;
                     if ch == 1 {
                         if trace_mmio() { eprintln!("[FSB] ch1 START addr={:#x} len={} dir={}", c.addr, c.ctrl_raw & 0xFFFF, if val & 0x0400_0000 != 0 { "RX" } else { "TX" }); }
                     }

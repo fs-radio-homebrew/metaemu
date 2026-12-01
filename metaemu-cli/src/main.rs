@@ -70,6 +70,11 @@ enum Commands {
 
         #[arg(long)]
         dump_regs: bool,
+
+        /// True LLE boot: start from the on-chip ROM at 0x80000000 and run the
+        /// real stage2 -> image B -> stage3 chain (no HLE core preload).
+        #[arg(long)]
+        lle: bool,
     },
 
     /// Load and run homebrew ELF firmware
@@ -108,8 +113,8 @@ fn main() -> anyhow::Result<()> {
         Commands::Run0286 { map, max_instr, step, breakpoint, dump_regs } => {
             run_core("0286", &map, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
-            run_flash(&flash, max_instr, step, breakpoint, dump_regs)
+        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs, lle } => {
+            run_flash(&flash, max_instr, step, breakpoint, dump_regs, lle)
         }
         Commands::RunElf { elf, max_instr, step, breakpoint, dump_regs } => {
             run_elf(&elf, max_instr, step, breakpoint, dump_regs)
@@ -214,12 +219,17 @@ fn run_flash(
     step: bool,
     breakpoints: Vec<u32>,
     dump_regs: bool,
+    lle: bool,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode from {} ===", flash_path.display());
 
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
-    let mut cpu = create_cpu_from_flash(flash_str)?;
-    println!("Flash boot: CPU initialized");
+    let mut cpu = if lle {
+        metaemu_core::create_cpu_from_flash_lle(flash_str)?
+    } else {
+        create_cpu_from_flash(flash_str)?
+    };
+    println!("Flash boot: CPU initialized ({})", if lle { "LLE" } else { "HLE" });
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);
