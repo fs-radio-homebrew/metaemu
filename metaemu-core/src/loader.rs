@@ -175,45 +175,11 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         }
     }
     
-    // Pre-load boot script record headers into SRAM at 0x8010_0000
-    // (where core-mem port bank=0x11 maps to)
-    // The script is at AT45 flash address 0xAA800, record headers are 32 bytes each
-    // linked via 'next' field. We extract and place them contiguously.
-    // Patch 'next' fields to be SRAM offsets from script_sram_base (divided by 4 for word_addr).
-    // The firmware (stage3) reads the boot script via the core-memory port with
-    // bank=0x11 -> SRAM 0x80010000, word stride 0x82 (= 520 bytes / 4). So each
-    // record is a full 520-byte block (8-byte header + 512-byte payload), and the
-    // records are expected CONTIGUOUSLY at 0x80010000. We DMA the whole AT45
-    // script chain into SRAM here (the structural equivalent of the hardware
-    // script-DMA that programs these 520-byte transfers one record at a time).
-    let script_sram_base = 0x8001_0000u32;
-    let sram_bank_base = 0x8001_0000u32;
-    if let Some((_, sram_data)) = BANKS.iter().zip(banks.iter_mut()).find(|(b, _)| b.0 == 0x8001_0000) {
-        let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
-        let at45_to_offset = |a: u32| -> usize { ((a >> 10) as usize) * 528 + ((a & 0x3FF) as usize) };
-        let mut addr = 0xAA800u32;
-        let mut sram_offset = (script_sram_base - sram_bank_base) as usize;
-        let mut count = 0u32;
-        for _ in 0..5000 { // max records
-            let flash_offset = at45_to_offset(addr);
-            if flash_offset + 8 > flash_data.len() { break; }
-            // 8-byte header: [u16 type, u16 len, u32 next]
-            let _rtype = u16::from_le_bytes([flash_data[flash_offset], flash_data[flash_offset+1]]);
-            let len = u16::from_le_bytes([flash_data[flash_offset+2], flash_data[flash_offset+3]]) as usize;
-            let nxt = u32::from_le_bytes([flash_data[flash_offset+4], flash_data[flash_offset+5], flash_data[flash_offset+6], flash_data[flash_offset+7]]);
-            // Copy the full 520-byte record (header + up to 512 payload) contiguously.
-            let block = 520usize;
-            if flash_offset + block > flash_data.len() { break; }
-            if sram_offset + block > sram_data.len() { break; }
-            sram_data[sram_offset..sram_offset+block].copy_from_slice(&flash_data[flash_offset..flash_offset+block]);
-            count += 1;
-            sram_offset += block;
-            let _ = len;
-            if nxt == 0 || nxt == addr { break; }
-            addr = nxt;
-        }
-        println!("[BOOT] DMA'd {} boot-script records ({} B) into SRAM at {:#x}", count, count as usize * 520, script_sram_base);
-    }
+    // NOTE: previously we pre-loaded the raw AT45 boot-script records into SRAM
+    // at 0x80010000 (an HLE shortcut for the old stage-3 reimplementation).
+    // In the LLE boot, imageB reads and processes the boot script itself via
+    // the real SPI1/FSB AT45 DMA and loads the next-stage code where it belongs,
+    // so pre-seeding 0x80010000 only corrupted the hand-off target. Removed.
     
     // Add all banks to memory
     let mut memory = Memory::new();
