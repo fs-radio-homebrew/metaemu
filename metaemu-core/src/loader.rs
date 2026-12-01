@@ -100,7 +100,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
         (0xB000_0000, 0x0200_0000, "ddr_b0000000"), // 32 MiB SDRAM (LZO buffer reaches 0xB0BD9D0C)
-        (0xE000_0000, 0x0010_0000, "coremem_e0000000"),
+        (0xE000_0000, 0x0100_0000, "coremem_e0000000"),
     ];
     let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
     

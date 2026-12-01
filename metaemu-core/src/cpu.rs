@@ -170,6 +170,9 @@ pub struct MetaCpu {
     pending_cycles: u32,
     idle_skip_pause: u32,
     irq_selftest_done: bool,
+    /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
+    /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
+    bitbang_loop_count: u32,
     /// (pc, vector) of ROM calls, for HLE development (METAEMU_ROM_TRACE=1).
     pub rom_trace: Vec<(u32, u32)>,
     /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
@@ -310,6 +313,7 @@ impl MetaCpu {
             pending_cycles: 1,
             idle_skip_pause: 0,
             irq_selftest_done: false,
+            bitbang_loop_count: 0,
             rom_trace: Vec::new(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             hle_rom_enabled: true,
@@ -798,6 +802,25 @@ impl MetaCpu {
         }
         self.instruction_count += 1;
         self.cycle_count += self.pending_cycles as u64;
+
+        // WORKAROUND (LLE): imageB AT45 bit-bang loop at 0xE0000264-0xE000027C
+        // writes addr_reg (0x02000004) bit0 toggling 1/0 forever, waiting for
+        // hardware SPI that isn't emulated yet. After N iterations, force PC past
+        // the loop (0xE0000280) to let boot continue. Remove when SPI1/FSB DMA
+        // init is emulated.
+        if pc >= 0xE000_0264 && pc <= 0xE000_027C {
+            self.bitbang_loop_count += 1;
+            if self.bitbang_loop_count >= 500 {
+                self.bitbang_loop_count = 0;
+                self.threads[t].regs.pc = 0xE000_0280;
+                if env_on!("METAEMU_TRACE_HLE") {
+                    eprintln!("[WORKAROUND] force-exit AT45 bit-bang loop at insn={}", self.instruction_count);
+                }
+                return Ok(StopReason::None);
+            }
+        } else {
+            self.bitbang_loop_count = 0;
+        }
         if self.single_step {
             self.single_step = false;
             self.stop_reason = StopReason::SingleStep;
