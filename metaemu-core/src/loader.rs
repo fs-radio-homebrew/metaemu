@@ -257,7 +257,8 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         ));
     }
     
-    // Give CoreMemPort access to RAM banks for boot script data
+    // Give CoreMemPort access to all RAM banks
+    let memory_snapshot: Vec<(u32, u32, Vec<u8>)> = memory.regions().filter_map(|r| r.data.as_ref().map(|d| (r.base, r.size, d.clone()))).collect();
     for p in &peripherals {
         let mut pl = p.lock().unwrap();
         if pl.name() == "core-memory port" {
@@ -268,6 +269,23 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
                 if let Some(ddr) = &ddr_bank {
                     core_mem.add_ram(Arc::new(Mutex::new(ddr.clone())), 0xB000_0000, 0x0200_0000);
                 }
+                // Add all RAM regions for complete phys_addr coverage
+                for (base, size, data) in &memory_snapshot {
+                    if *base != 0x8001_0000 && *base != 0xB000_0000 {
+                        core_mem.add_ram(Arc::new(Mutex::new(data.clone())), *base, *size);
+                    }
+                }
+                // Fallback: direct memory read for any phys_addr (handles descriptor mirror, ROM, etc.)
+                let snapshot = memory_snapshot.clone();
+                core_mem.set_read_phys(Arc::new(move |addr: u32| {
+                    for (base, size, data) in &snapshot {
+                        if *base <= addr && addr + 4 <= *base + *size {
+                            let off = (addr - *base) as usize;
+                            return u32::from_le_bytes([data[off], data[off+1], data[off+2], data[off+3]]);
+                        }
+                    }
+                    0
+                }));
             }
         }
     }

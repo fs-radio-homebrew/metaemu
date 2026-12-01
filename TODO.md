@@ -20,8 +20,17 @@
 - [ ] Implement the MCP controller protocol only after identifying its data
       format; do not synthesize serial or panel data to force boot.
 
+## Other improvements
+- [ ] implement route to audio output of windows / linux
+- [ ] implement reading an mp3 to emulate radio fm/dab
 
-Implementation of new core:
+
+- [ ] switch to a new git branch and try strict LLE (low level emulator) instead of HLE
+
+- [ ] implement DFU boot mode just for fun
+
+
+## Implementation of new core
 - static analysis of core to extend the Architecture Technical Manual
 - implementation into cpu.rs platform.rs
 
@@ -33,11 +42,3 @@ Implementation of new core:
       - save <nnnn>.json
       (`metaemu-skinmap`, see `metaemu/metaemu-skinmap/README.md`)
 
-
-- [ ] implement route to audio output of windows / linux
-- [ ] implement reading an mp3 to emulate radio fm/dab
-
-
-- [ ] switch to a new git branch and try strict LLE (low level emulator) instead of HLE
-
-- [ ] implement DFU boot mode just for fun

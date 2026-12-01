@@ -23,77 +23,93 @@ pub struct CoreMemPort {
     ram_size: u32,
     /// Additional RAM banks
     extra_rams: Vec<(Arc<Mutex<Vec<u8>>>, u32, u32)>, // (data, base, size)
+    /// Callback per lettura indirizzi fisici arbitrari (fallback per bank non mappati)
+    read_phys: Option<Arc<dyn Fn(u32) -> u32 + Send + Sync>>,
 }
+
 impl CoreMemPort {
-    pub fn new(base: u32) -> Self { Self { base, ctrl: 0, addr: 0, data: 0, ram: None, ram_base: 0, ram_size: 0, extra_rams: Vec::new() } }
+    pub fn new(base: u32) -> Self { Self { base, ctrl: 0, addr: 0, data: 0, ram: None, ram_base: 0, ram_size: 0, extra_rams: Vec::new(), read_phys: None } }
     pub fn set_ram(&mut self, ram: Arc<Mutex<Vec<u8>>>) { self.ram = Some(ram); }
-    pub fn add_ram(&mut self, ram: Arc<Mutex<Vec<u8>>>, base: u32, size: u32) {
-        self.extra_rams.push((ram, base, size));
-    }
+    pub fn add_ram(&mut self, ram: Arc<Mutex<Vec<u8>>>, base: u32, size: u32) { self.extra_rams.push((ram, base, size)); }
+    pub fn set_read_phys(&mut self, f: Arc<dyn Fn(u32) -> u32 + Send + Sync>) { self.read_phys = Some(f); }
+
     fn window(&self) -> u32 { 0x8000_0000 + (((self.ctrl >> 20) & 0xFF).wrapping_sub(0x10) << 16) + self.addr }
-    fn fetch_data(&mut self) {
-        // The core-mem port maps: phys_addr = 0x8000_0000 + (bank - 0x10) * 0x10000 + word_addr * 4
-        // where bank = (ctrl >> 20) & 0xFF, word_addr = (ctrl >> 2) & 0x3FFF
-        let bank = ((self.ctrl >> 20) & 0xFF) as u32;
-        let word_addr = ((self.ctrl >> 2) & 0x3FFF) as u32;
-        let phys_addr = 0x8000_0000 + (bank.wrapping_sub(0x10) << 16) + (word_addr << 2);
-        
-        // Try primary RAM
-        if let Some(ram) = &self.ram {
-            if self.ram_base <= phys_addr && phys_addr + 4 <= self.ram_base + self.ram_size {
-                let offset = (phys_addr - self.ram_base) as usize;
-                let ram = ram.lock().unwrap();
-                if offset + 4 <= ram.len() {
-                    self.data = u32::from_le_bytes([
-                        ram[offset],
-                        ram[offset + 1],
-                        ram[offset + 2],
-                        ram[offset + 3],
-                    ]);
-                    return;
-                }
+
+    /// Traduzione bank/word_addr -> phys_addr (replica hardwired del controller).
+    /// Derivata da osservazione firmware: bank=0x11 -> SRAM 0x8001_0000.
+    fn translate_addr(&self, bank: u32, word_addr: u32) -> Option<u32> {
+        match bank {
+            0x11 => Some(0x8001_0000 + (word_addr << 2)),           // SRAM bank 1
+            0x10 => Some(0x8000_0000 + (word_addr << 2)),           // SRAM bank 0 (se usato)
+            0x04 | 0x14 => Some(0x0400_0000 + (word_addr << 2)),    // Coremem region (0x0400_0000 / 0xE000_0000)
+            0xB0..=0xBF => Some(0xB000_0000 + ((bank - 0xB0) << 16) + (word_addr << 2)), // DDR banks
+            _ => {
+                // Fallback: formula generica 0x8000_0000 + (bank-0x10)*64KB
+                let base = 0x8000_0000u32.wrapping_add((bank.wrapping_sub(0x10) << 16));
+                Some(base.wrapping_add(word_addr << 2))
             }
         }
-        // Try extra RAM banks
-        for (ram, base, size) in &self.extra_rams {
-            if *base <= phys_addr && phys_addr + 4 <= *base + *size {
-                let offset = (phys_addr - *base) as usize;
-                let ram = ram.lock().unwrap();
-                if offset + 4 <= ram.len() {
-                    self.data = u32::from_le_bytes([
-                        ram[offset],
-                        ram[offset + 1],
-                        ram[offset + 2],
-                        ram[offset + 3],
-                    ]);
-                    return;
+    }
+
+    fn fetch_data(&mut self) {
+        let bank = ((self.ctrl >> 20) & 0xFF) as u32;
+        let word_addr = ((self.ctrl >> 2) & 0x3FFF) as u32;
+
+        if trace_mmio() {
+            eprintln!("[COREMEM] fetch: ctrl={:#010x} bank={:#04x} word_addr={:#06x}", self.ctrl, bank, word_addr);
+        }
+
+        if let Some(phys_addr) = self.translate_addr(bank, word_addr) {
+            // Try primary RAM
+            if let Some(ram) = &self.ram {
+                if self.ram_base <= phys_addr && phys_addr + 4 <= self.ram_base + self.ram_size {
+                    let offset = (phys_addr - self.ram_base) as usize;
+                    let ram = ram.lock().unwrap();
+                    if offset + 4 <= ram.len() {
+                        self.data = u32::from_le_bytes([ram[offset], ram[offset+1], ram[offset+2], ram[offset+3]]);
+                        if trace_mmio() { eprintln!("[COREMEM] hit primary: phys={:#010x} val={:#010x}", phys_addr, self.data); }
+                        return;
+                    }
                 }
+            }
+            // Try extra RAM banks
+            for (ram, base, size) in &self.extra_rams {
+                if *base <= phys_addr && phys_addr + 4 <= *base + *size {
+                    let offset = (phys_addr - *base) as usize;
+                    let ram = ram.lock().unwrap();
+                    if offset + 4 <= ram.len() {
+                        self.data = u32::from_le_bytes([ram[offset], ram[offset+1], ram[offset+2], ram[offset+3]]);
+                        if trace_mmio() { eprintln!("[COREMEM] hit extra: phys={:#010x} val={:#010x}", phys_addr, self.data); }
+                        return;
+                    }
+                }
+            }
+            // Fallback: direct memory read callback
+            if let Some(read_fn) = &self.read_phys {
+                self.data = read_fn(phys_addr);
+                if trace_mmio() { eprintln!("[COREMEM] hit callback: phys={:#010x} val={:#010x}", phys_addr, self.data); }
+                return;
             }
         }
         self.data = 0;
+        if trace_mmio() { eprintln!("[COREMEM] miss: bank={:#04x} word_addr={:#06x}", bank, word_addr); }
     }
 }
+
 impl Peripheral for CoreMemPort {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = (addr - self.base) as usize;
-        // Handle both descriptor mirror (0x000-0x0FF) and core-mem port (0x300-0x3FF)
         let port_o = if o >= 0x300 && o < 0x400 { o - 0x300 } else { o };
         Ok(match port_o {
             0x08 => {
-                // Data window: auto-increment address after read
                 let v = self.data;
                 self.addr = (self.addr + 4) & 0x3FFFC;
-                // Fetch next word from RAM if ctrl points to valid memory
                 self.fetch_data();
                 v
             }
-            0x18 => 1, // ready (always ready in our model)
+            0x18 => 1, // ready
             0x10 => self.ctrl,
-            // Descriptor mirror at 0x000-0x07F (first 128 bytes of boot descriptor)
-            0x00..=0x7F => {
-                // Return zero for unimplemented descriptor fields
-                0
-            }
+            0x00..=0x7F => 0, // descriptor mirror (unimplemented)
             _ => 0,
         })
     }
@@ -106,7 +122,6 @@ impl Peripheral for CoreMemPort {
                 if trace_mmio() { eprintln!("[MMIO] coremem ctrl <- {val:08x}"); }
                 self.ctrl = val;
                 self.addr = val & 0x3FFFC;
-                // On ctrl write (setting bank/addr), fetch the first data word
                 self.fetch_data();
             }
             _ => {}
@@ -115,7 +130,7 @@ impl Peripheral for CoreMemPort {
     }
     fn name(&self) -> &str { "core-memory port" }
     fn base_addr(&self) -> u32 { self.base }
-    fn size(&self) -> u32 { 0x1000 } // 0x04830000..0x04830FFF (descriptor mirror + port at 0x300)
+    fn size(&self) -> u32 { 0x1000 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
