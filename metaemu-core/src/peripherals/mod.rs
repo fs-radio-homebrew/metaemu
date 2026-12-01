@@ -25,6 +25,7 @@ mod meos_thread;
 mod scheduler_kick;
 pub mod coremem_port;
 mod at45_flash;
+mod adc;
 
 pub use uart::*;
 pub use display::*;
@@ -48,6 +49,7 @@ pub use meos_thread::*;
 pub use scheduler_kick::*;
 pub use coremem_port::*;
 pub use at45_flash::*;
+pub use adc::*;
 
 use crate::memory::MemRegion;
 use std::sync::{Arc, Mutex};
@@ -150,6 +152,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
             at45.set_irq_share(irq_share.clone());
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
+        Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
     ];
     
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
@@ -187,6 +190,7 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
             at45.set_irq_share(irq_share.clone());
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
+        Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
     ];
     
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
