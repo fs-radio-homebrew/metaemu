@@ -935,6 +935,19 @@ impl MetaCpu {
         // Cycle-accurate: advance TXTIMER by the previous instruction's cost.
         let cpi = self.pending_cycles.max(1);
         self.advance_timers(cpi);
+        // Strada 1: model the hardware timer tick that drives the MEOS scheduler.
+        // The kernel's re-arming init state machine (Gap B) must be dispatched once
+        // per timer tick; without a periodic trigger the idle loop (0x80020750 /
+        // stage3 0xE0003A68) spins forever. METAEMU_TIMER_TICK=N fires the per-thread
+        // timer trigger (TXSTATI bit0) every N cycles on the active thread, letting
+        // the firmware's own scheduler dispatch the ready task.
+        if let Some(v) = env_val!("METAEMU_TIMER_TICK") {
+            let period: u64 = v.parse().unwrap_or(1000);
+            if self.instruction_count % period == 0 {
+                let t = self.active_thread as usize;
+                self.threads[t].regs.tr[2] |= 1;
+            }
+        }
     }
     fn advance_timers(&mut self, us: u32) {
         for t in self.threads.iter_mut().filter(|t| t.running) {
