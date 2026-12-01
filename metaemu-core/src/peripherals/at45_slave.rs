@@ -1,3 +1,5 @@
+//! AT45 DataFlash SPI slave responder translating SPI command/address frames into 528-byte page data bytes.
+
 pub struct At45Slave;
 
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};

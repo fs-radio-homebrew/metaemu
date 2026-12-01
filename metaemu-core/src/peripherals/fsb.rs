@@ -1,3 +1,5 @@
+//! Frontier Silicon Bus (FSB) / DMA engine handling channel setup, status flags, and SPI1/AT45 transfers.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use crate::peripherals::spi1::Spi1Bus;
 use crate::peripherals::{SystemIrqController, At45Slave};

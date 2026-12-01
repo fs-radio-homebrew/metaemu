@@ -1,3 +1,5 @@
+//! FSB message framing helper and shared-engine wrapper exposing FSB bus access to the peripheral bus.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral, fsb_type_name, FsbEngine};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

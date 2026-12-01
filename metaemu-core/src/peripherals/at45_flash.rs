@@ -1,3 +1,5 @@
+//! AT45 DataFlash controller (528-byte page mode, AT45DB521/528) for flash storage reads and status polling.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

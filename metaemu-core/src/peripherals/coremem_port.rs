@@ -1,3 +1,5 @@
+//! Core-memory port window used to transfer words/descriptors into META core memory and poll readiness.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

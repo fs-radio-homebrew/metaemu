@@ -1,3 +1,5 @@
+//! 64-pin GPIO controller providing bit-set, clear, and read registers across two 32-bit pin banks.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

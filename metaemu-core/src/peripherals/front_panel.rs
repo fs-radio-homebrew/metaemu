@@ -1,3 +1,5 @@
+//! Front-panel serial/OLED/key-matrix peripheral managing display data lanes and panel button/input state.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

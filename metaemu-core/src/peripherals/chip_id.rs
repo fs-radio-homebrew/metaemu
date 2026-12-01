@@ -1,3 +1,5 @@
+//! Chorus 3 chip ID and revision register block read during OS/firmware hardware identification.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

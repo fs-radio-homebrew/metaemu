@@ -1,3 +1,5 @@
+//! Stub peripheral for interrupt self-test register probes during hardware/IRQ bring-up.
+
 pub struct IrqSelfTest;
 
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};

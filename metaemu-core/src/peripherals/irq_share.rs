@@ -1,3 +1,5 @@
+//! Shared MMIO wrapper forwarding bus accesses to SystemIrqController across peripheral mappings.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral, SystemIrqController};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

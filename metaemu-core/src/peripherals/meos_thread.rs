@@ -1,3 +1,5 @@
+//! MEOS thread return-address/context helper registers observed during critical-section and thread handling.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

@@ -1,3 +1,5 @@
+//! SPI1 master controller and shared bus FIFO/count state used for PIO and DMA serial transfers.
+
 
 /// SPI1 shared state: programmed receive count (master +0x04 = count-1) and
 /// the RX FIFO filled by the slave while CS is low; drained by RX DMA and by

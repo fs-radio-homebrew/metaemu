@@ -1,3 +1,5 @@
+//! MCP/DSP host port providing indirect register/memory access between the META core and DSP/MCP.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

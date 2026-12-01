@@ -1,3 +1,5 @@
+//! UART serial peripheral modeling transmit/receive data, status, baud, and control registers.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

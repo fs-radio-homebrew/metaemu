@@ -1,3 +1,5 @@
+//! Indirect function-pointer table peripheral used by firmware to register and resolve runtime callbacks.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use std::collections::HashMap;
 use log::{debug, trace, warn};

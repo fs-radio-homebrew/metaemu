@@ -1,3 +1,5 @@
+//! Hardware timer peripheral providing counter/reload/control registers for delays and periodic ticks.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

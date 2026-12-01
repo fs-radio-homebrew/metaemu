@@ -1,3 +1,5 @@
+//! Basic interrupt controller tracking registered handlers, pending bits, and enabled interrupt masks.
+
 use std::collections::HashMap;
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};

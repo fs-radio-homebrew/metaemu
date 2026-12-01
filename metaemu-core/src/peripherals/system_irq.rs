@@ -1,3 +1,5 @@
+//! 128-source system interrupt controller managing pending, level-triggered, enabled, and routed IRQs.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use std::collections::HashMap;
 use log::{debug, trace, warn};

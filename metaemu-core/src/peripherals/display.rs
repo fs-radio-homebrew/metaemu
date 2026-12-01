@@ -1,3 +1,5 @@
+//! Front-panel OLED display controller (128x64 1bpp framebuffer) handling command sequences and pixel state.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

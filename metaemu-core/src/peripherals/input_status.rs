@@ -1,3 +1,5 @@
+//! Multi-line status/input register bank polled by firmware for hardware line/pin states.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

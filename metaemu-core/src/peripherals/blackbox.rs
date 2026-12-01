@@ -1,3 +1,5 @@
+//! Opt-in diagnostic/workaround peripheral to unblock boot-flag checks during early firmware bring-up.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};

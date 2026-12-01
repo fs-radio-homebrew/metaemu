@@ -1,3 +1,5 @@
+//! Scheduler kick/notification MMIO sink triggered on task/context transitions.
+
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};
