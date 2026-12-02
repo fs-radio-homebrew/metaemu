@@ -298,16 +298,22 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
     // Threads 1-3 (T1..T3): hardware threads exist but are halted until kicked.
-    // They need stack pointers and PC set for when the kernel kicks them.
+    // They need stack pointers and a valid PC: the MEOS context switch restores
+    // PC from the thread context, so a zero PC makes the kernel jump to 0x0.
+    // Park them on a "spin forever" loop (B .) in core memory.
+    const IDLE_PC: u32 = 0xE00F_F000;
     for t in 1..4 {
         cpu.threads[t].running = true;
         cpu.threads[t].halted = true;
         cpu.threads[t].regs.a0[0] = 0xE001_B000 + (t as u32) * 0x1000; // T1=E001C000, T2=E001D000, T3=E001E000
         cpu.threads[t].regs.a0[1] = 0; // A0FrP
         cpu.threads[t].regs.a1[0] = 0; // A1GbP
+        cpu.threads[t].regs.pc = IDLE_PC; // park on B .
         cpu.threads[t].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
     }
 
+    // Park code for T1..T3: "B ." (branch to self).
+    let _ = cpu.memory.write32(IDLE_PC, 0xA0FF_FFFE);
     cpu.active_thread = 0;
     cpu.set_boot_stage(BootStage::Stage2Load);
     cpu.set_boot_stage(BootStage::Stage2Load);
