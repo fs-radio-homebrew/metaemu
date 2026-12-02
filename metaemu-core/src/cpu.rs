@@ -178,6 +178,8 @@ pub struct MetaCpu {
     /// BOOT_TRACE known-function entry logger state.
     bootfn_last_name: Option<String>,
     bootfn_last: u64,
+    /// KERNEL_HANDOFF fired once.
+    kernel_handoff_done: bool,
     /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
     /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
     bitbang_loop_count: u32,
@@ -334,6 +336,7 @@ impl MetaCpu {
             lzo_last: 0,
             bootfn_last_name: None,
             bootfn_last: 0,
+            kernel_handoff_done: false,
             bitbang_loop_count: 0,
             rom_trace: Vec::new(),
             meos_task_control,
@@ -661,6 +664,24 @@ impl MetaCpu {
                     self.bootfn_last_name = Some(name.to_string());
                     self.bootfn_last = self.instruction_count;
                 }
+            }
+            // KERNEL_HANDOFF: the s3init state machine (0xE0003A68) polls a kernel
+            // status (D1.0 == 0x46/0x48/0x42) that is produced by the MEOS kernel
+            // (entry FUN_b0375274 @ 0xB0375274). Force the s3init->kernel hand-off:
+            // set up a C ABI call to the kernel entry so it initialises the scheduler,
+            // timer list and threads, which then sets the polled status.
+            if env_on!("METAEMU_KERNEL_HANDOFF") && !self.kernel_handoff_done
+                && pc == 0xE000_3A68 && self.lzo_seen {
+                self.kernel_handoff_done = true;
+                let t = self.active_thread as usize;
+                // C ABI: return address in D1RtP, stack in A0StP, args in D1Ar1/D0Ar2.
+                self.threads[t].regs.d1[4] = 0xE000_0010;   // D1RtP: return to load base
+                self.threads[t].regs.a0[0] = 0xE001_B000;   // A0StP: stack
+                self.threads[t].regs.d1[3] = 0xE00F_0000;   // D1Ar1: boot descriptor
+                self.threads[t].regs.d0[3] = 0;             // D0Ar2: boot flags
+                self.threads[t].regs.pc = 0xB037_5274;       // kernel entry
+                eprintln!("[KERNEL_HANDOFF] T{} -> kernel entry 0xB0375274 (ret 0xE0000010)", t);
+                return Ok(StopReason::None);
             }
         }
         // Hack: skip kernel wait call in poll loop handler (b03b72fc CALLR to 0x8003ad84)
