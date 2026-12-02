@@ -109,21 +109,6 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let e0000_off = 0; // 0xE0000000 is the base of this bank
     banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
 
-    // KERNEL_IMAGE: the MEOS kernel (189 KB @ 0x80010000) is a separate flash
-    // partition from the boot chain. The flash chain only loads ~1.5 KB of stage-3
-    // init at 0x80010000; the full kernel (with the "D!RA" marker) is loaded by
-    // the bootloader from its own partition. METAEMU_KERNEL_IMAGE points to the
-    // authoritative kernel image (dump/kernel_0037/kernel.bin). This is the real
-    // kernel binary, not an HLE shortcut.
-    if let Ok(kpath) = std::env::var("METAEMU_KERNEL_IMAGE") {
-        if let Ok(kdata) = std::fs::read(&kpath) {
-            let sram_idx = BANKS.iter().position(|b| b.0 == 0x8001_0000).unwrap();
-            let n = kdata.len().min(banks[sram_idx].len());
-            banks[sram_idx][0..n].copy_from_slice(&kdata[..n]);
-            println!("[BOOT] loaded MEOS kernel image ({} B) @ 0x80010000", n);
-        }
-    }
-
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
     // The ROM hands stage2 (and, via stage2, image B) a pointer in D1Ar1 to
     // the descriptor of the boot device it booted from. Image B copies 0x100 B
