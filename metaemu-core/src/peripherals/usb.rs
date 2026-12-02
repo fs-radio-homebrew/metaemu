@@ -423,6 +423,14 @@ impl Peripheral for UsbDevice {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let offset = (addr - self.base) as usize;
         if offset + 4 <= self.regs.len() {
+            // Register 662 (offset 0xA58) mirrors the DFU status register (offset 0x54)
+            if offset == 0xA58 {
+                let offset = reg::USB_DFU_STATUS as usize;
+                return Ok(u32::from_le_bytes([
+                    self.regs[offset], self.regs[offset+1], 
+                    self.regs[offset+2], self.regs[offset+3]
+                ]));
+            }
             Ok(u32::from_le_bytes([
                 self.regs[offset], self.regs[offset+1], 
                 self.regs[offset+2], self.regs[offset+3]

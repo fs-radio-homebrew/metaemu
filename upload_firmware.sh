@@ -1,0 +1,1 @@
+METAEMU_BOOT_IMAGE=A METAEMU_USB_HOST=1 METAEMU_USB_FIRMWARE=./metaemu-isutool/test.dfu ./target/release/metaemu-cli run-flash --flash "../dump/Roberts istream2 at45db 528 22nov24.BIN" -m 500000000
