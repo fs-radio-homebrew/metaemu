@@ -437,3 +437,311 @@ impl Peripheral for UsbDevice {
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
     fn dma_complete(&mut self, _job: &crate::peripherals::DmaJob) {}
 }
+
+// ============================================================================
+// USB Host Simulator
+// ============================================================================
+
+/// USB Host simulator that drives the device controller through
+/// enumeration and DFU operations.
+///
+/// The host is enabled via METAEMU_USB_HOST=1 environment variable.
+/// It simulates a USB host connecting to the device, performing
+/// standard enumeration, and then driving DFU class requests.
+pub struct UsbHost {
+    /// Base address of the USB device controller
+    device_base: u32,
+    /// Current host state
+    state: HostState,
+    /// Current request being processed
+    current_request: Option<HostRequest>,
+    /// Bytes transferred in current request
+    bytes_transferred: usize,
+    /// Device address assigned by host
+    device_address: u8,
+    /// Configuration value set by host
+    config_value: u8,
+    /// DFU block number for DNLOAD/UPLOAD
+    dfu_block_num: u16,
+    /// Firmware data to upload (for DNLOAD)
+    firmware_data: Vec<u8>,
+    /// Step counter for multi-step requests
+    step: u8,
+    /// Delay between host actions (in emulated cycles)
+    delay_counter: u32,
+    /// Whether host is enabled
+    enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HostState {
+    Disconnected,
+    Reset,
+    WaitResetRecovery,
+    GetDeviceDescriptor,
+    SetAddress,
+    GetConfigDescriptor,
+    SetConfiguration,
+    GetStringDescriptors,
+    DfuGetStatus,
+    DfuDownload,
+    DfuUpload,
+    DfuManifest,
+    Idle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HostRequest {
+    GetDescriptor(u8, u8, u16),  // desc_type, desc_index, max_len
+    SetAddress(u8),
+    SetConfiguration(u8),
+    DfuRequest(u8, u16, u16, u16), // bRequest, wValue, wIndex, wLength
+    ControlTransfer(u8, u8, u16, u16, u16), // bmRequest, bRequest, wValue, wIndex, wLength
+}
+
+impl UsbHost {
+    pub fn new(device_base: u32, firmware_path: Option<PathBuf>) -> Self {
+        let firmware_data = if let Some(path) = firmware_path {
+            fs::read(&path).unwrap_or_default()
+        } else {
+            // Default test firmware: minimal DFU file
+            vec![0x44, 0x46, 0x55, 0x01] // "DFU" magic + version
+        };
+        
+        Self {
+            device_base,
+            state: HostState::Disconnected,
+            current_request: None,
+            bytes_transferred: 0,
+            device_address: 0,
+            config_value: 0,
+            dfu_block_num: 0,
+            firmware_data,
+            step: 0,
+            delay_counter: 0,
+            enabled: std::env::var("METAEMU_USB_HOST").is_ok(),
+        }
+    }
+    
+    /// Check if host is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+    
+    /// Run one step of the host state machine
+    /// Returns true if host made progress
+    pub fn step(&mut self, device: &mut UsbDevice) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        
+        // Add some delay between host actions
+        if self.delay_counter > 0 {
+            self.delay_counter -= 1;
+            return false;
+        }
+        
+        match self.state {
+            HostState::Disconnected => {
+                // Check if device is attached
+                let ctrl_offset = reg::USB_CTRL as usize;
+                if ctrl_offset + 4 <= device.regs.len() {
+                    let ctrl = u32::from_le_bytes([
+                        device.regs[ctrl_offset],
+                        device.regs[ctrl_offset + 1],
+                        device.regs[ctrl_offset + 2],
+                        device.regs[ctrl_offset + 3],
+                    ]);
+                    if ctrl & 0x1 != 0 {
+                        eprintln!("[USB HOST] Device attached, initiating reset");
+                        self.state = HostState::Reset;
+                        self.delay_counter = 100; // Reset duration
+                    }
+                }
+            }
+            HostState::Reset => {
+                // Simulate USB bus reset: device should go to Default state
+                eprintln!("[USB HOST] Bus reset complete, device in Default state");
+                device.state = UsbState::Default;
+                device.device_address = 0;
+                self.state = HostState::WaitResetRecovery;
+                self.delay_counter = 50;
+            }
+            HostState::WaitResetRecovery => {
+                // Wait for device to recover from reset
+                self.state = HostState::GetDeviceDescriptor;
+                self.delay_counter = 10;
+            }
+            HostState::GetDeviceDescriptor => {
+                // Request device descriptor (first 8 bytes to get max packet size)
+                self.current_request = Some(HostRequest::GetDescriptor(0x01, 0x00, 8));
+                self.step = 0;
+                self.state = HostState::SetAddress;
+            }
+            HostState::SetAddress => {
+                // Assign device address 1
+                self.current_request = Some(HostRequest::SetAddress(1));
+                self.device_address = 1;
+                self.step = 0;
+                self.state = HostState::GetConfigDescriptor;
+                self.delay_counter = 10;
+            }
+            HostState::GetConfigDescriptor => {
+                // Get full configuration descriptor
+                self.current_request = Some(HostRequest::GetDescriptor(0x02, 0x00, 256));
+                self.step = 0;
+                self.state = HostState::SetConfiguration;
+                self.delay_counter = 10;
+            }
+            HostState::SetConfiguration => {
+                self.current_request = Some(HostRequest::SetConfiguration(1));
+                self.config_value = 1;
+                self.step = 0;
+                self.state = HostState::GetStringDescriptors;
+                self.delay_counter = 10;
+            }
+            HostState::GetStringDescriptors => {
+                // Get string descriptors (langid, manufacturer, product, serial, interface)
+                for i in 0..5 {
+                    self.current_request = Some(HostRequest::GetDescriptor(0x03, i, 256));
+                    self.step = 0;
+                    // Process immediately for simplicity
+                    self.process_request(device);
+                }
+                self.state = HostState::DfuGetStatus;
+                self.delay_counter = 10;
+            }
+            HostState::DfuGetStatus => {
+                // Start DFU operations: GET_STATUS
+                self.current_request = Some(HostRequest::ControlTransfer(
+                    0xA1, 0x03, 0x0000, 0x0000, 0x0006 // Class IN, DFU_GETSTATUS
+                ));
+                self.step = 0;
+                self.state = HostState::DfuDownload;
+                self.delay_counter = 10;
+            }
+            HostState::DfuDownload => {
+                // Perform DFU_DNLOAD with test firmware
+                let chunk_size = 2048.min(self.firmware_data.len());
+                self.current_request = Some(HostRequest::ControlTransfer(
+                    0x21, 0x01, self.dfu_block_num, 0x0000, chunk_size as u16
+                ));
+                self.step = 0;
+                if self.dfu_block_num == 0 {
+                    // Send first block
+                }
+                self.dfu_block_num += 1;
+                if (self.dfu_block_num as usize * 2048) >= self.firmware_data.len() {
+                    self.state = HostState::DfuManifest;
+                }
+                self.delay_counter = 50;
+            }
+            HostState::DfuManifest => {
+                // Send zero-length DFU_DNLOAD to signal end of download
+                self.current_request = Some(HostRequest::ControlTransfer(
+                    0x21, 0x01, 0x0000, 0x0000, 0x0000
+                ));
+                self.step = 0;
+                self.state = HostState::Idle;
+                self.delay_counter = 100;
+            }
+            HostState::Idle => {
+                // Periodically poll DFU status
+                if self.delay_counter == 0 {
+                    self.current_request = Some(HostRequest::ControlTransfer(
+                        0xA1, 0x03, 0x0000, 0x0000, 0x0006
+                    ));
+                    self.step = 0;
+                    self.delay_counter = 1000;
+                }
+            }
+            HostState::DfuUpload => {
+                // Handle DFU upload (device to host)
+                self.current_request = Some(HostRequest::ControlTransfer(
+                    0xA1, 0x02, self.dfu_block_num, 0x0000, 2048
+                ));
+                self.step = 0;
+                self.dfu_block_num += 1;
+                self.delay_counter = 50;
+            }
+            HostState::DfuManifest => {
+                // DFU manifest phase - wait for device to complete
+                self.delay_counter = 1000;
+            }
+        }
+        
+        // Process current request if any
+        if let Some(req) = self.current_request {
+            self.process_request(device);
+            self.current_request = None;
+            return true;
+        }
+        
+        false
+    }
+    
+    /// Process a USB control request by writing to device registers
+    fn process_request(&mut self, device: &mut UsbDevice) {
+        if let Some(req) = self.current_request {
+            match req {
+                HostRequest::GetDescriptor(desc_type, desc_index, max_len) => {
+                    self.send_setup_packet(device, 0x80, 0x06,
+                        ((desc_type as u16) << 8) | desc_index as u16, 0, max_len);
+                    // Device will respond with descriptor data
+                    // For now, just trigger the device to prepare the response
+                    eprintln!("[USB HOST] GET_DESCRIPTOR type={:#04x} index={} len={}", desc_type, desc_index, max_len);
+                }
+                HostRequest::SetAddress(addr) => {
+                    self.send_setup_packet(device, 0x00, 0x05, addr as u16, 0, 0);
+                    eprintln!("[USB HOST] SET_ADDRESS {}", addr);
+                }
+                HostRequest::SetConfiguration(cfg) => {
+                    self.send_setup_packet(device, 0x00, 0x09, cfg as u16, 0, 0);
+                    eprintln!("[USB HOST] SET_CONFIGURATION {}", cfg);
+                }
+                HostRequest::ControlTransfer(bm_req, b_req, w_val, w_idx, w_len) => {
+                    self.send_setup_packet(device, bm_req, b_req, w_val, w_idx, w_len);
+                    eprintln!("[USB HOST] ControlTransfer bmReq={:#04x} bReq={:#04x} wVal={:#06x} wIdx={:#06x} wLen={}", 
+                        bm_req, b_req, w_val, w_idx, w_len);
+                }
+                _ => {}
+            }
+        }
+    }
+    
+    /// Send a SETUP packet to the device's EP0
+    fn send_setup_packet(&self, device: &mut UsbDevice, bm_request: u8, b_request: u8, 
+                         w_value: u16, w_index: u16, w_length: u16) {
+        let setup = [
+            bm_request,
+            b_request,
+            (w_value & 0xFF) as u8, (w_value >> 8) as u8,
+            (w_index & 0xFF) as u8, (w_index >> 8) as u8,
+            (w_length & 0xFF) as u8, (w_length >> 8) as u8,
+        ];
+        
+        // Write setup packet to device's EP0 buffer
+        // The device firmware polls EP0_CTRL for setup packet received
+        let ep0_ctrl_offset = reg::USB_EP0_CTRL as usize;
+        if ep0_ctrl_offset + 4 <= device.regs.len() {
+            // Set setup packet received flag (bit 15)
+            let mut ctrl = u32::from_le_bytes([
+                device.regs[ep0_ctrl_offset],
+                device.regs[ep0_ctrl_offset + 1],
+                device.regs[ep0_ctrl_offset + 2],
+                device.regs[ep0_ctrl_offset + 3],
+            ]);
+            ctrl |= 0x8000; // Setup packet received
+            device.regs[ep0_ctrl_offset..ep0_ctrl_offset+4].copy_from_slice(&ctrl.to_le_bytes());
+        }
+        
+        // Write setup data to EP0 buffer
+        let ep0_buf_offset = reg::USB_EP0_BUF as usize;
+        if ep0_buf_offset + 8 <= device.regs.len() {
+            device.regs[ep0_buf_offset..ep0_buf_offset+8].copy_from_slice(&setup);
+        }
+        
+        // Also call device's process_setup to generate response
+        device.process_setup(&setup);
+    }
+}
