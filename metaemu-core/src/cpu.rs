@@ -904,6 +904,8 @@ impl MetaCpu {
             // --- stage2 / imageB ---
             0xE000_0000 => "stage2 entry",
             0xE000_0084 => "stage2 dispatch",
+            0xE000_00a4 => "stage2 -> imageA DFU",
+            0xE000_00d0 => "stage2 -> imageB normal",
             0xE000_0108 => "stage2 memcpy",
             0xE003_0000 => "stage2 relocated",
             0xE000_00d4 => "imageB init",
