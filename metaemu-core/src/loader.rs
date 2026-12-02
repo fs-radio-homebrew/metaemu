@@ -307,7 +307,10 @@ if inject_vectors {
     cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
     cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode (imageA DFU = 0x10000)
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
-    cpu.threads[0].regs.d1[4] = 0;             // D1RtP = no return
+    // D1RtP: the ROM hands imageB the address of its .data load area; imageB
+    // uses it as the copy destination (A1.2 = D1RtP at 0xE0000130). With 0 the
+    // copy targets address 0 and imageB loops forever.
+    cpu.threads[0].regs.d1[4] = if image_a { 0 } else { 0xE000_1D88 };
     cpu.threads[0].regs.d1[5] = 0xE000_0000; // D1.5 = PIC load base (imageB reloc)
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
