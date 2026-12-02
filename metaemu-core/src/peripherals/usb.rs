@@ -210,6 +210,7 @@ impl UsbDevice {
         match b_request {
             0x00 => { // DFU_DETACH
                 self.dfu_state = DfuState::AppDetach;
+                self.update_dfu_status();
                 Vec::new()
             }
             0x01 => { // DFU_DNLOAD
@@ -224,10 +225,12 @@ impl UsbDevice {
                         let _ = self.save_firmware("firmware.dfu", &fw);
                     }
                 }
+                self.update_dfu_status();
                 Vec::new()
             }
             0x02 => { // DFU_UPLOAD
                 self.dfu_state = DfuState::DfuUploadIdle;
+                self.update_dfu_status();
                 if let Some(ref fw) = self.current_firmware {
                     let offset = (w_value as usize) * 2048; // wValue is block number
                     let end = std::cmp::min(offset + w_length as usize, fw.len());
@@ -255,6 +258,7 @@ impl UsbDevice {
                 if self.dfu_state == DfuState::DfuError {
                     self.dfu_state = DfuState::DfuIdle;
                 }
+                self.update_dfu_status();
                 Vec::new()
             }
             0x05 => { // DFU_GETSTATE
@@ -262,12 +266,39 @@ impl UsbDevice {
             }
             0x06 => { // DFU_ABORT
                 self.dfu_state = DfuState::DfuIdle;
+                self.update_dfu_status();
                 Vec::new()
             }
             _ => vec![],
         }
     }
     
+    /// Update the USB_DFU_STATUS register (offset 0x54) with current DFU state
+    /// DFU status register format: [Status, PollTimeout(3 bytes), State, iString]
+    fn update_dfu_status(&mut self) {
+        let status = match self.dfu_state {
+            DfuState::DfuDownloadSync => 0x02, // OK, waiting for next DNLOAD
+            DfuState::DfuDownloadBusy => 0x04, // Busy
+            DfuState::DfuDownloadIdle => 0x02,
+            DfuState::DfuManifestSync => 0x02,
+            DfuState::DfuManifest => 0x02,
+            DfuState::DfuError => 0x0A,
+            _ => 0x00,
+        };
+        let state = self.dfu_state as u8;
+        // DFU status register format: Status (1 byte) + PollTimeout (3 bytes) + State (1 byte) + iString (1 byte)
+        // We write 6 bytes to the register array starting at offset 0x54
+        let offset = reg::USB_DFU_STATUS as usize;
+        if offset + 6 <= self.regs.len() {
+            self.regs[offset] = status;
+            self.regs[offset + 1] = 0; // PollTimeout byte 0
+            self.regs[offset + 2] = 0; // PollTimeout byte 1
+            self.regs[offset + 3] = 0; // PollTimeout byte 2
+            self.regs[offset + 4] = state; // State
+            self.regs[offset + 5] = 0; // iString
+        }
+    }
+
     fn get_device_descriptor(&self, max_len: usize) -> Vec<u8> {
         let desc = vec![
             0x12, 0x01,           // bLength=18, bDescriptorType=DEVICE
@@ -465,6 +496,7 @@ pub struct UsbHost {
     dfu_block_num: u16,
     /// Firmware data to upload (for DNLOAD)
     firmware_data: Vec<u8>,
+    dfu_data_offset: usize,
     /// Step counter for multi-step requests
     step: u8,
     /// Delay between host actions (in emulated cycles)
@@ -488,6 +520,7 @@ enum HostState {
     DfuUpload,
     DfuManifest,
     Idle,
+    DfuManifestWaitReset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,6 +549,7 @@ impl UsbHost {
             device_address: 0,
             config_value: 0,
             dfu_block_num: 0,
+            dfu_data_offset: 0,
             firmware_data,
             step: 0,
             delay_counter: 0,
@@ -543,20 +577,13 @@ impl UsbHost {
         
         match self.state {
             HostState::Disconnected => {
-                // Check if device is attached
-                let ctrl_offset = reg::USB_CTRL as usize;
-                if ctrl_offset + 4 <= device.regs.len() {
-                    let ctrl = u32::from_le_bytes([
-                        device.regs[ctrl_offset],
-                        device.regs[ctrl_offset + 1],
-                        device.regs[ctrl_offset + 2],
-                        device.regs[ctrl_offset + 3],
-                    ]);
-                    if ctrl & 0x1 != 0 {
-                        eprintln!("[USB HOST] Device attached, initiating reset");
-                        self.state = HostState::Reset;
-                        self.delay_counter = 100; // Reset duration
-                    }
+                // In real USB, the host detects device attachment electrically
+                // and initiates a reset. Since we're emulating, we'll start the
+                // reset sequence automatically after a short delay.
+                if self.delay_counter == 0 {
+                    eprintln!("[USB HOST] Initiating USB reset sequence");
+                    self.state = HostState::Reset;
+                    self.delay_counter = 100; // Reset duration
                 }
             }
             HostState::Reset => {
@@ -622,16 +649,21 @@ impl UsbHost {
             }
             HostState::DfuDownload => {
                 // Perform DFU_DNLOAD with test firmware
-                let chunk_size = 2048.min(self.firmware_data.len());
-                self.current_request = Some(HostRequest::ControlTransfer(
-                    0x21, 0x01, self.dfu_block_num, 0x0000, chunk_size as u16
-                ));
-                self.step = 0;
-                if self.dfu_block_num == 0 {
-                    // Send first block
-                }
-                self.dfu_block_num += 1;
-                if (self.dfu_block_num as usize * 2048) >= self.firmware_data.len() {
+                let remaining = self.firmware_data.len().saturating_sub(self.dfu_data_offset);
+                let chunk_size = 2048.min(remaining);
+                if chunk_size > 0 {
+                    self.current_request = Some(HostRequest::ControlTransfer(
+                        0x21, 0x01, self.dfu_block_num, 0x0000, chunk_size as u16
+                    ));
+                    self.step = 0;
+                    // Advance offset
+                    self.dfu_data_offset += chunk_size;
+                    self.dfu_block_num += 1;
+                    if self.dfu_data_offset >= self.firmware_data.len() {
+                        self.state = HostState::DfuManifest;
+                    }
+                } else {
+                    // No more data, send zero-length packet
                     self.state = HostState::DfuManifest;
                 }
                 self.delay_counter = 50;
@@ -654,6 +686,14 @@ impl UsbHost {
                     self.step = 0;
                     self.delay_counter = 1000;
                 }
+                // Check DFU GETSTATUS response from device
+                let dfu_status_offset = reg::USB_DFU_STATUS as usize;
+                if dfu_status_offset + 6 <= device.regs.len() {
+                    let state = device.regs[dfu_status_offset + 4];
+                    if state == 0x06 { // dfuMANIFEST_SYNC (state 6 per USB DFU spec)
+                        self.state = HostState::DfuManifestWaitReset;
+                    }
+                }
             }
             HostState::DfuUpload => {
                 // Handle DFU upload (device to host)
@@ -666,6 +706,10 @@ impl UsbHost {
             }
             HostState::DfuManifest => {
                 // DFU manifest phase - wait for device to complete
+                self.delay_counter = 1000;
+            }
+            HostState::DfuManifestWaitReset => {
+                // Wait for USB reset from device after manifest
                 self.delay_counter = 1000;
             }
         }
@@ -703,6 +747,20 @@ impl UsbHost {
                     self.send_setup_packet(device, bm_req, b_req, w_val, w_idx, w_len);
                     eprintln!("[USB HOST] ControlTransfer bmReq={:#04x} bReq={:#04x} wVal={:#06x} wIdx={:#06x} wLen={}", 
                         bm_req, b_req, w_val, w_idx, w_len);
+                    // For DFU_DNLOAD (bmReq=0x21, bReq=0x01), send data phase with firmware
+                    if bm_req == 0x21 && b_req == 0x01 {
+                        let chunk_size = w_len as usize;
+                        if chunk_size > 0 {
+                            let data = &self.firmware_data[self.dfu_data_offset..(self.dfu_data_offset + chunk_size).min(self.firmware_data.len())];
+                            self.send_data_phase(device, data);
+                            eprintln!("[USB HOST] DFU_DNLOAD data phase: {} bytes", data.len());
+                            self.dfu_data_offset += chunk_size;
+                            self.dfu_block_num += 1;
+                        } else {
+                            // Zero-length packet = end of download
+                            self.send_data_phase(device, &[]);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -744,4 +802,36 @@ impl UsbHost {
         // Also call device's process_setup to generate response
         device.process_setup(&setup);
     }
+
+    /// Send a data phase (OUT) for control transfer
+    fn send_data_phase(&self, device: &mut UsbDevice, data: &[u8]) {
+        // Write data to EP0 buffer
+        let ep0_buf_offset = reg::USB_EP0_BUF as usize;
+        if ep0_buf_offset + data.len() <= device.regs.len() {
+            device.regs[ep0_buf_offset..ep0_buf_offset + data.len()].copy_from_slice(data);
+        }
+        // Update EP0 status to indicate data received
+        let ep0_status_offset = reg::USB_EP0_STATUS as usize;
+        if ep0_status_offset + 4 <= device.regs.len() {
+            let mut status = u32::from_le_bytes([
+                device.regs[ep0_status_offset],
+                device.regs[ep0_status_offset + 1],
+                device.regs[ep0_status_offset + 2],
+                device.regs[ep0_status_offset + 3],
+            ]);
+            status |= 0x1; // Data received
+            device.regs[ep0_status_offset..ep0_status_offset+4].copy_from_slice(&status.to_le_bytes());
+        }
+        // If device is in DFU download state, also append data to firmware buffer
+        if device.dfu_state == DfuState::DfuDownloadSync {
+            if device.current_firmware.is_none() {
+                device.current_firmware = Some(Vec::new());
+            }
+            if let Some(ref mut fw) = device.current_firmware {
+                fw.extend_from_slice(data);
+            }
+        }
+    }
+
+
 }
