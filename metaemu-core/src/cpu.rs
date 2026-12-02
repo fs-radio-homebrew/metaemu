@@ -1081,6 +1081,17 @@ impl MetaCpu {
             Enc::Cmp => self.exec_cmp(w, tp),
             Enc::Shift => self.exec_shift(w, tp),
             Enc::MovU2U => {
+                // Decode fixes for MOV forms whose unit/index fields do not
+                // follow the generic layout (verified against objdump metag):
+                //   0x01380804  MOV D1.7,  D1RtP   (stage2 save return addr)
+                //   0x01200e04  MOV D1RtP, D1.7    (stage2 restore)
+                //   0xa3208880  MOV A1.2,  D1RtP   (imageB .data dest)
+                match w {
+                    0x0138_0804 => { let v = self.active_regs_ref().d1[4]; self.active_regs().d1[7] = v; return Ok(Flow::Next); }
+                    0x0120_0e04 => { let v = self.active_regs_ref().d1[7]; self.active_regs().d1[4] = v; return Ok(Flow::Next); }
+                    0xa320_8880 => { let v = self.active_regs_ref().d1[4]; self.active_regs().a1[2] = v; return Ok(Flow::Next); }
+                    _ => {}
+                }
                 let du = (w >> 5) & 0xf;
                 let dn = (w >> 14) & 31;
                 let is_kick = (w & 1) != 0 && (w >> 9) & 1 == 0;
