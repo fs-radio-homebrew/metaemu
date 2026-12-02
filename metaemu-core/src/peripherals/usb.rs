@@ -412,6 +412,11 @@ impl UsbDevice {
         let ep0 = &mut self.endpoints[0];
         ep0.data = response;
     }
+
+    /// Seed the device with firmware so a host DFU_UPLOAD can read it back.
+    pub fn set_firmware(&mut self, firmware: Vec<u8>) {
+        self.current_firmware = Some(firmware);
+    }
 }
 
 impl Peripheral for UsbDevice {
@@ -524,6 +529,12 @@ pub struct UsbHost {
     manifest_wait_started: bool,
     /// For DfuManifestWaitReset: counts polls while waiting for manifest
     manifest_poll_count: u32,
+    /// Whether we're in upload mode (read firmware FROM the device)
+    upload_mode: bool,
+    /// Where to save firmware read from the device (upload)
+    upload_output_path: Option<PathBuf>,
+    /// Set once the transfer (download or upload) is finished.
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -542,6 +553,7 @@ enum HostState {
     DfuManifest,
     Idle,
     DfuManifestWaitReset,
+    DfuComplete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -554,14 +566,22 @@ enum HostRequest {
 }
 
 impl UsbHost {
-    pub fn new(device_base: u32, firmware_path: Option<PathBuf>) -> Self {
-        let firmware_data = if let Some(path) = firmware_path {
-            fs::read(&path).unwrap_or_default()
+    pub fn new(device_base: u32, firmware_path: Option<PathBuf>, upload_mode: bool, upload_output_path: Option<PathBuf>) -> Self {
+        let upload_mode = upload_mode || std::env::var("METAEMU_USB_UPLOAD").is_ok();
+        let upload_output_path = upload_output_path
+            .or_else(|| std::env::var("METAEMU_USB_UPLOAD_OUTPUT").ok().map(PathBuf::from));
+        // In upload mode the host has no firmware to send; it reads from the device.
+        let firmware_data = if upload_mode {
+            Vec::new()
+        } else if let Some(path) = firmware_path {
+            match fs::read(&path) {
+                Ok(d) => { eprintln!("[USB HOST] Loaded firmware {}: {} bytes", path.display(), d.len()); d }
+                Err(e) => { eprintln!("[USB HOST] Failed to read {}: {}", path.display(), e); Vec::new() }
+            }
         } else {
-            // Default test firmware: minimal DFU file
             vec![0x44, 0x46, 0x55, 0x01] // "DFU" magic + version
         };
-        
+
         Self {
             device_base,
             state: HostState::Disconnected,
@@ -577,6 +597,9 @@ impl UsbHost {
             enabled: std::env::var("METAEMU_USB_HOST").is_ok(),
             manifest_wait_started: false,
             manifest_poll_count: 0,
+            upload_mode,
+            upload_output_path,
+            completed: false,
         }
     }
     
@@ -599,6 +622,11 @@ impl UsbHost {
         }
         
         match self.state {
+            HostState::DfuComplete => {
+                // Transfer finished (download or upload).
+                self.completed = true;
+                return false;
+            }
             HostState::Disconnected => {
                 // In real USB, the host detects device attachment electrically
                 // and initiates a reset. Since we're emulating, we'll start the
@@ -667,7 +695,7 @@ impl UsbHost {
                     0xA1, 0x03, 0x0000, 0x0000, 0x0006 // Class IN, DFU_GETSTATUS
                 ));
                 self.step = 0;
-                self.state = HostState::DfuDownload;
+                self.state = if self.upload_mode { HostState::DfuUpload } else { HostState::DfuDownload };
                 self.delay_counter = 10000;
             }
             HostState::DfuDownload => {
@@ -692,13 +720,19 @@ impl UsbHost {
                 self.delay_counter = 50;
             }
             HostState::DfuManifest => {
-                // Send zero-length DFU_DNLOAD to signal end of download
+                // Send the zero-length DFU_DNLOAD that marks the end of the download.
+                // The device saves the firmware in response; we then stop cleanly
+                // (the recovery firmware in imageA is not a full USB stack and would
+                // fault if allowed to run past the manifest).
                 self.current_request = Some(HostRequest::ControlTransfer(
                     0x21, 0x01, 0x0000, 0x0000, 0x0000
                 ));
                 self.step = 0;
-                self.state = HostState::DfuManifestWaitReset;
-                self.delay_counter = 500000; // Wait ~50000 cycles for manifest to complete
+                self.process_request(device);
+                self.current_request = None;
+                eprintln!("[USB HOST] DFU DNLOAD complete ({} bytes transferred)", self.dfu_data_offset);
+                self.completed = true;
+                self.state = HostState::DfuComplete;
             }
             HostState::Idle => {
                 // Periodically poll DFU status
@@ -741,12 +775,39 @@ impl UsbHost {
                 }
             }
             HostState::DfuUpload => {
-                // Handle DFU upload (device to host)
+                // DFU UPLOAD (device -> host): read firmware from the device.
+                // Each iteration issues a DFU_UPLOAD control transfer for one block
+                // and appends the device's EP0 response to the firmware buffer.
+                if self.dfu_block_num == 0 && self.dfu_data_offset == 0 {
+                    eprintln!("[USB HOST] Starting DFU UPLOAD (read firmware from device)");
+                }
+                const BLOCK: u16 = 2048;
                 self.current_request = Some(HostRequest::ControlTransfer(
-                    0xA1, 0x02, self.dfu_block_num, 0x0000, 2048
+                    0xA1, 0x02, self.dfu_block_num, 0x0000, BLOCK // Class IN, DFU_UPLOAD
                 ));
                 self.step = 0;
+                // Clear any stale EP0 response, then run the request now so the
+                // device fills endpoints[0].data with the requested block.
+                device.endpoints[0].data.clear();
+                self.process_request(device);
+                self.current_request = None;
+                let chunk = device.endpoints[0].data.clone();
+                self.firmware_data.extend_from_slice(&chunk);
+                self.dfu_data_offset += chunk.len();
                 self.dfu_block_num += 1;
+                if chunk.len() < BLOCK as usize {
+                    // Short packet = end of firmware
+                    eprintln!("[USB HOST] DFU UPLOAD complete: {} bytes", self.firmware_data.len());
+                    if let Some(path) = self.upload_output_path.clone() {
+                        match fs::write(&path, &self.firmware_data) {
+                            Ok(()) => eprintln!("[USB HOST] Uploaded firmware saved to {}", path.display()),
+                            Err(e) => eprintln!("[USB HOST] Failed to save uploaded firmware: {}", e),
+                        }
+                    } else {
+                        eprintln!("[USB HOST] No METAEMU_USB_UPLOAD_OUTPUT set; firmware kept in memory ({} bytes)", self.firmware_data.len());
+                    }
+                    self.state = HostState::DfuComplete;
+                }
                 self.delay_counter = 50;
             }
             HostState::DfuManifest => {

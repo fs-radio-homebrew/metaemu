@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
 use metaemu_core::{create_cpu_0037, create_cpu_0286, MetaCpu, StopReason};
 use metaemu_core::peripherals::{UsbDevice, UsbHost};
+use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 #[derive(Parser)]
 #[command(name = "metaemu")]
@@ -233,8 +233,19 @@ fn run_flash(
             if p_locked.name() == "USB Device Controller" {
                 if let Some(usb_dev) = p_locked.as_any_mut().downcast_mut::<UsbDevice>() {
                     let firmware_path = std::env::var("METAEMU_USB_FIRMWARE").ok().map(PathBuf::from);
-                    usb_host = Some(UsbHost::new(0x0200_0000, firmware_path));
-                    eprintln!("[USB HOST] Host simulator enabled at 0x0200_0000");
+                    let upload_mode = std::env::var("METAEMU_USB_UPLOAD").is_ok();
+                    let upload_output = std::env::var("METAEMU_USB_UPLOAD_OUTPUT").ok().map(PathBuf::from);
+                    // In upload mode the host reads firmware FROM the device, so seed
+                    // the device with the source image (METAEMU_USB_FIRMWARE) to read back.
+                    if upload_mode {
+                        let seed = firmware_path.as_ref()
+                            .and_then(|p| fs::read(p).ok())
+                            .unwrap_or_else(|| (0u8..=255).cycle().take(64 * 1024).collect());
+                        eprintln!("[USB HOST] Upload mode: seeded device with {} bytes", seed.len());
+                        usb_dev.set_firmware(seed);
+                    }
+                    usb_host = Some(UsbHost::new(0x0200_0000, firmware_path, upload_mode, upload_output));
+                    eprintln!("[USB HOST] Host simulator enabled at 0x0200_0000 (upload_mode={})", upload_mode);
                 }
             }
         } else {
@@ -251,6 +262,10 @@ fn run_flash(
                 if p_locked.name() == "USB Device Controller" {
                     if let Some(usb_dev) = p_locked.as_any_mut().downcast_mut::<UsbDevice>() {
                         host.step(usb_dev);
+                        if host.completed {
+                            eprintln!("\n[USB HOST] Transfer complete, stopping emulator");
+                            break;
+                        }
                     }
                 }
             }

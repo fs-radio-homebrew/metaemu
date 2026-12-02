@@ -177,22 +177,26 @@ METAEMU_USB_HOST=1 METAEMU_USB_UPLOAD=1 \
 
 The emulator will:
 1. Simulate USB bus reset and enumeration
-2. Perform DFU upload (UPLOAD) reading firmware from device
-3. Save uploaded firmware to `/tmp/metaemu_usb_dfu/firmware_upload.dfu` (or path specified by `METAEMU_USB_UPLOAD_OUTPUT`)
+2. Seed the emulated device with a source image (`METAEMU_USB_FIRMWARE` if set,
+   otherwise a 64 KiB test pattern)
+3. Perform DFU upload (UPLOAD), reading the firmware back from the device
+4. Save the result to the path in `METAEMU_USB_UPLOAD_OUTPUT`
+5. Stop cleanly
 
 ### DFU Protocol Note
-**Important**: The DFU protocol naming can be counterintuitive:
+**Important**: the DFU naming is counterintuitive — it is from the host's
+point of view, per the USB DFU specification:
 - **Download** = Host → Device (writing firmware TO the radio)
 - **Upload** = Device → Host (reading firmware FROM the radio)
-
-This follows the USB DFU specification where "download" refers to the host downloading to the device, and "upload" refers to the host uploading from the device.
 
 ### Implementation Details
 - USB Device Controller emulated at `0x0200_0000`
 - Supports standard USB requests (GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION)
 - Implements DFU class requests (DNLOAD, UPLOAD, GETSTATUS, CLRSTATUS, GETSTATE, ABORT, DETACH)
 - File-based storage at `/tmp/metaemu_usb_dfu/`
-- 2048-byte transfer blocks (configurable via wTransferSize in DFU Functional descriptor)
+- 2048-byte transfer blocks (wTransferSize in the DFU Functional descriptor)
+- The emulator stops cleanly once the transfer completes: the imageA recovery
+  firmware is not a full USB stack and would fault if run past the manifest
 
 ## Status and limitations
 
