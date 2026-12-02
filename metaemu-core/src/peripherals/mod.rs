@@ -25,6 +25,7 @@ mod scheduler_kick;
 pub mod coremem_port;
 mod at45_flash;
 mod adc;
+mod usb;
 
 pub use uart::*;
 pub use display::*;
@@ -48,6 +49,7 @@ pub use scheduler_kick::*;
 pub use coremem_port::*;
 pub use at45_flash::*;
 pub use adc::*;
+pub use usb::*;
 
 use crate::memory::MemRegion;
 use std::sync::{Arc, Mutex};
@@ -126,7 +128,7 @@ impl Peripheral for IrqShare {
 pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
+    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
@@ -167,8 +169,9 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
+        Arc::new(Mutex::new(UsbDevice::new(0x0204_0000, None))), // USB Device Controller at 0x02040000
     ];
-    
+
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }
@@ -176,7 +179,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
 }
 
 pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
+    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
@@ -202,8 +205,9 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
+        Arc::new(Mutex::new(UsbDevice::new(0x0204_0000, None))), // USB Device Controller at 0x02040000
     ];
-    
+
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }
