@@ -103,11 +103,19 @@ impl MemRegion {
 
 /// Main memory controller with mapped regions and MMIO
 pub struct Memory {
-    regions: BTreeMap<u32, MemRegion>, // base -> region
+    pub regions: BTreeMap<u32, MemRegion>, // base -> region
     /// Fast path for RAM: direct slice access
     ram_regions: Vec<(u32, u32, Vec<u8>)>, // (base, size, data)
 }
 
+impl Clone for Memory {
+    fn clone(&self) -> Self {
+        Self {
+            regions: self.regions.clone(),
+            ram_regions: self.ram_regions.clone(),
+        }
+    }
+}
 impl Memory {
     pub fn new() -> Self {
         Self {

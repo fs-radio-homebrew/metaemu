@@ -291,6 +291,11 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     cpu.set_boot_stage(BootStage::Stage2Load);
     cpu.set_boot_stage(BootStage::Stage2Load);
 
+    // Initialize MEOS task control (must be done before moving memory into cpu)
+    let memory_for_meos = cpu.memory.clone();
+    cpu.meos_task_control = crate::meos_task::MeosTaskControl::new(memory_for_meos);
+    cpu.meos_task_control.init_base_tasks();
+
     Ok(cpu)
 }
 
