@@ -103,6 +103,97 @@ metaemu/
 └── xtask/                 # Build automation (decoder generation)
 ```
 
+## Environment Variables
+
+The emulator supports numerous environment variables for debugging, tracing, and controlling behavior:
+
+### Boot Control
+- `METAEMU_BOOT_IMAGE=A` - Force boot from image A (USB DFU recovery) instead of normal image B
+- `METAEMU_USB_HOST=1` - Enable USB host simulator (for DFU operations)
+- `METAEMU_USB_FIRMWARE=<path>` - Path to firmware file for DFU download (host→device)
+- `METAEMU_USB_UPLOAD=1` - Enable DFU upload mode (device→host)
+- `METAEMU_USB_UPLOAD_OUTPUT=<path>` - Output path for uploaded firmware
+
+### Tracing & Debugging
+- `METAEMU_TRACE_INSN=1` - Trace every instruction with disassembly
+- `METAEMU_TRACE_MMIO=1` - Trace all MMIO reads/writes
+- `METAEMU_TRACE_PRINTF=1` - Capture and display firmware printf output (UART)
+- `METAEMU_TRACE_PC=<hex>` - Log writes to specific PC address
+- `METAEMU_TRACE_COND=1` - Trace conditional branches
+- `METAEMU_TRACE_MOV=1` - Trace MOV instructions (below 0xE0040000)
+- `METAEMU_TRACE_TRIG=1` - Trace trigger events
+- `METAEMU_TRACE_TXMASKI=1` - Trace TXMASKI changes
+- `METAEMU_SWAP_DBG=1` - Debug SWAP instruction
+- `METAEMU_KICK_TRACE=1` - Trace scheduler kicks
+
+### Watchpoints
+- `METAEMU_WATCH=<addr>[:len],...` - Watch memory writes (comma-separated)
+- `METAEMU_WATCH_READ=<hex>` - Watch specific read address
+- `METAEMU_WATCH_WRITE=<hex>` - Watch specific write address
+
+### Performance & Profiling
+- `METAEMU_PROFILE=1` - Enable PC profiling
+- `METAEMU_PROFILE_N=<n>` - Show top N hottest PCs (default 25)
+- `METAEMU_CPI=<n>` - Cycles per instruction (default 1)
+- `METAEMU_INSNS_PER_US=<n>` - Instructions per microsecond
+- `METAEMU_TIMER_TICK=<n>` - Timer tick value
+- `METAEMU_NO_IDLE_SKIP=1` - Don't skip idle cycles
+
+### ROM & Interrupts
+- `METAEMU_ROM_TRACE=1` - Trace ROM calls
+- `METAEMU_STOP_ROM=<vec>` - Stop at ROM vector (hex)
+- `METAEMU_IRQ_SELFTEST=1` - Run IRQ self-test
+- `METAEMU_ISR_BANK_D=1` - ISR bank D mode
+- `METAEMU_MMIO_ALL=1` - Log all MMIO accesses
+
+## USB DFU (Device Firmware Upgrade)
+
+The emulator supports USB DFU (Device Firmware Upgrade) for firmware download/upload between the emulator and a host PC.
+
+### DFU Download (Host → Device)
+Download firmware from the host PC to the emulated device:
+
+```bash
+# Enable USB host simulator and specify firmware file
+METAEMU_USB_HOST=1 METAEMU_USB_FIRMWARE=./firmware.dfu \
+  ./target/release/metaemu-cli run-flash --flash "../dump/Roberts istream2 at45db 528 22nov24.BIN" -m 500000000
+```
+
+The emulator will:
+1. Simulate USB bus reset and enumeration
+2. Perform DFU download (DNLOAD) of the firmware file
+3. Transfer 1115 blocks (2048 bytes each + final partial block)
+4. Save firmware to `/tmp/metaemu_usb_dfu/firmware.dfu`
+5. Stop gracefully after completion
+
+### DFU Upload (Device → Host)
+Upload firmware from the emulated device to the host PC:
+
+```bash
+# Enable USB host simulator in upload mode
+METAEMU_USB_HOST=1 METAEMU_USB_UPLOAD=1 \
+  ./target/release/metaemu-cli run-flash --flash "../dump/Roberts istream2 at45db 528 22nov24.BIN" -m 500000000
+```
+
+The emulator will:
+1. Simulate USB bus reset and enumeration
+2. Perform DFU upload (UPLOAD) reading firmware from device
+3. Save uploaded firmware to `/tmp/metaemu_usb_dfu/firmware_upload.dfu` (or path specified by `METAEMU_USB_UPLOAD_OUTPUT`)
+
+### DFU Protocol Note
+**Important**: The DFU protocol naming can be counterintuitive:
+- **Download** = Host → Device (writing firmware TO the radio)
+- **Upload** = Device → Host (reading firmware FROM the radio)
+
+This follows the USB DFU specification where "download" refers to the host downloading to the device, and "upload" refers to the host uploading from the device.
+
+### Implementation Details
+- USB Device Controller emulated at `0x0200_0000`
+- Supports standard USB requests (GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION)
+- Implements DFU class requests (DNLOAD, UPLOAD, GETSTATUS, CLRSTATUS, GETSTATE, ABORT, DETACH)
+- File-based storage at `/tmp/metaemu_usb_dfu/`
+- 2048-byte transfer blocks (configurable via wTransferSize in DFU Functional descriptor)
+
 ## Status and limitations
 
 The experimental boot reaches MEOS and waits for external interrupts. A complete boot or serial output has not been verified. `runelf` is still a stub.
