@@ -19,6 +19,7 @@ __pycache__/
 /metaemu-isutool/find_common_blocks
 _from_linux/
 metaemu-isutool/test.dfu
-DFU_DUMP.bin
+metaemu-isutool/*.sap.bin
 DFU_DUMP.bin
 out.sap.bin
+*.BIN
