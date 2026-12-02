@@ -15,6 +15,8 @@ pub struct FrontPanelSerial {
     key_queue: Vec<u8>,
     key_shift_reg: u32,
     key_bits_remaining: u32,
+    /// ASCII text capture (bytes shifted out on the data lanes).
+    text_buf: Vec<u8>,
     // Registers
     ctrl: u32,
     status: u32,
@@ -32,6 +34,7 @@ impl FrontPanelSerial {
             key_queue: Vec::new(),
             key_shift_reg: 0,
             key_bits_remaining: 0,
+            text_buf: Vec::new(),
             ctrl: 0,
             status: 0,
             config: 0,
@@ -55,6 +58,25 @@ impl FrontPanelSerial {
 
     pub fn clear_dirty(&mut self) {
         self.fb_dirty = false;
+    }
+
+    /// Accumulate one shifted-out byte and emit complete printable lines.
+    fn push_tx_byte(&mut self, b: u8) {
+        if b == b'\n' {
+            if !self.text_buf.is_empty() {
+                eprintln!("[PANEL] {}", String::from_utf8_lossy(&self.text_buf));
+                self.text_buf.clear();
+            }
+        } else if b.is_ascii_graphic() || b == b' ' {
+            self.text_buf.push(b);
+            if self.text_buf.len() >= 160 {
+                eprintln!("[PANEL] {}", String::from_utf8_lossy(&self.text_buf));
+                self.text_buf.clear();
+            }
+        } else if !self.text_buf.is_empty() {
+            eprintln!("[PANEL] {}", String::from_utf8_lossy(&self.text_buf));
+            self.text_buf.clear();
+        }
     }
 
     pub fn push_key(&mut self, key: u8) {
@@ -133,15 +155,15 @@ impl Peripheral for FrontPanelSerial {
             0x1200 => { // Count
                 self.count = val;
             }
-            0x1204 => { self.lane_data[0] = val; }
-            0x1208 => { self.lane_data[1] = val; }
-            0x120C => { self.lane_data[2] = val; }
+            0x1204 => { self.lane_data[0] = val; self.push_tx_byte(val as u8); }
+            0x1208 => { self.lane_data[1] = val; self.push_tx_byte(val as u8); }
+            0x120C => { self.lane_data[2] = val; self.push_tx_byte(val as u8); }
             0x1300 | 0x1340 => { // Config
                 self.config = val;
             }
             0x1210 => { // Write data (display shift-out)
                 // In real HW, this shifts data out to OLED
-                // For emulation, we could accumulate into framebuffer
+                self.push_tx_byte(val as u8);
                 trace!("FrontPanel TX data: {:08X}", val);
             }
             _ => {

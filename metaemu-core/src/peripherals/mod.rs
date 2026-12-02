@@ -128,7 +128,7 @@ impl Peripheral for IrqShare {
 pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice};
+    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
@@ -161,7 +161,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
-        Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
+        Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000))), // front-panel serial engine (0037)
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
         // USB Device Controller at 0x02000000 (DFU mode in imageA)
         // This is the USB device controller used by the DFU recovery code.
@@ -180,7 +180,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
 }
 
 pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
+    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
@@ -198,7 +198,7 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),
         Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
-        Arc::new(Mutex::new(Uart::new(0x0204_0000))),
+        Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000))),
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))),
         {
             let mut at45 = At45Flash::new(0x0200_0000, flash_data);
