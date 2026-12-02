@@ -645,44 +645,6 @@ impl MetaCpu {
                 }
             }
         }
-        // WAKE_FIX3: the timer post inserts the node into the
-        // group list selected by node[+0xC], but that field holds the priority
-        // (1) while the group-mask [+0x14] is 0x400 (group 10). Force the insert
-        // group to the mask's group so the scheduler visits the list holding the
-        // node. Active by default (no env flag needed).
-        {
-            let t = self.active_thread as usize;
-            let pc = self.threads[t].regs.pc;
-            // Log every instruction in image B region for debugging
-            if pc >= 0xE002_2940 && pc < 0xE002_4EC0 && env_on!("METAEMU_TRACE_EXEC") {
-                let insn = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
-                eprintln!("[CPU] EXEC pc={:#x} insn={:08x} insn_cnt={}", pc, insn, self.instruction_count);
-            }
-            if pc == 0x8002_19fc {
-                let node = self.threads[t].regs.d1[1];
-                let mask = self.memory.read32(node.wrapping_add(0x14)).unwrap_or(0);
-                if mask != 0 {
-                    let grp = 31 - mask.leading_zeros();
-                    let _ = self.memory.write32(node.wrapping_add(0xC), grp);
-                    eprintln!("WAKE_FIX3 node={:08x} mask={:08x} -> insert grp{} insn={}", node, mask, grp, self.instruction_count);
-                }
-            }
-            // Timer-insert path 0x80021b54: reads insert-group from node[+0xC]
-            // and links the node into group[+0xC] (0x80021b98). node[+0xC] holds
-            // the group NUMBER while node[+0x14] holds the group BITMASK; they can
-            // diverge (e.g. main-init node b05bf078: [+0xC]=1 -> group1 list but
-            // mask=1 -> scheduler dispatches group0, finds it empty, node orphaned).
-            // Force the insert group to the mask's group so the scheduler visits it.
-            if pc == 0x8002_1b54 {
-                let node = self.threads[t].regs.d0[3];
-                let mask = self.memory.read32(node.wrapping_add(0x14)).unwrap_or(0);
-                if mask != 0 {
-                    let grp = 31 - mask.leading_zeros();
-                    self.threads[t].regs.d0[5] = grp;
-                    eprintln!("WAKE_FIX3b node={:08x} mask={:08x} -> insert grp{} insn={}", node, mask, grp, self.instruction_count);
-                }
-            }
-        }
         // POLL_LOOP_FIX: poll-loop b03b72c4/b03b7314 attende evento-7 kernel
         // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.
         // Fix: salva D1.5 (state) in [gbp+0xa99e] all'ingresso (0xb03b72c4),
@@ -1057,8 +1019,6 @@ impl MetaCpu {
             0x8000_0018 => "ROM delay_unit",
             0x8000_012c => "ROM chain-load return",
             0x8000_405c => "ROM block_check_impl",
-            0x8002_1b54 => "ROM sched-insert (WAKE_FIX3b)",
-            0x8002_19fc => "ROM sched-insert (WAKE_FIX3)",
             0x8002_21b4 => "ROM crc16",
             0x8002_0750 => "MEOS scheduler (ready-group)",
             0x8002_0b94 => "MEOS scheduler idle",
