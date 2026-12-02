@@ -12,6 +12,16 @@ Branch attivo: `lle-experiment`. Build headless: `cargo build --release -p metae
 
 ---
 
+##errori vari
+- [ ] Check failure on line 1 in .github/workflows/windows-build.yml
+
+
+  GitHub Actions
+  / .github/workflows/windows-build.yml
+  Invalid workflow file
+
+  (Line: 74, Col: 14): Unexpected symbol: '('. Located at position 22 within expression: matrix.target.replace('-', '_')
+
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 
 `mod.rs` contiene ancora vecchie definizioni `struct`+`impl` che **shadowano**
