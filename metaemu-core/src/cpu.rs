@@ -628,7 +628,7 @@ impl MetaCpu {
                 && self.instruction_count.saturating_sub(self.lzo_last) > 10_000_000 {
                 self.lzo_done = true;
                 let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
-                eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
+                if nz > 1000 { eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count); }
             }
             // BOOT_TRACE: log entries into known boot functions (high-level flow).
             if let Some(name) = Self::bootfn_name(pc) {
