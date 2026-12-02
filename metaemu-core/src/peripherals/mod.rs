@@ -163,14 +163,14 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(Uart::new(0x0204_0000))), // serial debug (0037)
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
-        {
-            let mut at45 = At45Flash::new(0x0200_0000, flash_data);
-            at45.set_irq_share(irq_share.clone());
-            Arc::new(Mutex::new(at45))
-        }, // AT45 DataFlash at 0x02000000
+        // USB Device Controller at 0x02000000 (DFU mode in imageA)
+        // This is the USB device controller used by the DFU recovery code.
+        // The AT45 DataFlash is accessed via FSB/SPI1 DMA (channel 1),
+        // not through this MMIO window. The stage2_loader chain is pre-loaded
+        // into RAM at 0xE0000000 by the emulator, so bit-bang AT45 access
+        // is not needed during emulation.
+        Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))), // USB Device Controller at 0x02000000
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
-        // USB Device Controller: base address unknown, conflicts with UART at 0x02040000
-        // TODO: determine correct base address from hardware docs
     ];
 
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
@@ -206,7 +206,7 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
-        Arc::new(Mutex::new(UsbDevice::new(0x0204_0000, None))), // USB Device Controller at 0x02040000
+        // 0286 uses USB host (Jungo stack), not USB device
     ];
 
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {

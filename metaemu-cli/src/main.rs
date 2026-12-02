@@ -1,6 +1,8 @@
 use clap::{Parser, Subcommand};
 use metaemu_core::{create_cpu_0037, create_cpu_0286, MetaCpu, StopReason};
+use metaemu_core::peripherals::{UsbDevice, UsbHost};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 #[derive(Parser)]
 #[command(name = "metaemu")]
@@ -212,8 +214,47 @@ fn run_flash(
     println!("Initial state (post-boot):");
     print_regs(&cpu);
 
+    // USB host simulation (enabled via METAEMU_USB_HOST=1)
+    let mut usb_host = None;
+    let usb_host_enabled = std::env::var("METAEMU_USB_HOST").is_ok();
+    if usb_host_enabled {
+        eprintln!("[USB HOST] Looking for USB Device Controller at 0x0200_0000");
+        // Debug: list all peripherals
+        for (base, region) in &cpu.memory.regions {
+            if let Some(p) = &region.peripheral {
+                let p_locked = p.lock().unwrap();
+                eprintln!("[USB HOST] Found peripheral: {} at {:#x}", p_locked.name(), base);
+            }
+        }
+        // Find USB device in memory regions (base 0x0200_0000 for DFU)
+        if let Some(usb_peripheral) = cpu.memory.get_peripheral(0x0200_0000) {
+            let mut p_locked = usb_peripheral.lock().unwrap();
+            eprintln!("[USB HOST] Found peripheral at 0x0200_0000: {}", p_locked.name());
+            if p_locked.name() == "USB Device Controller" {
+                if let Some(usb_dev) = p_locked.as_any_mut().downcast_mut::<UsbDevice>() {
+                    let firmware_path = std::env::var("METAEMU_USB_FIRMWARE").ok().map(PathBuf::from);
+                    usb_host = Some(UsbHost::new(0x0200_0000, firmware_path));
+                    eprintln!("[USB HOST] Host simulator enabled at 0x0200_0000");
+                }
+            }
+        } else {
+            eprintln!("[USB HOST] No peripheral found at 0x0200_0000");
+        }
+    }
+
     let mut executed = 0u64;
     loop {
+        // Run USB host simulation step
+        if let Some(ref mut host) = usb_host {
+            if let Some(usb_peripheral) = cpu.memory.get_peripheral(0x0200_0000) {
+                let mut p_locked = usb_peripheral.lock().unwrap();
+                if p_locked.name() == "USB Device Controller" {
+                    if let Some(usb_dev) = p_locked.as_any_mut().downcast_mut::<UsbDevice>() {
+                        host.step(usb_dev);
+                    }
+                }
+            }
+        }
         if max_instr > 0 && executed >= max_instr {
             println!("\nReached max instructions ({})", max_instr);
             break;
