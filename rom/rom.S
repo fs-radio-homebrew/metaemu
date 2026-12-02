@@ -33,6 +33,20 @@ rom_api_stub:
 	MOV    D0Re0, #0
 	MOV    PC, D1RtP
 
+	/* ROM API area 0x80002300+ : the core jumps here through the SRAM
+	   vector table. Keep every entry a "return 0" stub so the core does not
+	   run off into the zero-filled tail of the ROM. */
+	.org 0x2300
+rom_api_2300: B rom_api_stub
+	.org 0x2310
+rom_api_2310: B rom_api_stub
+	.org 0x2320
+rom_api_2320: B rom_api_stub
+	.org 0x2330
+rom_api_2330: B rom_api_stub
+	.org 0x2340
+rom_api_2340: B rom_api_stub
+
 	.org 0x3000
 rom_kapi_00a8:
 	MOV    D0Re0, #0
