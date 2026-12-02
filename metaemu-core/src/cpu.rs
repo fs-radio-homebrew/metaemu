@@ -160,8 +160,6 @@ pub struct MetaCpu {
     pub watch: Vec<(u32, u32)>,
     /// Per-PC execution counts (enabled with METAEMU_PROFILE=1).
     pub profile: Option<HashMap<(u8, u32), u64>>,
-    /// MEOS task control (task scheduler, timer callbacks, thread dispatch)
-    pub meos_task_control: crate::meos_task::MeosTaskControl,
 
     pub mmio_regs: HashMap<u32, u32>,
     /// Simulated microseconds skipped while all threads were idle.
@@ -312,7 +310,6 @@ impl MetaCpu {
     pub fn new(memory: Memory, irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>) -> Self {
         let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
         threads[0].running = true;
-        let meos_task_control = crate::meos_task::MeosTaskControl::new(memory.clone());
         Self {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
@@ -339,7 +336,6 @@ impl MetaCpu {
             kernel_handoff_done: false,
             bitbang_loop_count: 0,
             rom_trace: Vec::new(),
-            meos_task_control,
 
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
@@ -626,8 +622,6 @@ impl MetaCpu {
         self.deliver_irqs();
         self.tick_timers();
         self.check_triggers();
-        // MEOS task control: timer tick and task dispatch
-        self.meos_task_control.on_timer_tick();
         // BOOT_TRACE: detect when stage3's LZO decompressor (copy loop in
         // 0x80010000..0x80010700) has finished, i.e. PC stays out of that
         // region for > 2M instructions after having run in it. Prints once.
