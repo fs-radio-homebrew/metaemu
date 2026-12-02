@@ -118,6 +118,7 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_TRACE_INSN=1` - Trace every instruction with disassembly
 - `METAEMU_TRACE_MMIO=1` - Trace all MMIO reads/writes
 - `METAEMU_TRACE_PRINTF=1` - Capture and display firmware printf output (UART)
+- `METAEMU_TRACE_STRINGS=1` - Log image rodata string pointers being written (`[STR]`) and printable bytes written to MMIO as serial text (`[SER]`)
 - `METAEMU_TRACE_PC=<hex>` - Log writes to specific PC address
 - `METAEMU_TRACE_COND=1` - Trace conditional branches
 - `METAEMU_TRACE_MOV=1` - Trace MOV instructions (below 0xE0040000)

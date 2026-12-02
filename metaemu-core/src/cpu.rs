@@ -184,6 +184,28 @@ pub struct MetaCpu {
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
 }
 
+/// Line buffer for METAEMU_TRACE_STRINGS serial byte capture.
+fn ser_byte(b: u8) {
+    use std::sync::Mutex;
+    static BUF: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let mut buf = BUF.lock().unwrap();
+    if b == b'\n' || b == b'\r' {
+        if !buf.is_empty() {
+            eprintln!("[SER] {}", String::from_utf8_lossy(&buf));
+            buf.clear();
+        }
+    } else if b.is_ascii_graphic() || b == b' ' {
+        buf.push(b);
+        if buf.len() >= 200 {
+            eprintln!("[SER] {}", String::from_utf8_lossy(&buf));
+            buf.clear();
+        }
+    } else if !buf.is_empty() {
+        eprintln!("[SER] {}", String::from_utf8_lossy(&buf));
+        buf.clear();
+    }
+}
+
 fn sext(v: u32, bits: u32) -> i32 { ((v << (32 - bits)) as i32) >> (32 - bits) }
 /// 2-bit "short unit" field: 0=A1 (CT is mapped to A1), 1=D0, 2=D1, 3=A0.
 fn short_unit(v: u32) -> u32 { match v & 3 { 0 => U_A1, 1 => U_D0, 2 => U_D1, _ => U_A0 } }
@@ -539,8 +561,33 @@ impl MetaCpu {
         if !self.watch.is_empty() { self.watch_hit(a, v, 1); }
         match self.memory.write8(a, v as u8) { Ok(()) => Ok(()), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, Some(v)); Ok(()) } Err(e) => Err(e.to_string()) }
     }
+    /// Resolve a pointer into the loaded image rodata to a printable string.
+    fn rodata_string(&self, p: u32) -> Option<String> {
+        if p < 0xE000_0000 || p > 0xE010_0000 { return None; }
+        let mut s = String::new();
+        for i in 0..64 {
+            let b = self.memory.read8(p.wrapping_add(i)).ok()?;
+            if b == 0 { break; }
+            if !b.is_ascii_graphic() && b != b' ' { return None; }
+            s.push(b as char);
+        }
+        if s.len() >= 3 { Some(s) } else { None }
+    }
     fn st32(&mut self, a: u32, v: u32) -> Result<(), String> {
         if let Some((pc, log)) = self.pc_write_log.as_mut() { if *pc == self.threads[self.active_thread as usize].regs.pc { log.push((self.instruction_count, a, v)); } }
+        // METAEMU_TRACE_STRINGS: log printable bytes written to MMIO (internal
+        // debug serial port) as buffered text lines.
+        if env_on!("METAEMU_TRACE_STRINGS") && Self::is_io(a) {
+            ser_byte(v as u8);
+        }
+        // METAEMU_TRACE_STRINGS: log writes of pointers into the image rodata
+        // string area (the DFU status/console messages), resolved to text.
+        if env_on!("METAEMU_TRACE_STRINGS") {
+            let pc = self.threads[self.active_thread as usize].regs.pc;
+            if let Some(s) = self.rodata_string(v) {
+                eprintln!("[STR] T{} pc={:08x} [{:08x}] <- {:08x} \"{}\"", self.active_thread, pc, a, v, s);
+            }
+        }
         if self.kick_write(a, v) { return Ok(()); }
         // Scheduler kick: *(0x04000100)=0 clears it; *sched->hwRegs=1 (a CT
         // register of some thread) raises the kick trigger on that thread.
