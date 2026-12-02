@@ -493,7 +493,12 @@ impl MetaCpu {
     /// T<n>KICK (0x04800800 + n*0x1000) / T<n>KICKI (+8): add kicks to a thread.
     fn kick_write(&mut self, a: u32, v: u32) -> bool {
         if a & 0xFFFF_0FF7 != 0x0480_0800 || (a >> 12) & 0xF >= NUM_HW_THREADS as u32 { return false; }
-        let r = &mut self.threads[((a >> 12) & 0xF) as usize].regs;
+        let t = ((a >> 12) & 0xF) as usize;
+        if env_on!("METAEMU_KICK_TRACE") { eprintln!("[KICK] T{} kick{} += {} (pc={:#x} running={} halted={}) insn={}", t, if a&8!=0 {"i"} else {""}, v & 0xFFFF, self.threads[t].regs.pc, self.threads[t].running, self.threads[t].halted, self.instruction_count); }
+        // Hardware thread wake: a kick on a halted hardware thread makes it
+        // runnable (the TBI loads its saved context on dispatch).
+        self.threads[t].halted = false;
+        let r = &mut self.threads[t].regs;
         let n = v & 0xFFFF;
         if a & 8 != 0 { r.kicks_i += n; if r.kicks_i > 0 { r.tr[2] |= 2; } r.waiting = false; }
         else { r.kicks += n; if r.kicks > 0 { r.tr[0] |= 2; } r.waiting = false; }
@@ -939,13 +944,29 @@ impl MetaCpu {
         // The kernel's re-arming init state machine (Gap B) must be dispatched once
         // per timer tick; without a periodic trigger the idle loop (0x80020750 /
         // stage3 0xE0003A68) spins forever. METAEMU_TIMER_TICK=N fires the per-thread
-        // timer trigger (TXSTATI bit0) every N cycles on the active thread, letting
-        // the firmware's own scheduler dispatch the ready task.
+        // timer trigger (TXSTATI bit0) every N cycles on ALL threads with armed
+        // timers, letting the firmware's own scheduler dispatch the ready task.
         if let Some(v) = env_val!("METAEMU_TIMER_TICK") {
             let period: u64 = v.parse().unwrap_or(1000);
             if self.instruction_count % period == 0 {
-                let t = self.active_thread as usize;
-                self.threads[t].regs.tr[2] |= 1;
+                for t in 0..NUM_HW_THREADS {
+                    if self.threads[t].running && self.threads[t].regs.ct[13] != 0 {
+                        self.threads[t].regs.tr[2] |= 1;
+                    }
+                }
+            }
+        }
+        // Preemptive scheduling: if a timer interrupt fires on a non-active
+        // thread, force a context switch to that thread (TBI preemption).
+        for t in 0..NUM_HW_THREADS {
+            if self.threads[t].running && !self.threads[t].halted {
+                let r = &self.threads[t].regs;
+                if (r.tr[2] & r.tr[3] & 1) != 0 && t != self.active_thread as usize {
+                    // Timer interrupt on non-active thread: force context switch
+                    self.active_thread = t as u8;
+                    eprintln!("[PREEMPT] Timer interrupt on T{} -> switch to T{}", t, t);
+                    return;
+                }
             }
         }
     }
@@ -984,7 +1005,8 @@ impl MetaCpu {
         let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
             let r = &t.regs;
             let pending = (r.tr[2] & r.tr[3]) & 0xFFFF != 0 || (r.tr[0] & r.tr[1]) & 0xFFFF != 0;
-            !pending && (r.waiting || r.pc >= 0x8000_0000)
+            let timer_armed = r.ct[13] != 0;
+            !pending && !timer_armed && (r.waiting || r.pc >= 0x8000_0000)
         });
         if !all_blocked { return; }
         if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
