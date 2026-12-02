@@ -1029,11 +1029,22 @@ impl MetaCpu {
     /// Known boot-function entry points for BOOT_TRACE (high-level flow).
     fn bootfn_name(pc: u32) -> Option<&'static str> {
         Some(match pc {
+            // --- on-chip ROM ---
             0x8000_0000 => "ROM _rom_start",
             0x8000_0014 => "ROM block_check",
             0x8000_0018 => "ROM delay_unit",
+            0x8000_012c => "ROM chain-load return",
             0x8000_405c => "ROM block_check_impl",
+            0x8002_1b54 => "ROM sched-insert (WAKE_FIX3b)",
+            0x8002_19fc => "ROM sched-insert (WAKE_FIX3)",
             0x8002_21b4 => "ROM crc16",
+            0x8002_0750 => "MEOS scheduler (ready-group)",
+            0x8002_0b94 => "MEOS scheduler idle",
+            0x8002_1988 => "MEOS post (bitmap insert)",
+            0x8002_1a28 => "MEOS post (group set)",
+            0x8002_2958 => "MEOS TBI epilogue (RTI)",
+            0x8002_286c => "MEOS RTH (ISR return)",
+            // --- stage2 / imageB ---
             0xE000_0000 => "stage2 entry",
             0xE000_0084 => "stage2 dispatch",
             0xE000_0108 => "stage2 memcpy",
@@ -1041,10 +1052,22 @@ impl MetaCpu {
             0xE000_00d4 => "imageB init",
             0xE000_0e00 => "imageB record-processor",
             0xE000_1d84 => "imageB main",
+            // --- stage3 ---
             0x8001_0000 => "stage3 entry",
             0x8001_05c0 => "stage3 LZO",
-            0x8002_0750 => "MEOS idle loop",
-            0xE000_3a68 => "stage3 MEOS-init poll",
+            0x8001_0654 => "stage3 LZO copy",
+            // --- stage3 MEOS-init state machine (0xE0003xxx) ---
+            0xE000_3a68 => "s3init poll",
+            0xE000_3a78 => "s3init state1",
+            0xE000_39e4 => "s3init state2",
+            0xE000_3804 => "s3init state3",
+            0xE000_3ae4 => "s3init dispatch",
+            0xE000_3bdc => "s3init loop-head",
+            // --- decompressed MEOS kernel (DDR, 0037) ---
+            0xb03b_7538 => "kernel init callback (re-arm)",
+            0xb03b_7334 => "kernel init re-arm branch",
+            0xb061_2044 => "kernel timer obj wait",
+            0xb043_8874 => "kernel step callback",
             _ => return None,
         })
     }
