@@ -109,21 +109,6 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let e0000_off = 0; // 0xE0000000 is the base of this bank
     banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
 
-    // KERNEL_BIN: load the authoritative MEOS kernel image (dump/kernel_0037/kernel.bin,
-    // 189768 bytes @ base 0x80010000) over the partial stage3 the flash chain loads.
-    // The flash chain only loads ~1.5 KB of stage3 init at 0x80010000; the full MEOS
-    // kernel (scheduler, tasks, drivers) is the 189 KB kernel.bin. Loading it lets the
-    // s3init state machine find and dispatch the real kernel.
-    if let Ok(kpath) = std::env::var("METAEMU_KERNEL_BIN") {
-        if let Ok(kdata) = std::fs::read(&kpath) {
-            let sram_idx = BANKS.iter().position(|b| b.0 == 0x8001_0000).unwrap();
-            let off = 0usize; // 0x80010000 is the base of the sram bank
-            let n = kdata.len().min(banks[sram_idx].len());
-            banks[sram_idx][off..off+n].copy_from_slice(&kdata[..n]);
-            println!("[BOOT] loaded MEOS kernel {} B @ 0x80010000", n);
-        }
-    }
-
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
     // The ROM hands stage2 (and, via stage2, image B) a pointer in D1Ar1 to
     // the descriptor of the boot device it booted from. Image B copies 0x100 B

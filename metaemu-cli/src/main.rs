@@ -233,18 +233,6 @@ fn run_flash(
     println!("Initial state (post-boot):");
     print_regs(&cpu);
 
-    // Opt-in blackbox unblock (METAEMU_BLACKBOX=1): let the kernel settle, then
-    // set the 0037 pre-audio flag so the boot proceeds past FUN_b0375274.
-    if std::env::var("METAEMU_BLACKBOX").is_ok() {
-        let settle = 2_000_000u64;
-        let tgt = cpu.instruction_count + settle;
-        while cpu.instruction_count < tgt {
-            if let StopReason::InvalidInstruction(_) | StopReason::Exception(_) = cpu.step()? { break; }
-        }
-        cpu.blackbox_unblock();
-        println!("[BLACKBOX] set [A1GbP+0x7974/0x7978] after {} insns", cpu.instruction_count);
-    }
-
     let mut executed = 0u64;
     loop {
         if max_instr > 0 && executed >= max_instr {

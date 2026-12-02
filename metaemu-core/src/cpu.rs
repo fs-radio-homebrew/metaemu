@@ -176,11 +176,6 @@ pub struct MetaCpu {
     /// BOOT_TRACE known-function entry logger state.
     bootfn_last_name: Option<String>,
     bootfn_last: u64,
-    /// KERNEL_HANDOFF fired once.
-    kernel_handoff_done: bool,
-    /// Workaround: count iterations of the imageB AT45 bit-bang loop (0xE0000264-0xE000027C)
-    /// so we can force-exit it after N iterations (hardware SPI not yet emulated).
-    bitbang_loop_count: u32,
     /// (pc, vector) of ROM calls, for ROM-vector tracing (METAEMU_ROM_TRACE=1).
     pub rom_trace: Vec<(u32, u32)>,
     /// Stop before executing a ROM vector (METAEMU_STOP_ROM=vec hex).
@@ -333,8 +328,6 @@ impl MetaCpu {
             lzo_last: 0,
             bootfn_last_name: None,
             bootfn_last: 0,
-            kernel_handoff_done: false,
-            bitbang_loop_count: 0,
             rom_trace: Vec::new(),
 
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
@@ -636,18 +629,6 @@ impl MetaCpu {
                 self.lzo_done = true;
                 let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
                 eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
-                // TIMER_KICK: the ROM kickstarts the MEOS timer so the s3init
-                // poll gets ticks. Arm TXTIMERI, unmask the timer trigger, and
-                // point the interrupt PC at the kernel timer ISR (0x8001f5f8).
-                if env_on!("METAEMU_TIMER_KICK") {
-                    let t = self.active_thread as usize;
-                    self.threads[t].regs.ct[13] = 1;      // TXTIMERI: immediate expiry
-                    self.threads[t].regs.tr[3] |= 1;      // TXMASKI: unmask timer
-                    self.threads[t].regs.tr[2] |= 1;      // TXSTATI: fire timer trigger
-                    self.threads[t].regs.pcx = 0x8001_f5f8; // ISR: kernel timer list-walker
-                    self.threads[t].regs.istat = false;
-                    eprintln!("[TIMER_KICK] T{} armed, pcx=0x8001f5f8 (ISR runs empty list until kernel init inserts callback)", t);
-                }
             }
             // BOOT_TRACE: log entries into known boot functions (high-level flow).
             if let Some(name) = Self::bootfn_name(pc) {
@@ -659,37 +640,7 @@ impl MetaCpu {
                     self.bootfn_last = self.instruction_count;
                 }
             }
-            // KERNEL_HANDOFF: the s3init state machine (0xE0003A68) polls a kernel
-            // status (D1.0 == 0x46/0x48/0x42) that is produced by the MEOS kernel
-            // (entry FUN_b0375274 @ 0xB0375274). Force the s3init->kernel hand-off:
-            // set up a C ABI call to the kernel entry so it initialises the scheduler,
-            // timer list and threads, which then sets the polled status.
-            if env_on!("METAEMU_KERNEL_HANDOFF") && !self.kernel_handoff_done
-                && pc == 0xE000_3A68 && self.lzo_seen {
-                self.kernel_handoff_done = true;
-                let t = self.active_thread as usize;
-                // C ABI: return address in D1RtP, stack in A0StP, args in D1Ar1/D0Ar2.
-                self.threads[t].regs.d1[4] = 0xE000_0010;   // D1RtP: return to load base
-                self.threads[t].regs.a0[0] = 0xE001_B000;   // A0StP: stack
-                self.threads[t].regs.d1[3] = 0xE00F_0000;   // D1Ar1: boot descriptor
-                self.threads[t].regs.d0[3] = 0;             // D0Ar2: boot flags
-                self.threads[t].regs.pc = 0x8001_0000;       // kernel entry (kernel.bin)
-                eprintln!("[KERNEL_HANDOFF] T{} -> kernel entry 0xB0375274 (ret 0xE0000010)", t);
-                return Ok(StopReason::None);
-            }
         }
-        // Hack: skip kernel wait call in poll loop handler (b03b72fc CALLR to 0x8003ad84)
-        // The kernel wait spins forever; we skip it so poll loop can exit and state machine advances.
-        {
-            let t = self.active_thread as usize;
-            let pc = self.threads[t].regs.pc;
-            if pc == 0xb03b_72fc && env_on!("METAEMU_SKIP_WAIT7") {
-                // CALLR to kernel wait event 7 at 0x8003ad84 -> skip to return point b03b7300
-                self.threads[t].regs.pc = 0xb03b_7300;
-                eprintln!("[CPU] Skipped kernel wait call at b03b72fc -> b03b7300 insn={}", self.instruction_count);
-            }
-        }
-
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);
@@ -732,33 +683,6 @@ impl MetaCpu {
         // self-gates (returns early unless all_blocked) and rate-limits via
         // idle_skip_pause, so this is a no-op during normal execution.
         self.idle_skip();
-
-        // Timer fire callback dispatch when METAEMU_HLE_TIMERS is enabled.
-        if env_on!("METAEMU_HLE_TIMERS") && pc == 0x8002_0e90 {
-            let obj = self.threads[t].regs.d0[3];
-            // The fire node (D0Ar2) is timer_obj+0xc; the callback lives at
-            // timer_obj+0x24 == node+0x18 (verified: node b0612060 -> cb at
-            // b0612078 = FUN_b03b7538).
-            if let Ok(cb) = self.memory.read32(obj.wrapping_add(0x18)) {
-                if cb != 0 && (0xb000_0000..0xb100_0000).contains(&cb) {
-                    // The callback (e.g. FUN_b03b7538) re-arms itself with D1Ar1 as
-                    // the timer object, so D1Ar1 MUST be the fire node (D0Ar2),
-                    // not a stored param (0) — otherwise the re-arm uses obj=0 and
-                    // the timer never fires again. p2 = node+0x1c (callback arg).
-                    let p2 = self.memory.read32(obj.wrapping_add(0x1c)).unwrap_or(0);
-                    let r = &mut self.threads[t].regs;
-                    r.d1[4] = 0x8002_1f34; // D1RtP: return past the fire
-                    r.d1[3] = obj;         // D1Ar1 = timer object (for re-arm)
-                    r.d0[3] = p2;          // D0Ar2
-                    r.pc = cb;
-                    if env_on!("METAEMU_TRACE_HLE") {
-                        eprintln!("HLE timer fire obj={:08x} cb={:08x} p2={:08x} insn={}", obj, cb, p2, self.instruction_count);
-                    }
-                    self.instruction_count += 1;
-                    return Ok(StopReason::None);
-                }
-            }
-        }
 
         let flow = match self.decode.get(insn) {
             None => Flow::Stop("no matching opcode template".into()),
@@ -1443,38 +1367,6 @@ impl MetaCpu {
         self.breakpoints.insert(addr, Breakpoint { address: addr, enabled: true, hit_count: 0 });
     }
 
-    /// Blackbox unblock (opt-in, METAEMU_BLACKBOX=1): set the 0037 pre-audio
-    /// flag [A1GbP+0x7974] (and +0x7978) so FUN_b0375274 proceeds to the audio
-    /// init. WORKAROUND, not a faithful device model.
-    pub fn blackbox_unblock(&mut self) {
-        for t in 0..self.threads.len() {
-            let gbp = self.threads[t].regs.gbp();
-            if gbp == 0 { continue; }
-            let _ = self.memory.write32(gbp + 0x7974, 1);
-            let _ = self.memory.write32(gbp + 0x7978, 1);
-            debug!("blackbox: set [A1GbP+0x7974/0x7978] for T{} (gbp={:#x})", t, gbp);
-        }
-    }
-
-    /// Blackbox direct call (opt-in): invoke `addr` on the given hardware thread
-    /// with a return to a halt loop. WORKAROUND: runs the 0037 audio init
-    /// directly, bypassing the main. Saves/restores the thread context.
-    pub fn blackbox_call(&mut self, thread: usize, addr: u32) {
-        if thread >= self.threads.len() { return; }
-        let saved = self.threads[thread].regs.clone();
-        // Return to a tight B-loop at 0x80020000 (kernel idle-ish); the caller
-        // can stop after a bounded number of instructions.
-        let ret = 0x8002_0000u32;
-        let r = &mut self.threads[thread].regs;
-        r.pc = addr;
-        r.d1[4] = ret; // D1RtP
-        r.a0[0] = saved.a0[0]; // keep A0StP
-        r.a0[1] = saved.a0[1]; // keep A0FrP
-        r.a1[0] = saved.a1[0]; // keep A1GbP
-        self.threads[thread].running = true;
-        self.active_thread = thread as u8;
-        debug!("blackbox: call {:#x} on T{} (ret {:#x})", addr, thread, ret);
-    }
     pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
     pub fn enable_single_step(&mut self) { self.single_step = true; }
     pub fn stop_reason(&self) -> StopReason { self.stop_reason }

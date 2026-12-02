@@ -9,7 +9,6 @@ mod spi1;
 mod fsb;
 mod fsb_msg;
 mod at45_slave;
-mod blackbox;
 mod system_irq;
 mod irq;
 mod irq_share;
@@ -33,7 +32,6 @@ pub use spi1::*;
 pub use fsb::*;
 pub use fsb_msg::*;
 pub use at45_slave::*;
-pub use blackbox::*;
 pub use system_irq::*;
 pub use irq::*;
 pub use irq_share::*;
@@ -128,7 +126,7 @@ impl Peripheral for IrqShare {
 pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, BlackboxDevice, At45Slave, CoreMemPort};
+    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
@@ -174,14 +172,11 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }
-    if std::env::var_os("METAEMU_BLACKBOX").is_some() {
-        peripherals.push(Arc::new(Mutex::new(BlackboxDevice::new())));
-    }
     peripherals
 }
 
 pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, BlackboxDevice, At45Slave, CoreMemPort};
+    use crate::peripherals::{Uart, DisplayController, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
@@ -211,9 +206,6 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
     
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
-    }
-    if std::env::var_os("METAEMU_BLACKBOX").is_some() {
-        peripherals.push(Arc::new(Mutex::new(BlackboxDevice::new())));
     }
     peripherals
 }
