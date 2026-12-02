@@ -133,6 +133,20 @@ if inject_vectors {
     put_vt(0x0314, 0x8000_3600);
     } // thunk_EXT_FUN_80010314 -> rom_kapi_0314
 
+    // imageB relocates its .data using D1RtP as destination (A1.2 = D1RtP at
+    // imageB+0x130). stage2 zeroes D1RtP at entry, so point imageB's PIC base
+    // (D1.5, imageB+0xf4) at the .data area and copy from it:
+    //   +0xf4  MOVT D1.5,#0xE000
+    //   +0xf8  ADD  D1.5,D1.5,#0x1D88
+    //   +0x130 MOV  A1.2,D1.5      (was MOV A1.2,D1RtP)
+    if !image_a {
+        let imgb = IMG_B_OFF;
+        let patch = |data: &mut [u8], off: usize, w: u32| data[off..off+4].copy_from_slice(&w.to_le_bytes());
+        patch(&mut banks[e0000_bank_idx], imgb + 0xf4, 0x032f_0005); // MOVT D1.5,#0xE000
+        patch(&mut banks[e0000_bank_idx], imgb + 0xf8, 0x0228_8d88); // ADD  D1.5,D1.5,#0x1D88
+        patch(&mut banks[e0000_bank_idx], imgb + 0x130, 0xa320_8860); // MOV  A1.2,D1.5
+    }
+
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
     // The ROM hands stage2 (and, via stage2, image B) a pointer in D1Ar1 to
     // the descriptor of the boot device it booted from. Image B copies 0x100 B
