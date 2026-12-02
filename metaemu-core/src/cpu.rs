@@ -639,6 +639,18 @@ impl MetaCpu {
                 self.lzo_done = true;
                 let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
                 eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
+                // TIMER_KICK: the ROM kickstarts the MEOS timer so the s3init
+                // poll gets ticks. Arm TXTIMERI, unmask the timer trigger, and
+                // point the interrupt PC at the kernel timer ISR (0x8001f5f8).
+                if env_on!("METAEMU_TIMER_KICK") {
+                    let t = self.active_thread as usize;
+                    self.threads[t].regs.ct[13] = 1;      // TXTIMERI: immediate expiry
+                    self.threads[t].regs.tr[3] |= 1;      // TXMASKI: unmask timer
+                    self.threads[t].regs.tr[2] |= 1;      // TXSTATI: fire timer trigger
+                    self.threads[t].regs.pcx = 0x8001_f5f8; // ISR: kernel timer list-walker
+                    self.threads[t].regs.istat = false;
+                    eprintln!("[TIMER_KICK] T{} armed, pcx=0x8001f5f8 (ISR runs empty list until kernel init inserts callback)", t);
+                }
             }
             // BOOT_TRACE: log entries into known boot functions (high-level flow).
             if let Some(name) = Self::bootfn_name(pc) {
