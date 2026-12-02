@@ -972,6 +972,9 @@ impl MetaCpu {
             0xE003_0000 => "stage2 relocated",
             0xE000_00d4 => "imageB init",
             0xE000_0e00 => "imageB record-processor",
+            0xE000_0e18 => "imageB record-read",
+            0xE000_0138 => "imageB copy-loop",
+            0xE000_0584 => "imageB record-load",
             0xE000_1d84 => "imageB main",
             // --- stage3 ---
             0x8001_0000 => "stage3 entry",
