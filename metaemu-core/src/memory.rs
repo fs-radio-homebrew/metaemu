@@ -187,14 +187,6 @@ impl Memory {
         Ok(())
     }
 
-    /// Load ELF file (for homebrew firmware) - simplified version
-    pub fn load_elf(&mut self, elf_path: &str) -> Result<u32> {
-        let _elf_data = std::fs::read(elf_path)?;
-        // TODO: Implement proper ELF parsing with correct elf crate API
-        // For now, return a default entry point
-        Ok(0xB040B000)
-    }
-
     /// Auto-map a region if missing (for dynamic memory allocation)
     pub fn ensure_region(&mut self, addr: u32, size: u32, name: &str) {
         if self.find_region(addr).is_none() {

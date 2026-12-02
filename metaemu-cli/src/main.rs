@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use metaemu_core::{create_cpu_0037, create_cpu_0286, load_homebrew_elf, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_0037, create_cpu_0286, MetaCpu, StopReason};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -72,24 +72,6 @@ enum Commands {
         dump_regs: bool,
     },
 
-    /// Load and run homebrew ELF firmware
-    RunElf {
-        #[arg(short, long)]
-        elf: PathBuf,
-
-        #[arg(short, long, default_value = "0")]
-        max_instr: u64,
-
-        #[arg(short, long)]
-        step: bool,
-
-        #[arg(short = 'b', long)]
-        breakpoint: Vec<u32>,
-
-        #[arg(long)]
-        dump_regs: bool,
-    },
-
     /// Test instruction decoding with objdump output
     TestDecode {
         #[arg(short, long)]
@@ -110,9 +92,6 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
-        }
-        Commands::RunElf { elf, max_instr, step, breakpoint, dump_regs } => {
-            run_elf(&elf, max_instr, step, breakpoint, dump_regs)
         }
         Commands::TestDecode { disasm } => {
             test_decode(&disasm)
@@ -303,60 +282,6 @@ fn run_flash(
         for &(n, a, v) in log.iter().take(40) { eprintln!("  +{} insns [{:08x}] <- {:08x}", n - last, a, v); last = n; }
     }
 
-    Ok(())
-}
-
-fn run_elf(
-    elf_path: &PathBuf,
-    max_instr: u64,
-    step: bool,
-    breakpoints: Vec<u32>,
-    dump_regs: bool,
-) -> anyhow::Result<()> {
-    println!("=== metaemu: Loading homebrew ELF from {} ===", elf_path.display());
-
-    let elf_str = elf_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
-    let (mut cpu, entry) = load_homebrew_elf(elf_str)?;
-    println!("Entry point: {:08X}", entry);
-
-    for bp in breakpoints {
-        cpu.add_breakpoint(bp);
-    }
-
-    if step {
-        cpu.enable_single_step();
-    }
-
-    print_regs(&cpu);
-
-    let mut executed = 0u64;
-    loop {
-        if max_instr > 0 && executed >= max_instr {
-            break;
-        }
-
-        let reason = cpu.step()?;
-        executed += 1;
-
-        match reason {
-            StopReason::Breakpoint => {
-                println!("\nBreakpoint at {:08X}", cpu.active_regs_ref().pc);
-                if dump_regs { print_regs(&cpu); }
-                if !step { break; }
-            }
-            StopReason::SingleStep => {
-                if dump_regs { print_regs(&cpu); }
-            }
-            StopReason::Halt | StopReason::Exception(_) | StopReason::InvalidInstruction(_) => {
-                if dump_regs { print_regs(&cpu); }
-                break;
-            }
-            _ => {}
-        }
-    }
-
-    println!("\nExecuted: {} instructions", executed);
-    print_regs(&cpu);
     Ok(())
 }
 

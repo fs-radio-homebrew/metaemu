@@ -329,40 +329,6 @@ pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
     Ok(cpu)
 }
 
-/// Load homebrew ELF firmware
-pub fn load_homebrew_elf(elf_path: &str) -> Result<(MetaCpu, u32)> {
-    let mut memory = Memory::new();
-    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
-    let peripherals = create_peripherals_0286(None);
-
-    for p in &peripherals {
-        let p_locked = p.lock().unwrap();
-        let region = crate::memory::MemRegion::mmio(
-            p_locked.base_addr(),
-            p_locked.size(),
-            p_locked.name().to_string(),
-            p.clone()
-        );
-        memory.add_region(region);
-    }
-
-    // Share the controller with the IRQ test source (if enabled).
-    let irq_controller = peripherals.iter().find_map(|p| {
-        let pl = p.lock().unwrap();
-        pl.irq_controller()
-    }).unwrap_or(irq_controller);
-    let mut cpu = MetaCpu::new(memory, irq_controller);
-    let entry = cpu.memory.load_elf(elf_path)?;
-
-    cpu.active_regs().pc = entry;
-    cpu.active_regs().a0[0] = 0xB0AA5000;
-    cpu.active_regs().a1[0] = 0xB065DA78;
-    cpu.active_regs().a0[1] = 0xB0AA5000;
-    cpu.set_boot_stage(BootStage::Running);
-
-    Ok((cpu, entry))
-}
-
 /// Create a MetaCpu configured for 0037 from raw AT45DB flash dump
 /// Records of the core's own load script (inside the decompressed core).
 /// See sdk/docs/CORE_LOAD.md and extra-tools/core_loadscript.py.
