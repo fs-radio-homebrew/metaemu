@@ -109,15 +109,17 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let e0000_off = 0; // 0xE0000000 is the base of this bank
     banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
 
-    // Populate SRAM vector table at 0x80010000 (SRAM bank index 1) with pointers
+    // Populate SRAM vector table at 0x80010000 (opt-in: METAEMU_ROM_VECTORS=1) (SRAM bank index 1) with pointers
     // to cleanroom ROM kernel API functions. This replaces the ROM boot-time
     // initialization that we bypass in LLE mode.
     let sram_bank_idx = BANKS.iter().position(|b| b.0 == 0x8001_0000).unwrap();
+    let inject_vectors = std::env::var("METAEMU_ROM_VECTORS").is_ok();
     let mut put_vt = |offset: u32, target: u32| {
         let off = offset as usize;
         banks[sram_bank_idx][off..off + 4].copy_from_slice(&target.to_le_bytes());
     };
     // Map vector table entries to ROM kernel API stubs
+if inject_vectors {
     put_vt(0x00a8, 0x8000_3000); // thunk_EXT_FUN_800100a8 -> rom_kapi_00a8
     put_vt(0x012c, 0x8000_3100); // thunk_EXT_FUN_8001012c -> rom_kapi_012c
     put_vt(0x016c, 0x8000_3200); // thunk_EXT_FUN_8001016c -> rom_kapi_016c
@@ -128,7 +130,8 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     put_vt(0x0284, 0x8000_3430); // thunk_EXT_FUN_80010284 -> rom_kapi_0284
     put_vt(0x0288, 0x8000_3440); // thunk_EXT_FUN_80010288 -> rom_kapi_0288
     put_vt(0x0300, 0x8000_3500); // thunk_EXT_FUN_80010300 -> rom_kapi_0300
-    put_vt(0x0314, 0x8000_3600); // thunk_EXT_FUN_80010314 -> rom_kapi_0314
+    put_vt(0x0314, 0x8000_3600);
+    } // thunk_EXT_FUN_80010314 -> rom_kapi_0314
 
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
     // The ROM hands stage2 (and, via stage2, image B) a pointer in D1Ar1 to
@@ -174,6 +177,17 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         eprintln!("[LOADER] Verify E002294C = {:#x} (expected a300d020)", val);
     }
     
+    // Debug: report SRAM vector table state after load (METAEMU_TRACE_MMIO).
+    {
+        let idx = BANKS.iter().position(|b| b.0 == 0x8001_0000).unwrap();
+        let nz = banks[idx][0..0x400].iter().filter(|&&b| b != 0).count();
+        println!("[LOADER] SRAM vector table @ 0x80010000: {} non-zero bytes in first 0x400", nz);
+        for off in (0..0x400).step_by(4) {
+            let v = u32::from_le_bytes([banks[idx][off], banks[idx][off+1], banks[idx][off+2], banks[idx][off+3]]);
+            if v != 0 { println!("[LOADER]   VT[0x{:04x}] = {:#010x}", 0x10000 + off, v); }
+        }
+    }
+
     // Vector table patch (BNVR -> HLE ROM) disabled for LLE mode.
     // In LLE, the boot script DMA loads the real vectors into SRAM.
     // Re-enable only for HLE mode.
