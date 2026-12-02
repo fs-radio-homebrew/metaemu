@@ -16,6 +16,10 @@ pub struct SystemIrqController {
     /// HWVECnEXT: trigger vector (low 4 bits) and target thread (bits 31:16).
     vector: Vec<u32>,
     meta_status: [u32; 4],
+    /// 0x0482_0004: global IRQ enable (RAM-backed).
+    global_enable: u32,
+    /// RAM backing for unmodelled registers in the IRQ window.
+    scratch: std::collections::HashMap<u32, u32>,
 }
 
 impl SystemIrqController {
@@ -75,11 +79,12 @@ impl Peripheral for SystemIrqController {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let v = match addr {
             0x0482_0000 => self.meta_status.iter().enumerate().fold(0, |v, (i, &s)| v | s << (i * 4)),
+            0x0482_0004 => self.global_enable,
             0x0482_0010..=0x0482_0028 => self.bank_mask(((addr - 0x0482_0010) / 8) as usize),
             0x0482_0030..=0x0482_0048 => (self.level_sense >> (((addr - 0x0482_0030) / 8) * 32)) as u32,
             0x0482_0050..=0x0482_0068 => (self.enabled >> (((addr - 0x0482_0050) / 8) * 32)) as u32,
             a if Self::vec_irq(a).is_some() => self.vector[Self::vec_irq(a).unwrap()],
-            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+            a => *self.scratch.entry(a).or_insert(0),
         };
         trace!("system IRQ read [{:#x}] -> {:#x}", addr, v);
         Ok(v)
@@ -89,6 +94,7 @@ impl Peripheral for SystemIrqController {
             0x0482_0000 => {
                 for t in 0..4 { self.meta_status[t] = (self.meta_status[t] & !(0xF << (t * 4))) | ((val >> (t * 4)) & 0xF); }
             }
+            0x0482_0004 => { self.global_enable = val; }
             0x0482_0010..=0x0482_0028 => self.set_bank(((addr - 0x0482_0010) / 8) as usize, val, true),
             0x0482_0030..=0x0482_0048 => {
                 let bank = ((addr - 0x0482_0030) / 8) as usize;
@@ -104,7 +110,7 @@ impl Peripheral for SystemIrqController {
                 self.vector[irq] = val;
                 debug!("IRQ {} routed to trigger {} (thread {})", irq, val & 0xF, (val & 0xF).wrapping_sub(4));
             }
-            _ => return Err(format!("unmodelled system IRQ register {:#x}", addr)),
+            a => { self.scratch.insert(a, val); }
         }
         Ok(())
     }
