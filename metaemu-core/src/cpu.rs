@@ -645,46 +645,6 @@ impl MetaCpu {
                 }
             }
         }
-        // POLL_LOOP_FIX: poll-loop b03b72c4/b03b7314 attende evento-7 kernel
-        // (0x8003ad84 spin su [0x0204704c] bit0) + test condizione 0xb03b71fc.
-        // Fix: salva D1.5 (state) in [gbp+0xa99e] all'ingresso (0xb03b72c4),
-        // ripristina all'uscita (0xb03b7328), incrementa all'uscita.
-        // Opt-in (METAEMU_POLL_FIX): NOT faithful, D1.5 is a pointer, not the state.
-        // Disabled by default - was interfering with state machine progression
-        if false && env_on!("METAEMU_POLL_FIX") {
-            let t = self.active_thread as usize;
-            let pc = self.threads[t].regs.pc;
-            let gbp = self.threads[t].regs.a1[0];
-            let state_addr = gbp.wrapping_add(0xa99e);
-            
-            // Ingresso poll-loop: salva D1.5 in memoria globale
-            if pc == 0xb03b_72c4 {
-                let state = self.threads[t].regs.d1[5];
-                let _ = self.memory.write32(state_addr, state);
-                eprintln!("POLL_LOOP_FIX save state {} at 0xb03b72c4 insn={}", state, self.instruction_count);
-            }
-            
-            // Uscita poll-loop: ripristina D1.5 da memoria, incrementa
-            if pc == 0xb03b_7328 {
-                if let Ok(state) = self.memory.read32(state_addr) {
-                    self.threads[t].regs.d1[5] = state;
-                    let new_state = state.wrapping_add(1);
-                    self.threads[t].regs.d1[5] = new_state;
-                    let _ = self.memory.write32(state_addr, new_state);
-                    eprintln!("POLL_LOOP_FIX restore+inc state {}->{} at 0xb03b7328 insn={}", 
-                        self.threads[t].regs.d1[5].wrapping_sub(1), new_state, self.instruction_count);
-                }
-            }
-            
-            // Forza uscita poll-loop: forza D0Re0=1 a 0xb03b7318 per matchare D0[7]=1 e uscire dal loop
-            // Opt-in only (METAEMU_EVENT7_FIX): not faithful, forces early exit
-            // Disabled for LLE boot - image B has its own poll loop at different address
-            if false && env_on!("METAEMU_EVENT7_FIX") && pc == 0xb03b_7318 {
-                self.threads[t].regs.d0[0] = 1;
-                eprintln!("EVENT7_FIX poll-loop exit forced at 0xb03b7318 insn={}", self.instruction_count);
-            }
-        }
-
         // Hack: skip kernel wait call in poll loop handler (b03b72fc CALLR to 0x8003ad84)
         // The kernel wait spins forever; we skip it so poll loop can exit and state machine advances.
         {
