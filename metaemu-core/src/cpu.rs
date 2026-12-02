@@ -679,7 +679,7 @@ impl MetaCpu {
                 self.threads[t].regs.a0[0] = 0xE001_B000;   // A0StP: stack
                 self.threads[t].regs.d1[3] = 0xE00F_0000;   // D1Ar1: boot descriptor
                 self.threads[t].regs.d0[3] = 0;             // D0Ar2: boot flags
-                self.threads[t].regs.pc = 0xB037_5274;       // kernel entry
+                self.threads[t].regs.pc = 0x8001_0000;       // kernel entry (kernel.bin)
                 eprintln!("[KERNEL_HANDOFF] T{} -> kernel entry 0xB0375274 (ret 0xE0000010)", t);
                 return Ok(StopReason::None);
             }
