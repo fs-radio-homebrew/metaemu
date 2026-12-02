@@ -238,13 +238,19 @@ fn run_flash(
                     // In upload mode the host reads firmware FROM the device, so seed
                     // the device with the source image (METAEMU_USB_FIRMWARE) to read back.
                     if upload_mode {
-                        // Seed order: METAEMU_USB_FIRMWARE, else the --flash image
-                        // (the device's real content), else a 64 KiB test pattern.
-                        let seed = firmware_path.as_ref()
-                            .and_then(|p| fs::read(p).ok())
-                            .or_else(|| fs::read(flash_path).ok())
-                            .unwrap_or_else(|| (0u8..=255).cycle().take(64 * 1024).collect());
-                        eprintln!("[USB HOST] Upload mode: seeded device with {} bytes", seed.len());
+                        // The DFU device's storage is the emulated AT45 flash, exactly as
+                        // imageA would expose it for a DFU upload. De-page the 528-byte
+                        // records (120 data bytes + 8-byte trailer) so the upload yields
+                        // a flat firmware image rather than the raw paged dump.
+                        let flat = de_page_at45(&fs::read(flash_path).unwrap_or_default());
+                        // A *.sap.bin output requests the ISU -> SAP transform
+                        // (strip the 0x7C-byte ISU header, append the stored MD5),
+                        // i.e. exactly what metaemu-isutool/isu_to_sap produces.
+                        let sap = upload_output.as_ref()
+                            .map(|p| p.to_string_lossy().to_lowercase().ends_with("sap.bin"))
+                            .unwrap_or(false);
+                        let seed = if sap { isu_to_sap(&flat) } else { flat };
+                        eprintln!("[USB HOST] Upload mode: device flash exposed as {} bytes ({})", seed.len(), if sap { "sap" } else { "raw" });
                         usb_dev.set_firmware(seed);
                     }
                     usb_host = Some(UsbHost::new(0x0200_0000, firmware_path, upload_mode, upload_output));
@@ -358,8 +364,7 @@ fn test_decode(disasm_path: &PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_regs(cpu: &MetaCpu) {
-    let r = cpu.active_regs_ref();
+fn print_regs(cpu: &MetaCpu) {    let r = cpu.active_regs_ref();
     let f = r.flags();
     println!("Thread {}:  PC={:08X}  flags Z{} N{} C{} V{}", cpu.active_thread, r.pc, f.z as u8, f.n as u8, f.c as u8, f.v as u8);
     println!("  A0StP={:08X} A0FrP={:08X} A1GbP={:08X} A1LbP={:08X} D1RtP={:08X}", r.a0[0], r.a0[1], r.a1[0], r.a1[1], r.d1[4]);
@@ -383,4 +388,27 @@ fn print_regs(cpu: &MetaCpu) {
             println!("    T{} {:08X}: {:08X}  {}", t, pc, w, name);
         }
     }
+}
+/// Convert a raw AT45DB 528-byte-page dump into a flat firmware image by
+/// stripping the 8-byte block trailer (next pointer + flags + CRC16) that
+/// follows every 120 data bytes. This is the layout imageA exposes for a DFU
+/// upload, and matches the flat binary produced by `metaemu-isutool/isu_to_sap`.
+fn de_page_at45(raw: &[u8]) -> Vec<u8> {
+    const PAGE: usize = 528;
+    const DATA: usize = 120;
+    let mut out = Vec::with_capacity(raw.len() / PAGE * DATA);
+    for page in raw.chunks(PAGE) {
+        out.extend_from_slice(&page[..page.len().min(DATA)]);
+    }
+    out
+}
+
+/// ISU -> SAP transform (same as metaemu-isutool/isu_to_sap): drop the 0x7C-byte
+/// ISU header and append the 4-byte MD5 stored at 0x6C.
+fn isu_to_sap(isu: &[u8]) -> Vec<u8> {
+    if isu.len() < 124 { return isu.to_vec(); }
+    let mut sap = Vec::with_capacity(isu.len() - 76 + 4);
+    sap.extend_from_slice(&isu[76..isu.len() - 16]);
+    sap.extend_from_slice(&isu[108..112]);
+    sap
 }

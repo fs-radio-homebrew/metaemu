@@ -177,11 +177,16 @@ METAEMU_USB_HOST=1 METAEMU_USB_UPLOAD=1 \
 
 The emulator will:
 1. Simulate USB bus reset and enumeration
-2. Seed the emulated device with a source image (`METAEMU_USB_FIRMWARE` if set,
-   otherwise the `--flash` image, otherwise a 64 KiB test pattern)
-3. Perform DFU upload (UPLOAD), reading the firmware back from the device
+2. Expose the emulated device's flash (the `--flash` image) as the DFU storage,
+   de-paged from the 528-byte AT45 records (120 data bytes + 8-byte trailer)
+3. Perform DFU upload (UPLOAD), reading that flash content back over DFU
 4. Save the result to the path in `METAEMU_USB_UPLOAD_OUTPUT`
 5. Stop cleanly
+
+The uploaded image is the flat firmware as imageA would expose it. If the output
+file name ends in `sap.bin`, the ISU -> SAP transform is applied (strip the
+0x7C-byte ISU header, append the stored MD5) — the same output as
+`metaemu-isutool/isu_to_sap`. Use a plain `.bin` name for the raw de-paged image.
 
 ### DFU Protocol Note
 **Important**: the DFU naming is counterintuitive — it is from the host's
