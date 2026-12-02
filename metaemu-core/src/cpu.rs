@@ -784,53 +784,11 @@ impl MetaCpu {
         self.instruction_count += 1;
         self.cycle_count += self.pending_cycles as u64;
 
-        // WORKAROUND (LLE): imageB AT45 bit-bang loop at 0xE0000264-0xE000027C
-        // writes addr_reg (0x02000004) bit0 toggling 1/0 forever, waiting for
-        // hardware SPI that isn't emulated yet. After N iterations, force PC past
-        // the loop (0xE0000280) to let boot continue. Remove when SPI1/FSB DMA
-        // init is emulated.
-        if pc >= 0xE000_0264 && pc <= 0xE000_027C {
-            self.bitbang_loop_count += 1;
-            if self.bitbang_loop_count >= 500 {
-                self.bitbang_loop_count = 0;
-                self.threads[t].regs.pc = 0xE000_0280;
-                if env_on!("METAEMU_TRACE_HLE") {
-                    eprintln!("[WORKAROUND] force-exit AT45 bit-bang loop at insn={}", self.instruction_count);
-                }
-                return Ok(StopReason::None);
-            }
-        } else {
-            self.bitbang_loop_count = 0;
-        }
+        // NOTE: removed HLE workarounds (AT45 bit-bang force-exit @ 0xE0000264,
+        // memcpy force-exit @ 0xE00010F4). These truncated real firmware loops
+        // and corrupted the boot. The full-duplex SPI1/FSB AT45 DMA and coremem
+        // write path now handle these faithfully (LLE).
 
-        // DEBUG: imageB memcpy loop at 0xE00010F4-0xE0001148. Print D0Ar2 (count)
-        // and D1Ar1 (src) every 100k iterations to diagnose infinite loop.
-        if pc >= 0xE000_10F4 && pc <= 0xE000_1148 {
-            if self.instruction_count % 100_000 == 0 {
-                let r = &self.threads[t].regs;
-                eprintln!("[COPY] pc={:#x} D0Ar2(count)={:#x} D1Ar1(src)={:#x} D0.5(dst)={:#x} insn={}", pc, r.d0[3], r.d1[3], r.d0[5], self.instruction_count);
-            }
-            // WORKAROUND: force-exit memcpy loop after 5000 iterations (hardware DMA
-            // not emulated; src is zeros so copy is useless anyway).
-            self.bitbang_loop_count += 1;
-            if self.bitbang_loop_count >= 5000 {
-                self.bitbang_loop_count = 0;
-                self.threads[t].regs.pc = 0xE000_114C;
-                if env_on!("METAEMU_TRACE_HLE") {
-                    eprintln!("[WORKAROUND] force-exit memcpy loop at insn={}", self.instruction_count);
-                }
-                return Ok(StopReason::None);
-            }
-        } else {
-            self.bitbang_loop_count = 0;
-        }
-
-        // DEBUG: imageB bit-bang loop entry at 0xE0000264. Print return address
-        // (D1RtP) on first hit to identify caller (interrupt vector 0x44/0xc4?).
-        if pc == 0xE000_0264 && self.bitbang_loop_count == 0 {
-            let r = &self.threads[t].regs;
-            eprintln!("[BITBANG] entry at insn={} D1RtP(ret)={:#x} D0Ar2={:#x} D1Ar1={:#x}", self.instruction_count, r.d1[4], r.d0[3], r.d1[3]);
-        }
         if self.single_step {
             self.single_step = false;
             self.stop_reason = StopReason::SingleStep;
