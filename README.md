@@ -178,7 +178,7 @@ METAEMU_USB_HOST=1 METAEMU_USB_UPLOAD=1 \
 The emulator will:
 1. Simulate USB bus reset and enumeration
 2. Seed the emulated device with a source image (`METAEMU_USB_FIRMWARE` if set,
-   otherwise a 64 KiB test pattern)
+   otherwise the `--flash` image, otherwise a 64 KiB test pattern)
 3. Perform DFU upload (UPLOAD), reading the firmware back from the device
 4. Save the result to the path in `METAEMU_USB_UPLOAD_OUTPUT`
 5. Stop cleanly

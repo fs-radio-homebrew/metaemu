@@ -238,8 +238,11 @@ fn run_flash(
                     // In upload mode the host reads firmware FROM the device, so seed
                     // the device with the source image (METAEMU_USB_FIRMWARE) to read back.
                     if upload_mode {
+                        // Seed order: METAEMU_USB_FIRMWARE, else the --flash image
+                        // (the device's real content), else a 64 KiB test pattern.
                         let seed = firmware_path.as_ref()
                             .and_then(|p| fs::read(p).ok())
+                            .or_else(|| fs::read(flash_path).ok())
                             .unwrap_or_else(|| (0u8..=255).cycle().take(64 * 1024).collect());
                         eprintln!("[USB HOST] Upload mode: seeded device with {} bytes", seed.len());
                         usb_dev.set_firmware(seed);
