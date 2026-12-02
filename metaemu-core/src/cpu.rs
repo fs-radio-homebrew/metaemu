@@ -1134,7 +1134,8 @@ impl MetaCpu {
         // forms bits 1..4 are the condition code.
         let o1z = !cond && matches!(major, 0 | 1 | 8) && (w >> 2) & 1 != 0;
         let base = match (is_addr, unit_bit) { (true, 1) => U_A1, (true, _) => U_A0, (false, 1) => U_D1, _ => U_D0 };
-        let mut dn = (w >> 19) & 31;
+        // AND (major 2) dest is A[26:21]>>1 (GNU D0.8); ADD/MOV (major 0) uses bits[23:19].
+        let mut dn = if major == 2 { ((w >> 21) & 0x3f) >> 1 } else { (w >> 19) & 31 };
         let s1n = (w >> 14) & 31;
         let s2n = (w >> 9) & 31;
         let mut du = base;
