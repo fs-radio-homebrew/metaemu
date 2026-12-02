@@ -270,7 +270,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
 
     // META ABI: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2, D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1
     cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
-    cpu.threads[0].regs.d0[3] = 0;             // D0Ar2 = boot mode (0 = normal)
+    cpu.threads[0].regs.d0[3] = if image_a { 0x1_0000 } else { 0 }; // D0Ar2 = boot mode (imageA DFU = 0x10000)
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
     cpu.threads[0].regs.d1[4] = 0;             // D1RtP = no return
     cpu.threads[0].regs.d1[5] = 0xE000_0000; // D1.5 = PIC load base (imageB reloc)
