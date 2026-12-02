@@ -575,6 +575,14 @@ impl MetaCpu {
     }
     fn st32(&mut self, a: u32, v: u32) -> Result<(), String> {
         if let Some((pc, log)) = self.pc_write_log.as_mut() { if *pc == self.threads[self.active_thread as usize].regs.pc { log.push((self.instruction_count, a, v)); } }
+        // METAEMU_TRACE_STRINGS: imageA passes message strings by value to its
+        // front-panel write helper (FUN_e0000a30); log the string argument.
+        if env_on!("METAEMU_TRACE_STRINGS") && self.threads[self.active_thread as usize].regs.pc == 0xE000_0A30 {
+            let r = self.active_regs_ref();
+            if let Some(s) = self.rodata_string(r.d0[3]) {
+                eprintln!("[STR] T{} pc=e0000a30 panel-write \"{}\"", self.active_thread, s);
+            }
+        }
         // METAEMU_TRACE_STRINGS: log printable bytes written to MMIO (internal
         // debug serial port) as buffered text lines.
         if env_on!("METAEMU_TRACE_STRINGS") && Self::is_io(a) {
