@@ -11,13 +11,6 @@
 	.global _rom_start
 _rom_start:
 	.org 0x0000
-	MOV    D0.3, #0              /* D0Ar2 = 0 -> Image B (normal boot) */
-	MOVT   A0.3, #0xE000        /* A0.3 = 0xE0000000 (stage2_loader base) */
-	ADD    A0.3, A0.3, #0x0     /* A0.3 = 0xE0000000 */
-	; READ GPIO pin 0x02047154 bit0 for boot mode (Image A DFU vs normal)
-	GETW   D0.5, [A0.2]
-	CMP   D0.5, #0
-	JNE   D0.3, D0.5            /* if GPIO bit0 == 1 -> Image A (DFU) */
 	B	_rom_block_check	/* type-5 record block validation */
 	.org 0x0014
 	B	_rom_delay_unit		/* script op 0: one delay unit */
@@ -32,6 +25,68 @@ _rom_start:
 	   0x80010004+ and through pointers such as [A1GbP+0x20] in stage3). */
 	.org 0x21b4
 	B	_rom_crc16		/* crc16(buf, len, init): CCITT-FALSE */
+
+	/* ROM API dispatch (0x80002270) - DFU/stage3 calls this. Return 0. */
+	.org 0x2270
+	B	rom_api_stub
+rom_api_stub:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3000
+rom_kapi_00a8:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3100
+rom_kapi_012c:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3200
+rom_kapi_016c:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3300
+rom_kapi_0184:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3400
+rom_kapi_0270:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3410
+rom_kapi_0274:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3420
+rom_kapi_027c:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3430
+rom_kapi_0284:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3440
+rom_kapi_0288:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3500
+rom_kapi_0300:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
+
+	.org 0x3600
+rom_kapi_0314:
+	MOV    D0Re0, #0
+	MOV    PC, D1RtP
 
 	.org 0x4000
 rom_unimpl_0000: B rom_unimpl_0000
