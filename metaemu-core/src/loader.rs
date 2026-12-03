@@ -59,9 +59,12 @@ pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
 /// Starts at the ROM boot entry (0x80005000), lets the ROM do hardware init,
 /// chain loading, and register setup, then jump to stage2.
 pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
+    // Boot image selection via METAEMU_BOOT_IMAGE=A (DFU) or default (normal boot)
+    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
     println!("=== TRUE LLE Flash boot (ROM path) ===");
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
+    println!("[BOOT] image_a = {}", image_a);
 
     // Build RAM image with flash mapped for ROM access
     let mut memory = Memory::new();
@@ -139,10 +142,18 @@ pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
     cpu.fsb = fsb;
     
     // Start at ROM boot entry (0x80005000)
+    // The ROM boot code will run and return stage2 entry in D0Re0.
+    // We need to pass the boot mode (image_a) via registers for stage2.
+    // D0Ar2 = 0 for normal boot, 0x100000 for DFU (image A)
+    // D1RtP = 0xE0001D88 for imageB .data destination
     cpu.threads[0].running = true;
     cpu.threads[0].regs.a0[0] = 0xE001_B000; // A0StP (stack, grows up)
     cpu.threads[0].regs.pc = 0x8000_5000;    // ROM boot entry
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
+    // Pass boot mode in a register that the trampoline will use
+    cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
+    cpu.threads[0].regs.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP = imageB .data dest
+    cpu.threads[0].regs.d1[7] = if image_a { 0 } else { 0xE000_1D88 }; // D1.7 = save D1RtP
     
     // Park other threads
     const IDLE_PC: u32 = 0xE00F_F000;
