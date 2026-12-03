@@ -63,6 +63,9 @@ impl At45dbFlash {
     /// Convert AT45 address to dump offset
     /// AT45_addr = (page << 10) | byte
     pub fn at45_to_offset(&self, at45_addr: u32) -> usize {
+        // The flash dump uses 1024-byte logical pages for the chain area:
+        // page = addr >> 10, byte = addr & 0x3FF. Physical page size is 528 bytes.
+        // This matches the firmware's expected chain layout at AT45 address 0x60000.
         let page = (at45_addr >> 10) as usize;
         let byte = (at45_addr & 0x3FF) as usize;
         page * self.page_size + byte

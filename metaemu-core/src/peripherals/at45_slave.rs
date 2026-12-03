@@ -13,7 +13,8 @@ impl At45Slave {
         let addr = |i: usize| -> u32 { ((tx.get(i).copied().unwrap_or(0) as u32) << 16) | ((tx.get(i + 1).copied().unwrap_or(0) as u32) << 8) | tx.get(i + 2).copied().unwrap_or(0) as u32 };
         let pages = f.len() / Self::PAGE;
         let read_from = |a: u32| -> Vec<u8> {
-            // Continuous array read: wraps byte 527 -> next page byte 0.
+            // The flash dump uses 1024-byte logical pages (page = a >> 10, byte = a & 0x3FF)
+            // with physical 528-byte pages. This matches firmware expectations for chain at 0x60000.
             let (mut p, mut b) = (((a >> 10) as usize) % pages.max(1), (a & 0x3FF) as usize);
             (0..n).map(|_| { let v = Self::byte(f, p, b); b += 1; if b >= Self::PAGE { b = 0; p = (p + 1) % pages.max(1); } v }).collect()
         };
