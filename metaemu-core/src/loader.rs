@@ -340,6 +340,16 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     put(136, hdr(2));
     put(96, 1);
     put(200, hdr(3));
+
+    // imageA (DFU) needs the stage2 return address patched to the relocated
+    // copy (0xE0030108) instead of 0xE0000000. Without this the copy
+    // returns into overwritten memory (imageA data) and the boot faults.
+    // Chain offsets 0xBC/0xC0 = relocated 0xE00300BC/0xE00300C0.
+    if image_a {
+        let patch = |data: &mut [u8], off: usize, w: u32| data[off..off+4].copy_from_slice(&w.to_le_bytes());
+        patch(&mut banks[e0000_bank_idx], 0xBC, 0x032B_0005); // MOVT D1RtP,#0xE003
+        patch(&mut banks[e0000_bank_idx], 0xC0, 0x022C_8108); // ADD D1RtP,#0x108
+    }
     // Image B copies the descriptor to 0x04830000 (0xE000048C) and stage3
     // passes that pointer to the ROM callback table (0xE0003A68), so the
     // same 0x100-byte descriptor must also be visible in core-memory.

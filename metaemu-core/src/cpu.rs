@@ -682,9 +682,10 @@ impl MetaCpu {
             let mut r = self.active_regs();
             r.a0[0] = 0xE001_B000;          // A0StP (grows up)
             r.d1[3] = 0xE00F_0000;          // D1Ar1 = boot descriptor
-            // D0Ar2 is set by stage2 itself (0xE0000050: MOVT D0Ar2,#0xE000)
-            // so the hand-off value is overwritten. Only D0.5 (boot mode) matters.
-            r.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode
+            // D0Ar2 = boot mode: stage2 at 0xE0000040 does MOV D0.5,D0Ar2,
+            // then at 0xE0000084 tests D0.5>>20 & 3 to select imageA (1) vs imageB.
+            r.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
+            r.d0[5] = r.d0[3];              // D0.5 = boot mode
             // D1Ar3 = end of loaded blob (stage2 overwrites this at 0xE0000058
             // with the copy length, so the hand-off value only matters for imageB)
             r.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP
