@@ -6,21 +6,11 @@ Emulatore **LLE** (low-level) del core Imagination META (metag) + periferiche 00
 Boot reale: parte da `stage2_loader` @ `0xE0000000`, esegue imageB → stage3 →
 DMA script di boot → EXEC core. **NO HLE** (divieto esplicito utente: la ROM
 on-chip non si simula con shortcut Rust; il clean-room ROM è codice META reale
-in `metaemu/rom/` eseguito dalla CPU).
+in `metaemu/rom/` eseguito dalla CPU). `hle.rs` e `meos_task.rs` rimossi.
 
-Branch attivo: `lle-experiment`. Build headless: `cargo build --release -p metaemu-core --example tracecall`.
+Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-cli`.
 
 ---
-
-##errori vari
-- [ ] Check failure on line 1 in .github/workflows/windows-build.yml
-
-
-  GitHub Actions
-  / .github/workflows/windows-build.yml
-  Invalid workflow file
-
-  (Line: 74, Col: 14): Unexpected symbol: '('. Located at position 22 within expression: matrix.target.replace('-', '_')
 
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 
@@ -58,7 +48,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] Rimossa copia stale `At45Flash` da mod.rs.
 - [x] DMA contiguo script di boot (41 record × 520 B = 21320 B) → SRAM 0x80010000.
       COREMEM ora legge dati reali (type=5 DATA, type=4 ZERO).
-- [ ] **RISOLVERE**: crash `InvalidInstruction @ 0x8001A444` — sovrapposizione in
+- [x] **RISOLVERE**: crash `InvalidInstruction @ 0x8001A444` — sovrapposizione in
       SRAM tra script DMA'd (0x80010000..0x80015348) e vector table/kernel.
       Verificare se bank=0x11 deve mappare a SRAM dedicata allo script (non kernel),
       oppure se lo script va in un altro indirizzo.
@@ -66,11 +56,27 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] GPIO, clock/reset, IRQ routing completi per activation display/audio.
 - [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi.
 
+### Boot imageB (boot normale) — avanzamento sessione corrente
+- [x] imageB completa la copia: patch `.data` relocation (D1.5 = 0xE0001D88,
+      A1.2 = D1.5) — prima imageB sovrascriveva il proprio codice e restava
+      nel copy-loop (`0xE0000138`).
+- [x] imageB processa i record del boot script (`ROM block_check` ogni ~9500
+      istruzioni, poi rientro in stage2).
+- [x] Registri IRQ non modellati (`0x04820004/08/...`) RAM-backed invece di
+      errore periferico (bloccavano il boot).
+- [ ] T1..T3 ricevono entry point non valido (PC = top della finestra core
+      memory): la tabella thread/vector SRAM `0x80010xxx` non viene mai scritta
+      (0 byte non-zero, nessuna scrittura osservata). Da capire chi la installa.
+- [ ] Raggiungere stage3/LZO ed il core 0037 nel boot normale.
+
 
 ### Diagnostica boot (opt-in, default-off)
 - [x] `tracecall`, `livedump`, `dumpregs`, `probe_record` (examples headless).
 - [x] `METAEMU_TRACE_INSN`, `METAEMU_TRACE_MMIO`, `METAEMU_TRACE_OLED`, ecc.
 - [ ] Rimuovere preload-script fragile una volta che il DMA hardware è fedele.
+- [x] `METAEMU_TRACE_STRINGS=1`: logga i puntatori alle stringhe rodata di imageA
+      (`[STR]`, es. "DFU mode", "Test DFU device") e i byte ASCII su MMIO (`[SER]`).
+- [x] `METAEMU_BOOT_IMAGE=A` default per il boot DFU; `--lle` rimosso (LLE unico).
 
 ---
 
@@ -86,6 +92,23 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Implementare il protocollo MCP solo dopo aver identificato il data format;
       NON sintetizzare serial/panel data per forzare il boot.
 
+## USB DFU (Device Firmware Upgrade) — FATTO
+
+- [x] `UsbDevice` peripheral @ `0x0200_0000`: richieste standard USB
+      (GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION) + classe DFU
+      (DNLOAD, UPLOAD, GETSTATUS, CLRSTATUS, GETSTATE, ABORT, DETACH).
+- [x] `UsbHost` simulator (`METAEMU_USB_HOST=1`): reset, enumerazione,
+      download/upload DFU a blocchi da 2048 B.
+- [x] Download (host→radio): firmware salvato in
+      `/tmp/metaemu_usb_dfu/firmware.dfu` (~1.1 MB).
+- [x] Upload (radio→host): legge la flash de-pagata (record AT45 528 B =
+      120 dati + 8 trailer); output `.sap.bin` con trasformazione ISU→SAP
+      (come `metaemu-isutool/isu_to_sap`).
+- [x] ROM: stub `rom_kapi_*` per i thunk `0x8001xxxx` chiamati da imageA
+      (vettori in SRAM, non ROM: la tabella `0x80010xxx` non è mai installata).
+- [ ] Completare il manifest DFU (il firmware imageA va in fault sul `RTH` a 0
+      perché il kernel MEOS non è emulato).
+
 ---
 
 ## Implementazione nuovo core (META122)
@@ -99,7 +122,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 # extra
 
-- [ ] crare tool per convertire un immagine isu in dump flash
+- [x] crare tool per convertire un immagine isu in dump flash (`metaemu-isutool`)
 - [ ] emulate networking to host (wifi)
 - [ ] emulate enetworking to host (eth)
 
@@ -124,6 +147,12 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Route audio output verso Windows/Linux.
 - [ ] Leggere un MP3 per emulare radio FM/DAB.
 - [ ] Implementare DFU boot mode "just for fun".
+
+## Strumenti / CI — FATTO
+
+- [x] `metaemu-isutool`: converte `.isu` → dump flash (`.bin`) e `.isu` → `.sap`.
+- [x] Workflow GitHub Actions Windows/Linux corretto (espressioni `.replace()` non
+      valide in Actions; sanitizzazione target spostata in bash).
 
 ---
 
