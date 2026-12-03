@@ -7,6 +7,47 @@ typedef unsigned char u8;
  * check value. Seen: 0x8005 (register scripts), 0x8000 (LOAD payloads). */
 #define BLK_MARK 0x8000u
 
+/* DEBUG_UART: Standard 16550 UART at 0x03F8 (COM1).
+ * Enabled via METAEMU_DEBUG_UART=1 environment variable. */
+#define DEBUG_UART_BASE 0x03F8u
+#define DEBUG_UART_THR  (DEBUG_UART_BASE + 0x00)
+#define DEBUG_UART_LSR  (DEBUG_UART_BASE + 0x05)
+#define DEBUG_UART_LCR  (DEBUG_UART_BASE + 0x03)
+#define DEBUG_UART_FCR  (DEBUG_UART_BASE + 0x02)
+#define DEBUG_UART_IER  (DEBUG_UART_BASE + 0x01)
+#define DEBUG_UART_DLL  (DEBUG_UART_BASE + 0x00)
+#define DEBUG_UART_DLM  (DEBUG_UART_BASE + 0x01)
+
+/* Volatile pointer for MMIO */
+#define REG32(addr) (*(volatile u32*)(addr))
+
+static void debug_uart_init(void)
+{
+	/* 16550 init sequence: disable interrupts, set DLAB, set divisor, 8N1 */
+	REG32(DEBUG_UART_IER) = 0x00;  /* Disable all interrupts */
+	REG32(DEBUG_UART_LCR) = 0x80;  /* DLAB=1 to set divisor */
+	REG32(DEBUG_UART_DLL) = 0x01;  /* Divisor low = 1 (115200 @ 1.8432MHz) */
+	REG32(DEBUG_UART_DLM) = 0x00;  /* Divisor high = 0 */
+	REG32(DEBUG_UART_LCR) = 0x03;  /* 8N1, DLAB=0 */
+	REG32(DEBUG_UART_FCR) = 0x00;  /* FIFO disabled */
+}
+
+static void debug_uart_putc(char ch)
+{
+	REG32(DEBUG_UART_BASE + 0x00) = (u32)(u8)ch;
+}
+
+static void debug_uart_puts(const char *s)
+{
+	/* Simple loop - avoid while which gcc miscompiles */
+	int i;
+	for (i = 0; i < 32; i++) {
+		char ch = s[i];
+		if (ch == 0) break;
+		debug_uart_putc(ch);
+	}
+}
+
 /* ROM 0x800021B4(buf, len, init): CRC-16/CCITT-FALSE update (poly 0x1021,
  * MSB first, no final xor). Identified on real data: stage3 (0xE0003190)
  * calls it through [A1GbP+0x20] over the 0x588E6-byte FSH1 core image with
@@ -122,10 +163,6 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
 
 #define DMA_PERIPH_SPI1	0x01010CD8
 
-/* Volatile pointers for MMIO access */
-#define REG32(addr)	(*(volatile u32*)(addr))
-
-
 /* NOTE: metag-gcc 4.2.4 mis-compiles any test of bit 17 ("x & 0x20000")
  * into TSTT x,#0x2, i.e. it drops the 0x10000 bit and the loop never
  * terminates. The emulated FSB services a started DMA channel in the same
@@ -134,9 +171,8 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
  * settle delay) instead of spinning on a mis-compiled bit test. */
 static void poll_dma(void)
 {
+	/* Simple delay - emulated FSB completes synchronously */
 	register u32 i;
-	(void)REG32(FSB_CH1_STAT);
-	(void)REG32(FSB_CH0_STAT);
 	for (i = 0; i < 64u; i++) ;
 }
 
@@ -193,16 +229,22 @@ void at45_read(u32 flash_addr, u32 dst, u32 len)
  * Returns stage2 entry address in D0Re0 */
 void rom_boot(void)
 {
+	debug_uart_init();
+	debug_uart_puts("[ROM] Boot...\r\n");
+
 	/* 1. Initialize SPI1/FSB for AT45 flash */
 	REG32(FSB_CH1_CFG) = 0x01010CD8;
 	REG32(SPI1_CFG) = 0x01010CD8;
+	debug_uart_puts("[ROM] SPI done\r\n");
 
 	/* 2. Read page-0 header (page 0, byte 0) into LOAD_BASE. */
 	at45_read(0, LOAD_BASE, 528);
 	/* Verify magic */
 	if (REG32(LOAD_BASE) != 0x01AA5500) {
+		debug_uart_puts("[ROM] ERROR: Bad magic\r\n");
 		while (1) ;  /* boot_fail */
 	}
+	debug_uart_puts("[ROM] Magic OK\r\n");
 
 	/* Read script address and SPI config */
 	u32 script_addr = REG32(LOAD_BASE + 8);
@@ -223,6 +265,7 @@ void rom_boot(void)
 		if (next_addr == 0) break;
 		block_addr = next_addr;
 	}
+	debug_uart_puts("[ROM] Chain done\r\n");
 
 	/* 4. Write boot descriptor */
 	REG32(0xE00F0000 + 136) = script_addr;
@@ -251,5 +294,6 @@ void rom_boot(void)
 	vt[0x288/4] = 0x80003440;
 	vt[0x300/4] = 0x80003500;
 	vt[0x314/4] = 0x80003600;
+	debug_uart_puts("[ROM] Done\r\n");
 
 }

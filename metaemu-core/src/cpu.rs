@@ -335,7 +335,7 @@ impl MetaCpu {
         Self {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
-            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5250, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
+            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5200, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
             trace: std::collections::VecDeque::with_capacity(4096),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
@@ -742,11 +742,6 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
-        // Debug: trace instruction fetch for s3init region
-        if pc >= 0xE0003A00 && pc < 0xE0003C00 {
-            let insn_bytes = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
-            eprintln!("[FETCH_DBG] PC={:08x} insn_bytes={:08x}", pc, insn_bytes);
-        }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;

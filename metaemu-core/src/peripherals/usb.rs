@@ -646,8 +646,21 @@ impl UsbHost {
                 }
             }
             HostState::Reset => {
+                eprintln!("[USB HOST DEBUG] Reset state entered");
                 // Simulate USB bus reset: device should go to Default state
-                eprintln!("[USB HOST] Bus reset complete, device in Default state");
+                // Write USB reset bit (bit 1) to device's USB_CTRL register
+                let usb_ctrl_offset = reg::USB_CTRL as usize;
+                if usb_ctrl_offset + 4 <= device.regs.len() {
+                    let mut ctrl = u32::from_le_bytes([
+                        device.regs[usb_ctrl_offset],
+                        device.regs[usb_ctrl_offset + 1],
+                        device.regs[usb_ctrl_offset + 2],
+                        device.regs[usb_ctrl_offset + 3],
+                    ]);
+                    ctrl |= 0x2; // Set USB reset bit (bit 1)
+                    device.regs[usb_ctrl_offset..usb_ctrl_offset+4].copy_from_slice(&ctrl.to_le_bytes());
+                    eprintln!("[USB HOST] Sent USB bus reset to device");
+                }
                 device.state = UsbState::Default;
                 device.device_address = 0;
                 self.state = HostState::WaitResetRecovery;

@@ -25,6 +25,7 @@ mod scheduler_kick;
 pub mod coremem_port;
 mod at45_flash;
 mod adc;
+mod debug_uart;
 mod fsfs;
 mod usb;
 
@@ -32,6 +33,7 @@ pub use uart::*;
 pub use display::*;
 pub use spi1::*;
 pub use fsb::*;
+pub use fsfs::*;
 pub use fsb_msg::*;
 pub use at45_slave::*;
 pub use system_irq::*;
@@ -50,6 +52,7 @@ pub use scheduler_kick::*;
 pub use coremem_port::*;
 pub use at45_flash::*;
 pub use adc::*;
+pub use debug_uart::*;
 pub use usb::*;
 
 use crate::memory::MemRegion;
@@ -130,7 +133,7 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
     use std::sync::Arc;
     use std::sync::Mutex;
     use crate::peripherals::fsfs::FsfsController;
-    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice, Timer};
+    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice, Timer, GpioController, GpioInputStatus, DebugUart};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
@@ -171,12 +174,33 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         // FSFS Flash Controller at 0x06000000 (runtime flash filesystem access)
         Arc::new(Mutex::new(FsfsController::new(0x0600_0000, Arc::new(flash_data)))),
         // USB Device Controller for DFU (imageA) - address TBD for 0037
-        // Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))),
+        Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))),
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
+        Arc::new(Mutex::new(GpioController::new(0x0482_0000))), // GPIO Controller
+        Arc::new(Mutex::new(GpioInputStatus::new(0x0480_0000))), // GPIO Input Status (boot mode pin)
+        // DEBUG_UART at 0x03F8 (standard COM1 address) - enabled via METAEMU_DEBUG_UART=1
+        Arc::new(Mutex::new(DebugUart::new(0x03F8))), // DEBUG_UART (16550)
     ];
 
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
+    }
+    // Initialize GPIO boot mode pin based on METAEMU_BOOT_IMAGE
+    // Pin 0 at 0x04800000 (GPIO input status) - high = DFU mode, low = normal boot
+    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
+    for p in &peripherals {
+        let mut pl = p.lock().unwrap();
+        if pl.name() == "GPIO Controller" {
+            if let Some(gpio) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioController>() {
+                gpio.set_boot_mode(image_a);
+                eprintln!("[PERIPHERALS] GPIO boot mode pin set to DFU={}", image_a);
+            }
+        } else if pl.name() == "GPIO Input Status" {
+            if let Some(gpio_input) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioInputStatus>() {
+                gpio_input.set_boot_mode(image_a);
+                eprintln!("[PERIPHERALS] GPIO Input Status boot mode pin set to DFU={}", image_a);
+            }
+        }
     }
     peripherals
 }
@@ -213,6 +237,23 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
 
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
+    }
+    // Initialize GPIO boot mode pin based on METAEMU_BOOT_IMAGE
+    // Pin 0 at 0x04800000 (GPIO input status) - high = DFU mode, low = normal boot
+    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
+    for p in &peripherals {
+        let mut pl = p.lock().unwrap();
+        if pl.name() == "GPIO Controller" {
+            if let Some(gpio) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioController>() {
+                gpio.set_boot_mode(image_a);
+                eprintln!("[PERIPHERALS] GPIO boot mode pin set to DFU={}", image_a);
+            }
+        } else if pl.name() == "GPIO Input Status" {
+            if let Some(gpio_input) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioInputStatus>() {
+                gpio_input.set_boot_mode(image_a);
+                eprintln!("[PERIPHERALS] GPIO Input Status boot mode pin set to DFU={}", image_a);
+            }
+        }
     }
     peripherals
 }

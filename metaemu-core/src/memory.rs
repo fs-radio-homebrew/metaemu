@@ -215,13 +215,6 @@ impl Memory {
 
         // Fast path: check RAM regions first
         for (base, size, data) in &self.ram_regions {
-            if addr >= 0xE0003A00 && addr < 0xE0003C00 && *base == 0xE0000000 {
-                let off = (addr - *base) as usize;
-                if off + 4 <= data.len() {
-                    let val = u32::from_le_bytes([data[off], data[off+1], data[off+2], data[off+3]]);
-                    eprintln!("[MEM_DBG] read32 from coremem_e0000000: addr={:08x} off={:06x} val={:08x}", addr, off, val);
-                }
-            }
             let base_val = *base;
             let size_val = *size;
             if addr >= base_val && addr < base_val + size_val {

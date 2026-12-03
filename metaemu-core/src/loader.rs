@@ -151,7 +151,7 @@ pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
     cpu.threads[0].regs.pc = 0x8000_5000;    // ROM boot entry
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
     // Pass boot mode in a register that the trampoline will use
-    cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
+    cpu.threads[0].regs.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode (stage2 reads D0.5)
     // D1RtP = stage2 loader entry: _rom_boot() returns straight into it
     // (the trampoline's "MOV PC,D1RtP" is the fallback path).
     cpu.threads[0].regs.d1[4] = 0xE000_0000;
@@ -256,6 +256,15 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let e0000_bank_idx = BANKS.iter().position(|b| b.0 == 0xE000_0000).unwrap();
     let e0000_off = 0; // 0xE0000000 is the base of this bank
     banks[e0000_bank_idx][e0000_off..e0000_off + chain_len].copy_from_slice(&chain_blob[..chain_len]);
+    // Debug: verify chain at s3init poll offset
+    let poll_off = 0x3A68;
+    let word = u32::from_le_bytes([
+        banks[e0000_bank_idx][poll_off],
+        banks[e0000_bank_idx][poll_off+1],
+        banks[e0000_bank_idx][poll_off+2],
+        banks[e0000_bank_idx][poll_off+3],
+    ]);
+    eprintln!("[LOADER] Chain at 0xE000{:04x} = {:08x}", poll_off, word);
 
     // Populate SRAM vector table at 0x80010000 (opt-in: METAEMU_ROM_VECTORS=1) (SRAM bank index 1) with pointers
     // to cleanroom ROM kernel API functions. This replaces the ROM boot-time
@@ -512,7 +521,7 @@ if inject_vectors {
 
     // META ABI: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2, D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1
     cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
-    cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode (imageA DFU = 0x10000)
+    cpu.threads[0].regs.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode (stage2 reads D0.5) (imageA DFU = 0x10000)
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
     // D1RtP: the ROM hands imageB the address of its .data load area; imageB
     // uses it as the copy destination (A1.2 = D1RtP at 0xE0000130). With 0 the
