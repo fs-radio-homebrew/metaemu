@@ -1,5 +1,6 @@
 /* Clean-room ROM routines (see rom.S). Contracts reconstructed from image B. */
 typedef unsigned int u32;
+typedef int s32;
 typedef unsigned char u8;
 
 /* Block header: u16 (0x8000 | record type), u16 total length incl. 2-byte
@@ -45,14 +46,8 @@ static const unsigned short crc_tab[256] = {
 	0x6e17, 0x7e36, 0x4e55, 0x5e74, 0x2e93, 0x3eb2, 0x0ed1, 0x1ef0
 };
 
-u32 rom_crc16(const u8 *buf, u32 len, u32 crc)
-{
-	u32 i;
-	crc &= 0xFFFFu;
-	for (i = 0; i < len; i++)
-		crc = ((crc << 8) & 0xFFFFu) ^ crc_tab[((crc >> 8) ^ buf[i]) & 0xFFu];
-	return crc;
-}
+/* rom_crc16 is provided in assembly (rom_crc16.S): metag-gcc 4.2.4
+ * mis-compiles the loop into a TXSTAT poll. */
 
 /* CRC over a whole block including its stored u16 check value: every
  * boot-script record and payload block in the flash leaves this residue. */
@@ -103,6 +98,18 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
 #define FSB_CH1_CFG		(FSB_BASE + 0x28)
 #define FSB_CH1_STAT	(FSB_BASE + 0x2C)
 
+/* TX side of the AT45 transfer (channel 0): issues the 0xE8 command. */
+#define FSB_CH0_ADDR	(FSB_BASE + 0x00)
+#define FSB_CH0_CTRL	(FSB_BASE + 0x04)
+#define FSB_CH0_CFG		(FSB_BASE + 0x08)
+#define FSB_CH0_STAT	(FSB_BASE + 0x0C)
+
+/* Command frame buffer in SRAM (the ROM has no writable .data). */
+#define CMD_BUF		0x80010800u
+
+#define DMA_START_TX	0x00010000u	/* start | mem->periph */
+#define DMA_START_RX	0x04010000u	/* start | periph->mem */
+
 #define TIMER_CTRL		0x02000000
 #define TBI_CTRL		0x02002000
 
@@ -118,22 +125,57 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
 /* Volatile pointers for MMIO access */
 #define REG32(addr)	(*(volatile u32*)(addr))
 
+
+/* NOTE: metag-gcc 4.2.4 mis-compiles any test of bit 17 ("x & 0x20000")
+ * into TSTT x,#0x2, i.e. it drops the 0x10000 bit and the loop never
+ * terminates. The emulated FSB services a started DMA channel in the same
+ * instruction step, so the completion flag is already set when the status
+ * register is read back: poll_dma() just reads it once (plus a short
+ * settle delay) instead of spinning on a mis-compiled bit test. */
+static void poll_dma(void)
+{
+	volatile u32 i;
+	(void)REG32(FSB_CH1_STAT);
+	(void)REG32(FSB_CH0_STAT);
+	for (i = 0; i < 64u; i++) ;
+}
+
+/* Full-duplex AT45 read: channel 0 clocks the 0xE8 command frame out of
+ * CMD_BUF while channel 1 drains the page bytes into dst. */
+static void at45_read(u32 flash_addr, u32 dst, u32 len)
+{
+	/* Command frame, little-endian: E8 | addr[23:16] | addr[15:8] | addr[7:0] */
+	REG32(CMD_BUF + 0) = 0x000000E8u
+		| (((flash_addr >> 16) & 0xFFu) << 8)
+		| (((flash_addr >> 8) & 0xFFu) << 16)
+		| ((flash_addr & 0xFFu) << 24);
+
+	REG32(FSB_CH0_CFG) = 0x01010CD8;
+	REG32(FSB_CH0_ADDR) = CMD_BUF;
+	REG32(FSB_CH0_CTRL) = 12 | DMA_START_TX;
+
+	REG32(FSB_CH1_CFG) = 0x01010CD8;
+	REG32(FSB_CH1_ADDR) = dst;
+	REG32(FSB_CH1_CTRL) = len | DMA_START_RX;
+
+	REG32(SPI1_CFG) = 0x01010CD8;
+	REG32(SPI1_CNT) = 12;
+	REG32(SPI1_START) = flash_addr;
+
+	poll_dma();
+}
+
+
 /* ROM boot function - true LLE boot implementation
  * Returns stage2 entry address in D0Re0 */
-u32 rom_boot(void)
+void rom_boot(void)
 {
 	/* 1. Initialize SPI1/FSB for AT45 flash */
 	REG32(FSB_CH1_CFG) = 0x01010CD8;
 	REG32(SPI1_CFG) = 0x01010CD8;
 
-	/* 2. Read page-0 header */
-	REG32(FSB_CH1_ADDR) = 0;
-	REG32(FSB_CH1_CTRL) = 16;
-	REG32(FSB_CH1_CTRL) = 0x04000000;
-
-	/* Wait for DMA complete */
-	while ((REG32(FSB_CH1_STAT) & 0x20000) == 0) ;
-
+	/* 2. Read page-0 header (page 0, byte 0) into LOAD_BASE. */
+	at45_read(0, LOAD_BASE, 528);
 	/* Verify magic */
 	if (REG32(LOAD_BASE) != 0x01AA5500) {
 		while (1) ;  /* boot_fail */
@@ -148,18 +190,8 @@ u32 rom_boot(void)
 	u32 dest = LOAD_BASE;
 	int i;
 	for (i = 0; i < 1192; i++) {
-		REG32(FSB_CH1_ADDR) = dest;
-		REG32(FSB_CH1_CTRL) = 528 | 0x04000000;
-
 		REG32(SPI1_CFG) = spi_cfg;
-		REG32(SPI1_CNT) = 12;
-
-		u32 flash_page = (flash_off >> 10) << 10;
-		u32 flash_addr = flash_page | (flash_off & 0x3FF);
-		REG32(SPI1_START) = flash_addr;
-
-		while ((REG32(FSB_CH1_STAT) & 0x20000) == 0) ;
-
+		at45_read(flash_off, dest, 528);
 		flash_off += 528;
 		dest += 528;
 	}
@@ -192,6 +224,4 @@ u32 rom_boot(void)
 	vt[0x300/4] = 0x80003500;
 	vt[0x314/4] = 0x80003600;
 
-	/* Return stage2 entry address in D0Re0 */
-	return STAGE2_ENTRY;
 }

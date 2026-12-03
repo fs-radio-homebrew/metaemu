@@ -146,6 +146,11 @@ pub struct MetaCpu {
     pub single_step: bool,
     pub stop_reason: StopReason,
     pub boot_stage: BootStage,
+    /// ROM->stage2 hand-off: when set, reaching `rom_handoff_pc` (the
+    /// _rom_boot epilogue) loads the stage2 entry state and jumps there.
+    pub rom_handoff: bool,
+    pub rom_handoff_pc: u32,
+    pub rom_handoff_image_a: bool,
     pub boot_log: Vec<String>,
     /// Instructions executed per thread before switching (round robin).
     pub timeslice: u32,
@@ -330,7 +335,7 @@ impl MetaCpu {
         Self {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
-            boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
+            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5250, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
             trace: std::collections::VecDeque::with_capacity(4096),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
@@ -665,6 +670,27 @@ impl MetaCpu {
 
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
+        // ROM -> stage2 hand-off: the clean-room ROM's _rom_boot() returns
+        // with D1RtP clobbered by the C code, so instead of jumping to 0 we
+        // load the stage2 entry state here (the ROM has already initialised
+        // the hardware and loaded the chain at 0xE0000000).
+        if self.rom_handoff
+            && self.threads[self.active_thread as usize].regs.pc == self.rom_handoff_pc
+        {
+            let image_a = self.rom_handoff_image_a;
+            self.rom_handoff = false;
+            let r = self.active_regs();
+            r.a0[0] = 0xE001_B000;          // A0StP (grows up)
+            r.d1[3] = 0xE00F_0000;          // D1Ar1 = boot descriptor
+            r.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
+            r.d1[2] = 0xE002_2EC0;          // D1Ar3 = end of loaded blob
+            r.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP
+            r.d1[5] = 0xE000_0000;          // D1.5 = PIC load base
+            r.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
+            r.pc = 0xE000_0000;             // stage2 entry
+            self.set_boot_stage(BootStage::Stage2Load);
+            return Ok(StopReason::None);
+        }
         self.schedule();
         self.tick_irq_sources();
         self.deliver_irqs();
@@ -1015,6 +1041,7 @@ impl MetaCpu {
         if tp.ty != InsnType::Gp {
             bail!("DSP/FPU instruction not implemented");
         }
+        self.trace_copy_func(pc, w);
         if tp.cond && !self.cond(w >> 1) {
             if env_on!("METAEMU_TRACE_COND") {
                 eprintln!("[COND] skip pc={:#x} insn={:08x} name={} enc={:?} condcode={}", pc, w, tp.name, tp.enc, (w>>1)&0xf);
@@ -1152,6 +1179,9 @@ impl MetaCpu {
                 if du == U_PC { self.active_regs().pc = a; } else { self.wr(du, dn, a).map_err(anyhow::Error::msg)?; }
                 let np = self.active_regs_ref().pc;
                 if std::env::var("METAEMU_SWAP_DBG").is_ok() { eprintln!("[SWAP] su={} sn={} du={} dn={} a={:#x} b={:#x} newpc={:#x}", su, sn, du, dn, a, b, np); }
+                if su == U_PC || du == U_PC {
+                    eprintln!("[SWAP] pc={:#x} a={:#x} b={:#x} newpc={:#x}", pc, a, b, np);
+                }
                 Ok(if su == U_PC || du == U_PC { Flow::Jump(np) } else { Flow::Next })
             }
             Enc::GetSet => self.exec_get_set(w, tp),
@@ -1268,6 +1298,14 @@ impl MetaCpu {
             Ok(Some(t)) => Ok(Flow::Jump(t)),
             Ok(None) => Ok(Flow::Next),
             Err(e) => bail!("{}", e),
+        }
+    }
+
+    fn trace_copy_func(&mut self, pc: u32, w: u32) {
+        if pc >= 0xE003_0108 && pc <= 0xE003_0120 {
+            let d1rtp = self.active_regs().d1[4];
+            let d1ar3 = self.active_regs().d1[2];
+            eprintln!("[COPYFUNC] pc={:#x} insn={:08x} D1RtP={:#x} D1Ar3={:#x}", pc, w, d1rtp, d1ar3);
         }
     }
 

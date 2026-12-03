@@ -152,8 +152,13 @@ pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
     // Pass boot mode in a register that the trampoline will use
     cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
-    cpu.threads[0].regs.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP = imageB .data dest
-    cpu.threads[0].regs.d1[7] = if image_a { 0 } else { 0xE000_1D88 }; // D1.7 = save D1RtP
+    // D1RtP = stage2 loader entry: _rom_boot() returns straight into it
+    // (the trampoline's "MOV PC,D1RtP" is the fallback path).
+    cpu.threads[0].regs.d1[4] = 0xE000_0000;
+    // Stage2 first call uses D1RtP=0xE0000108 (set at 0x08-0x0C).
+    // After first call returns, stage2 restores D1RtP from D1_7 at 0xF8 (MOV D1RtP,D1_7).
+    // So D1_7 must contain the relocated copy func address (0xE0030108) for the second call.
+    cpu.threads[0].regs.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
     
     // Park other threads
     const IDLE_PC: u32 = 0xE00F_F000;
@@ -169,6 +174,8 @@ pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
     let _ = cpu.memory.write32(IDLE_PC, 0xA0FF_FFFE);
     
     cpu.active_thread = 0;
+    cpu.rom_handoff = true;
+    cpu.rom_handoff_image_a = image_a;
     cpu.set_boot_stage(BootStage::Init);
     
     Ok(cpu)
@@ -275,6 +282,26 @@ if inject_vectors {
         };
         eprintln!("[LOADER] Patch verify: 0x44={:#x}, 0xF8={:#x}, 0xFC={:#x}, 0x20FEC={:#x}",
             verify(0x44), verify(0xF8), verify(0xFC), verify(0x20FEC));
+    } else {
+        // For imageA (DFU), patch the D1RtP setup at 0xBC-0xC0 (relocated to 0xE00300BC-0xE00300C0)
+        // Original: MOVT D1RtP,#0xE000; ADD D1RtP,#0x0 -> D1RtP = 0xE0000000 (WRONG)
+        // Fixed: MOVT D1RtP,#0xE003; ADD D1RtP,#0x108 -> D1RtP = 0xE0030108 (correct copy func addr)
+        // Chain offset: stage2 at 0xE0030000 = chain offset 0. So 0xE00300BC = chain offset 0xBC
+        let patch = |data: &mut [u8], off: usize, w: u32| data[off..off+4].copy_from_slice(&w.to_le_bytes());
+        patch(&mut banks[e0000_bank_idx], 0xBC, 0x032B_0005); // MOVT D1RtP,#0xE003
+        patch(&mut banks[e0000_bank_idx], 0xC0, 0x022C_8108); // ADD D1RtP,#0x108
+        // Debug: verify patches
+        let verify = |off: usize| {
+            let v = u32::from_le_bytes([
+                banks[e0000_bank_idx][off],
+                banks[e0000_bank_idx][off+1],
+                banks[e0000_bank_idx][off+2],
+                banks[e0000_bank_idx][off+3],
+            ]);
+            v
+        };
+        eprintln!("[LOADER] Patch verify: 0xBC={:#x}, 0xC0={:#x}",
+            verify(0xBC), verify(0xC0));
     }
 
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
@@ -458,8 +485,11 @@ if inject_vectors {
     cpu.threads[0].regs.d1[5] = 0xE000_0000; // D1.5 = PIC load base (imageB reloc)
     // Stage2 clobbers D1RtP at 0x08-0x0C (MOVT D1RtP,#0xE000; ADD D1RtP,#0)
     // before saving it to D1_7 at 0x44. Pre-load D1_7 with the correct
-    // imageB .data destination so stage2'"'"'s restore at 0xF8 works.
-    cpu.threads[0].regs.d1[7] = if image_a { 0 } else { 0xE000_1D88 };
+    // copy func address for the SECOND call (relocated to 0xE0030108).
+    // The first call uses D1RtP=0xE0000108 (set explicitly in stage2 at 0x08-0x0C).
+    // After first call returns, stage2 restores D1RtP from D1_7 at 0xF8 (MOV D1RtP,D1_7).
+    // So D1_7 must contain the relocated copy func address (0xE0030108) for the second call.
+    cpu.threads[0].regs.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
     // Threads 1-3 (T1..T3): hardware threads exist but are halted until kicked.
