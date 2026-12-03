@@ -743,7 +743,7 @@ impl MetaCpu {
         }
         let pc = self.threads[t].regs.pc;
         // Debug: trace instruction fetch for s3init region
-        if pc >= 0xE0003A00 && pc < 0xE0003B00 {
+        if pc >= 0xE0003A00 && pc < 0xE0003C00 {
             let insn_bytes = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
             eprintln!("[FETCH_DBG] PC={:08x} insn_bytes={:08x}", pc, insn_bytes);
         }

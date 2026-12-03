@@ -128,7 +128,7 @@ impl Peripheral for IrqShare {
 pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice};
+    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice, Timer};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
     
@@ -163,13 +163,11 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
         Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000))), // front-panel serial engine (0037)
         Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
-        // USB Device Controller at 0x02000000 (DFU mode in imageA)
-        // This is the USB device controller used by the DFU recovery code.
-        // The AT45 DataFlash is accessed via FSB/SPI1 DMA (channel 1),
-        // not through this MMIO window. The stage2_loader chain is pre-loaded
-        // into RAM at 0xE0000000 by the emulator, so bit-bang AT45 access
-        // is not needed during emulation.
-        Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))), // USB Device Controller at 0x02000000
+        // Timer/TBI at 0x02000000/0x02002000 (per ROM: TIMER_CTRL=0x02000000, TBI_CTRL=0x02002000)
+        // The real ROM from 0037 dump initializes these for timer/TBI.
+        Arc::new(Mutex::new(Timer::new(0x0200_0000, 0))),
+        // USB Device Controller for DFU (imageA) - address TBD for 0037
+        // Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))),
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
     ];
 

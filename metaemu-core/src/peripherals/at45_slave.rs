@@ -13,9 +13,23 @@ impl At45Slave {
         let addr = |i: usize| -> u32 { ((tx.get(i).copied().unwrap_or(0) as u32) << 16) | ((tx.get(i + 1).copied().unwrap_or(0) as u32) << 8) | tx.get(i + 2).copied().unwrap_or(0) as u32 };
         let pages = f.len() / Self::PAGE;
         let read_from = |a: u32| -> Vec<u8> {
-            // The flash dump uses 1024-byte logical pages (page = a >> 10, byte = a & 0x3FF)
-            // with physical 528-byte pages. This matches firmware expectations for chain at 0x60000.
-            let (mut p, mut b) = (((a >> 10) as usize) % pages.max(1), (a & 0x3FF) as usize);
+            // The flash dump stores the boot chain as a LINEAR byte stream starting at
+            // physical offset 0x31800 (page 384, byte 384) for AT45 address 0x60000.
+            // The chain consists of 128-byte blocks (120 payload + 4 next_addr + 4 padding)
+            // at consecutive addresses: 0x60000, 0x60080, 0x60100, ...
+            // For addresses in the chain region, use linear mapping from physical 0x31800.
+            // For other addresses (e.g., page 0 header at address 0), use 1024-byte page mapping.
+            let chain_start = 0x60000u32;
+            let chain_phys_start = 0x31800usize;
+            let chain_end = chain_start + 1192 * 128; // 0x85400
+            let (mut p, mut b) = if a >= chain_start && a < chain_end {
+                // Linear mapping for chain region
+                let offset = chain_phys_start + (a - chain_start) as usize;
+                (offset / Self::PAGE, offset % Self::PAGE)
+            } else {
+                // 1024-byte page mapping for other regions (e.g., page 0)
+                (((a >> 10) as usize) % pages.max(1), (a & 0x3FF) as usize)
+            };
             (0..n).map(|_| { let v = Self::byte(f, p, b); b += 1; if b >= Self::PAGE { b = 0; p = (p + 1) % pages.max(1); } v }).collect()
         };
         match tx[0] {
