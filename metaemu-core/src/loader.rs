@@ -522,52 +522,11 @@ pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
 }
 
 /// Create a MetaCpu configured for 0037 from raw AT45DB flash dump
-/// Records of the core's own load script (inside the decompressed core).
-/// See sdk/docs/CORE_LOAD.md and extra-tools/core_loadscript.py.
-pub struct CoreScript {
-    pub loads: Vec<(u32, usize, usize)>, // (dst VA, image offset, len)
-    pub zeros: Vec<(u32, u32)>,          // (dst VA, size)
-    pub threads: Vec<(u32, u32)>,        // (A0StP, PC) per hardware thread
-}
-
 fn rd16(b: &[u8], o: usize) -> Result<u16> {
     b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or_else(|| anyhow!("script: read16 out of range at {:#x}", o))
 }
 fn rd32(b: &[u8], o: usize) -> Result<u32> {
     b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| anyhow!("script: read32 out of range at {:#x}", o))
-}
-
-pub fn parse_core_script(b: &[u8]) -> Result<CoreScript> {
-    if rd32(b, 0)? != 0x01AA5500 {
-        return Err(anyhow!("decompressed core: bad header {:#010x}", rd32(b, 0)?));
-    }
-    let mut cs = CoreScript { loads: vec![], zeros: vec![], threads: vec![] };
-    let mut a = rd32(b, 8)?;
-    let mut seen = std::collections::HashSet::new();
-    while a != 0xFFFF_FFFF && seen.insert(a) {
-        let r = a as usize;
-        let (t, next) = (rd16(b, r)?, rd32(b, r + 4)?);
-        match t {
-            0 => {
-                let (dst, src, ln) = (rd32(b, r + 8)?, rd32(b, r + 12)? as usize, rd16(b, r + 16)? as usize);
-                if rd16(b, src)? != 0x8000 || rd16(b, src + 2)? as usize != ln {
-                    return Err(anyhow!("LOAD record {:#x}: bad chunk header", a));
-                }
-                cs.loads.push((dst, src + 4, ln - 6));
-            }
-            4 => cs.zeros.push((rd32(b, r + 8)?, rd32(b, r + 12)?)),
-            3 => {
-                let (src, ln) = (rd32(b, r + 8)? as usize, rd16(b, r + 12)? as usize);
-                let p = b.get(src + 4..src + ln - 2).ok_or_else(|| anyhow!("EXEC payload out of range"))?;
-                let n = rd32(p, 0)? as usize;
-                for i in 0..n { cs.threads.push((rd32(p, 4 + 16 * i)?, rd32(p, 8 + 16 * i)?)); }
-            }
-            5 => {} // register-write lists (clock/PLL/DDR init): no-op in the emulator
-            _ => return Err(anyhow!("unknown load-script record type {} at {:#x}", t, a)),
-        }
-        a = next;
-    }
-    Ok(cs)
 }
 
 
