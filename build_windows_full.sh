@@ -56,11 +56,20 @@ if [[ ! -f "$SDL3_DIR/lib/SDL3.dll" ]]; then
         }
     }
     unzip -q -o "$TMP_ZIP" -d "$SDL3_DIR"
-    # Find the extracted directory
-    EXTRACTED_DIR=$(find "$SDL3_DIR" -maxdepth 1 -type d -name "SDL3-*mingw*" | head -1)
+    # Find the extracted directory (could be SDL3-3.2.4 or SDL3-3.2.4-x86_64-w64-mingw32)
+    EXTRACTED_DIR=$(find "$SDL3_DIR" -maxdepth 1 -type d -name "SDL3-*" | head -1)
     if [[ -n "$EXTRACTED_DIR" && "$EXTRACTED_DIR" != "$SDL3_DIR" ]]; then
-        mv "$EXTRACTED_DIR"/* "$SDL3_DIR"/
-        rmdir "$EXTRACTED_DIR"
+        # Move x86_64 contents up if they exist
+        if [[ -d "$EXTRACTED_DIR/x86_64-w64-mingw32" ]]; then
+            mv "$EXTRACTED_DIR/x86_64-w64-mingw32"/* "$SDL3_DIR"/
+        else
+            mv "$EXTRACTED_DIR"/* "$SDL3_DIR"/
+        fi
+        rm -rf "$EXTRACTED_DIR"
+    fi
+    # Create import library symlink
+    if [[ -f "$SDL3_DIR/lib/libSDL3.dll.a" && ! -e "$SDL3_DIR/lib/libSDL3.a" ]]; then
+        ln -sf "libSDL3.dll.a" "$SDL3_DIR/lib/libSDL3.a"
     fi
     rm -f "$TMP_ZIP"
     echo "SDL3 downloaded to $SDL3_DIR"
@@ -70,7 +79,7 @@ fi
 SDL3_IMAGE_DIR="$PROJECT_DIR/deps/sdl3-image-windows"
 mkdir -p "$SDL3_IMAGE_DIR"
 
-if [[ ! -f "$SDL3_IMAGE_DIR/x86_64-w64-mingw32/lib/libSDL3_image.dll.a" ]]; then
+if [[ ! -f "$SDL3_IMAGE_DIR/lib/libSDL3_image.dll.a" ]]; then
     echo "Downloading SDL3_image for Windows..."
     SDL3_IMAGE_URL="https://github.com/libsdl-org/SDL_image/releases/download/release-3.2.4/SDL3_image-devel-3.2.4-mingw.zip"
     TMP_IMG_ZIP="/tmp/sdl3-image-mingw.zip"
