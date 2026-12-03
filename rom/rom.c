@@ -216,9 +216,9 @@ static void at45_read_page(u32 flash_addr, u32 dst, u32 len)
 /* Read `len` bytes starting at `flash_addr` (paged AT45 addressing). */
 void at45_read(u32 flash_addr, u32 dst, u32 len)
 {
+	volatile u8 *src = (volatile u8 *)SCRATCH_PAGE;
+	volatile u8 *dstp = (volatile u8 *)dst;
 	u32 i;
-	u8 *src = (u8 *)SCRATCH_PAGE;
-	u8 *dstp = (u8 *)dst;
 
 	at45_read_page(flash_addr, SCRATCH_PAGE, AT45_PAGE);
 	for (i = 0; i < len; i++) dstp[i] = src[i];
@@ -238,7 +238,9 @@ void rom_boot(void)
 	debug_uart_puts("[ROM] SPI done\r\n");
 
 	/* 2. Read page-0 header (page 0, byte 0) into LOAD_BASE. */
+	debug_uart_puts("[ROM] Reading page0...\r\n");
 	at45_read(0, LOAD_BASE, 528);
+	debug_uart_puts("[ROM] Page0 read done\r\n");
 	/* Verify magic */
 	if (REG32(LOAD_BASE) != 0x01AA5500) {
 		debug_uart_puts("[ROM] ERROR: Bad magic\r\n");
