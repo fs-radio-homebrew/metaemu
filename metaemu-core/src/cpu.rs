@@ -682,9 +682,11 @@ impl MetaCpu {
             let mut r = self.active_regs();
             r.a0[0] = 0xE001_B000;          // A0StP (grows up)
             r.d1[3] = 0xE00F_0000;          // D1Ar1 = boot descriptor
-            r.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
-            r.d0[5] = r.d0[3];              // D0.5 = boot mode (stage2 copies D0Ar2 -> D0.5)
-            r.d1[2] = 0xE002_2EC0;          // D1Ar3 = end of loaded blob
+            // D0Ar2 is set by stage2 itself (0xE0000050: MOVT D0Ar2,#0xE000)
+            // so the hand-off value is overwritten. Only D0.5 (boot mode) matters.
+            r.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode
+            // D1Ar3 = end of loaded blob (stage2 overwrites this at 0xE0000058
+            // with the copy length, so the hand-off value only matters for imageB)
             r.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP
             r.d1[5] = 0xE000_0000;          // D1.5 = PIC load base
             r.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
@@ -743,9 +745,13 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
-        if pc >= 0xE0000038 && pc <= 0xE0000048 {
+        if pc >= 0xE0000080 && pc <= 0xE00000D0 {
             let r = &self.threads[t].regs;
-            eprintln!("[S2BOOT] PC={:08x} D0Ar2={:#010x} D0.5={:#010x}", pc, r.d0[3], r.d0[5]);
+            eprintln!("[S2BOOT] PC={:08x} D0.5={:#010x} D0.8={:#010x}", pc, r.d0[5], r.d0[8]);
+        }
+        if pc >= 0xE0030108 && pc <= 0xE0030118 {
+            let r = &self.threads[t].regs;
+            eprintln!("[CPY] PC={:08x} D1Ar3={:#010x} D1Ar1={:#010x} D0Ar2={:#010x}", pc, r.d1[2], r.d1[3], r.d0[2]);
         }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
@@ -1137,6 +1143,11 @@ impl MetaCpu {
                     0x0138_0804 => { let v = self.active_regs_ref().d1[4]; self.active_regs().d1[7] = v; return Ok(Flow::Next); }
                     0x0120_0e04 => { let v = self.active_regs_ref().d1[7]; self.active_regs().d1[4] = v; return Ok(Flow::Next); }
                     0xa320_8880 => { let v = self.active_regs_ref().d1[4]; self.active_regs().a1[2] = v; return Ok(Flow::Next); }
+                    // 0xa34004a0  MOV PC,D0.8  (stage2/imageB absolute jump)
+                    // Generic decode gives du=5,dn=0,su=1,sn=8 (MOV D0.5,D1.8)
+                    // because the PC destination (unit 0xA) is encoded in the
+                    // source-unit field position. Handle explicitly.
+                    0xa340_04a0 => { let v = self.active_regs_ref().d0[8]; return Ok(Flow::Jump(v)); }
                     _ => {}
                 }
                 let du = (w >> 5) & 0xf;
