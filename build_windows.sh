@@ -59,11 +59,11 @@ if [[ ! -f "$SDL3_DIR/lib/SDL3.dll" ]]; then
     # Find the extracted directory (could be SDL3-3.2.4 or SDL3-3.2.4-x86_64-w64-mingw32)
     EXTRACTED_DIR=$(find "$SDL3_DIR" -maxdepth 1 -type d -name "SDL3-*" | head -1)
     if [[ -n "$EXTRACTED_DIR" && "$EXTRACTED_DIR" != "$SDL3_DIR" ]]; then
-        # Move x86_64 contents up if they exist
+        # Copy x86_64 contents up if they exist (cp -r handles existing dirs)
         if [[ -d "$EXTRACTED_DIR/x86_64-w64-mingw32" ]]; then
-            mv "$EXTRACTED_DIR/x86_64-w64-mingw32"/* "$SDL3_DIR"/
+            cp -r "$EXTRACTED_DIR/x86_64-w64-mingw32"/* "$SDL3_DIR"/
         else
-            mv "$EXTRACTED_DIR"/* "$SDL3_DIR"/
+            cp -r "$EXTRACTED_DIR"/* "$SDL3_DIR"/
         fi
         rm -rf "$EXTRACTED_DIR"
     fi
@@ -91,9 +91,9 @@ if [[ ! -f "$SDL3_IMAGE_DIR/lib/libSDL3_image.dll.a" ]]; then
     # Find the extracted directory (x86_64)
     EXTRACTED_IMG=$(find "$SDL3_IMAGE_DIR" -maxdepth 1 -type d -name "SDL3_image*" | head -1)
     if [[ -n "$EXTRACTED_IMG" && "$EXTRACTED_IMG" != "$SDL3_IMAGE_DIR" ]]; then
-        # Move x86_64 contents up
+        # Copy x86_64 contents up (cp -r handles existing dirs)
         if [[ -d "$EXTRACTED_IMG/x86_64-w64-mingw32" ]]; then
-            mv "$EXTRACTED_IMG/x86_64-w64-mingw32"/* "$SDL3_IMAGE_DIR"/
+            cp -r "$EXTRACTED_IMG/x86_64-w64-mingw32"/* "$SDL3_IMAGE_DIR"/
         fi
         rm -rf "$EXTRACTED_IMG"
     fi
