@@ -200,6 +200,28 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     let chain_blob = flash_obj.read_block_chain(0x60000);
     let chain_blocks = chain_blob.len() / 120;
     println!("[BOOT] chain: {} blocks, {} bytes", chain_blocks, chain_blob.len());
+
+    // Load kernel and decompressor from flash FSFS regions
+    // AT45 address 0x300000 -> kernel at DDR 0xB0000000
+    // AT45 address 0x400000 -> decompressor at SRAM 0x80010000
+    let flash_data = &flash_obj.data;
+    let mut kernel_data = vec![0u8; 0x80000];
+    let mut decompressor_data = vec![0u8; 0x20000];
+    
+    let kernel_phys = flash_obj.at45_to_offset(0x300000) as usize;
+    let decomp_phys = flash_obj.at45_to_offset(0x400000) as usize;
+    
+    let kernel_len = kernel_data.len().min(flash_data.len().saturating_sub(kernel_phys));
+    let decomp_len = decompressor_data.len().min(flash_data.len().saturating_sub(decomp_phys));
+    
+    if kernel_phys + kernel_len <= flash_data.len() {
+        kernel_data[..kernel_len].copy_from_slice(&flash_data[kernel_phys..kernel_phys + kernel_len]);
+        eprintln!("[LOADER] Loaded kernel from AT45 0x300000 (phys 0x{:x}), {} bytes", kernel_phys, kernel_len);
+    }
+    if decomp_phys + decomp_len <= flash_data.len() {
+        decompressor_data[..decomp_len].copy_from_slice(&flash_data[decomp_phys..decomp_phys + decomp_len]);
+        eprintln!("[LOADER] Loaded decompressor from AT45 0x400000 (phys 0x{:x}), {} bytes", decomp_phys, decomp_len);
+    }
     
     // Chain layout at 0xE0000000:
     // 0x00000..0x00EC0: stage2_loader (0xEC0 bytes)
@@ -395,7 +417,21 @@ if inject_vectors {
     memory.add_region(crate::memory::MemRegion::rom(0x8000_0000, 0x1_0000, "cleanroom_rom".to_string(), rom));
     for (b, data) in BANKS.iter().zip(banks) {
         let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
-        r.data = Some(data);
+        // Override SRAM and DDR with preloaded data
+        let final_data = if b.0 == 0x8001_0000 {
+            let mut merged = data;
+            let copy_len = decompressor_data.len().min(merged.len());
+            merged[..copy_len].copy_from_slice(&decompressor_data[..copy_len]);
+            Some(merged)
+        } else if b.0 == 0xB000_0000 {
+            let mut merged = data;
+            let copy_len = kernel_data.len().min(merged.len());
+            merged[..copy_len].copy_from_slice(&kernel_data[..copy_len]);
+            Some(merged)
+        } else {
+            Some(data)
+        };
+        r.data = final_data;
         memory.add_region(r);
     }
     

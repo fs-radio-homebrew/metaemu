@@ -25,6 +25,7 @@ mod scheduler_kick;
 pub mod coremem_port;
 mod at45_flash;
 mod adc;
+mod fsfs;
 mod usb;
 
 pub use uart::*;
@@ -128,6 +129,7 @@ impl Peripheral for IrqShare {
 pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use std::sync::Arc;
     use std::sync::Mutex;
+    use crate::peripherals::fsfs::FsfsController;
     use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice, Timer};
     
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
@@ -166,6 +168,8 @@ pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>
         // Timer/TBI at 0x02000000/0x02002000 (per ROM: TIMER_CTRL=0x02000000, TBI_CTRL=0x02002000)
         // The real ROM from 0037 dump initializes these for timer/TBI.
         Arc::new(Mutex::new(Timer::new(0x0200_0000, 0))),
+        // FSFS Flash Controller at 0x06000000 (runtime flash filesystem access)
+        Arc::new(Mutex::new(FsfsController::new(0x0600_0000, Arc::new(flash_data)))),
         // USB Device Controller for DFU (imageA) - address TBD for 0037
         // Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))),
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
