@@ -742,6 +742,11 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
+        // Debug: trace instruction fetch for s3init region
+        if pc >= 0xE0003A00 && pc < 0xE0003B00 {
+            let insn_bytes = self.memory.read32(pc).unwrap_or(0xDEADBEEF);
+            eprintln!("[FETCH_DBG] PC={:08x} insn_bytes={:08x}", pc, insn_bytes);
+        }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;
