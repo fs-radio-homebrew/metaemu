@@ -335,7 +335,7 @@ impl MetaCpu {
         Self {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
-            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5200, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
+            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5348, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
             trace: std::collections::VecDeque::with_capacity(4096),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
@@ -679,10 +679,11 @@ impl MetaCpu {
         {
             let image_a = self.rom_handoff_image_a;
             self.rom_handoff = false;
-            let r = self.active_regs();
+            let mut r = self.active_regs();
             r.a0[0] = 0xE001_B000;          // A0StP (grows up)
             r.d1[3] = 0xE00F_0000;          // D1Ar1 = boot descriptor
             r.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
+            r.d0[5] = r.d0[3];              // D0.5 = boot mode (stage2 copies D0Ar2 -> D0.5)
             r.d1[2] = 0xE002_2EC0;          // D1Ar3 = end of loaded blob
             r.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP
             r.d1[5] = 0xE000_0000;          // D1.5 = PIC load base
@@ -742,6 +743,10 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
+        if pc >= 0xE0000038 && pc <= 0xE0000048 {
+            let r = &self.threads[t].regs;
+            eprintln!("[S2BOOT] PC={:08x} D0Ar2={:#010x} D0.5={:#010x}", pc, r.d0[3], r.d0[5]);
+        }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;

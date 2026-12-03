@@ -151,7 +151,7 @@ pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
     cpu.threads[0].regs.pc = 0x8000_5000;    // ROM boot entry
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
     // Pass boot mode in a register that the trampoline will use
-    cpu.threads[0].regs.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode (stage2 reads D0.5)
+    cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode (stage2 copies D0Ar2 -> D0.5 at 0xE0000040)
     // D1RtP = stage2 loader entry: _rom_boot() returns straight into it
     // (the trampoline's "MOV PC,D1RtP" is the fallback path).
     cpu.threads[0].regs.d1[4] = 0xE000_0000;
@@ -266,29 +266,9 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     ]);
     eprintln!("[LOADER] Chain at 0xE000{:04x} = {:08x}", poll_off, word);
 
-    // Populate SRAM vector table at 0x80010000 (opt-in: METAEMU_ROM_VECTORS=1) (SRAM bank index 1) with pointers
-    // to cleanroom ROM kernel API functions. This replaces the ROM boot-time
-    // initialization that we bypass in LLE mode.
-    let sram_bank_idx = BANKS.iter().position(|b| b.0 == 0x8001_0000).unwrap();
-    let inject_vectors = std::env::var("METAEMU_ROM_VECTORS").is_ok();
-    let mut put_vt = |offset: u32, target: u32| {
-        let off = offset as usize;
-        banks[sram_bank_idx][off..off + 4].copy_from_slice(&target.to_le_bytes());
-    };
-    // Map vector table entries to ROM kernel API stubs
-if inject_vectors {
-    put_vt(0x00a8, 0x8000_3000); // thunk_EXT_FUN_800100a8 -> rom_kapi_00a8
-    put_vt(0x012c, 0x8000_3100); // thunk_EXT_FUN_8001012c -> rom_kapi_012c
-    put_vt(0x016c, 0x8000_3200); // thunk_EXT_FUN_8001016c -> rom_kapi_016c
-    put_vt(0x0184, 0x8000_3300); // thunk_EXT_FUN_80010184 -> rom_kapi_0184
-    put_vt(0x0270, 0x8000_3400); // thunk_EXT_FUN_80010270 -> rom_kapi_0270
-    put_vt(0x0274, 0x8000_3410); // thunk_EXT_FUN_80010274 -> rom_kapi_0274
-    put_vt(0x027c, 0x8000_3420); // thunk_EXT_FUN_8001027c -> rom_kapi_027c
-    put_vt(0x0284, 0x8000_3430); // thunk_EXT_FUN_80010284 -> rom_kapi_0284
-    put_vt(0x0288, 0x8000_3440); // thunk_EXT_FUN_80010288 -> rom_kapi_0288
-    put_vt(0x0300, 0x8000_3500); // thunk_EXT_FUN_80010300 -> rom_kapi_0300
-    put_vt(0x0314, 0x8000_3600);
-    } // thunk_EXT_FUN_80010314 -> rom_kapi_0314
+    // NOTE: METAEMU_ROM_VECTORS (SRAM vector table injection) rimosso.
+    // In full-LLE la vector table a 0x80010000 e' caricata dal boot script
+    // reale via DMA SPI1, non iniettata dall'emulatore (che sarebbe HLE).
 
     // Patch stage2 at 0x44 to NOT overwrite D1_7 (which we pre-load with 0xE0001D88).
     // 0x44: was MOV D1_7,D1RtP -> NOP (0x00000000)
@@ -521,7 +501,7 @@ if inject_vectors {
 
     // META ABI: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2, D0Ar4=D0.2, D1Ar5=D1.1, D0Ar6=D0.1
     cpu.threads[0].regs.d1[3] = ROM_BOOT_DESC; // D1Ar1 = ROM boot-device descriptor
-    cpu.threads[0].regs.d0[5] = if image_a { 0x10_0000 } else { 0 }; // D0.5 = boot mode (stage2 reads D0.5) (imageA DFU = 0x10000)
+    cpu.threads[0].regs.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
     cpu.threads[0].regs.d1[2] = 0xE002_2EC0; // D1Ar3 = end of loaded blob
     // D1RtP: the ROM hands imageB the address of its .data load area; imageB
     // uses it as the copy destination (A1.2 = D1RtP at 0xE0000130). With 0 the
