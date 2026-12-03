@@ -142,7 +142,12 @@ static void poll_dma(void)
 
 /* Full-duplex AT45 read: channel 0 clocks the 0xE8 command frame out of
  * CMD_BUF while channel 1 drains the page bytes into dst. */
-static void at45_read(u32 flash_addr, u32 dst, u32 len)
+/* Scratch page buffer in SRAM: every AT45 transfer is a full 528-byte page so
+ * the SPI1 RX FIFO stays page-aligned between commands. */
+#define SCRATCH_PAGE 0x80010900u
+#define AT45_PAGE    528u
+
+static void at45_read_page(u32 flash_addr, u32 dst, u32 len)
 {
 	/* Command frame, little-endian: E8 | addr[23:16] | addr[15:8] | addr[7:0] */
 	REG32(CMD_BUF + 0) = 0x000000E8u
@@ -163,6 +168,17 @@ static void at45_read(u32 flash_addr, u32 dst, u32 len)
 	REG32(SPI1_START) = flash_addr;
 
 	poll_dma();
+}
+
+/* Read `len` bytes starting at `flash_addr` (paged AT45 addressing). */
+void at45_read(u32 flash_addr, u32 dst, u32 len)
+{
+	u32 i;
+	u8 *src = (u8 *)SCRATCH_PAGE;
+	u8 *dstp = (u8 *)dst;
+
+	at45_read_page(flash_addr, SCRATCH_PAGE, AT45_PAGE);
+	for (i = 0; i < len; i++) dstp[i] = src[i];
 }
 
 

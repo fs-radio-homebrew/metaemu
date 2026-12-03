@@ -187,7 +187,13 @@ impl Peripheral for FsbEngine {
         // (0x02043300) sees the transfer as complete.
         if !job.to_periph && job.ctrl_raw == DMA_PERIPH_SPI1 {
             let end = job.addr.wrapping_add(job.len);
-            self.spi1.lock().unwrap().dma_end = end;
+            let mut bus = self.spi1.lock().unwrap();
+            bus.dma_end = end;
+            // The AT45 slave clocks out a full page (528 B) per command while the
+            // paired RX channel only drains `len` bytes. Drop the leftovers so the
+            // next command's response starts at a page boundary instead of being
+            // offset by the previous transfer's tail.
+            bus.rx.clear();
         }
         // The AT45 continuous read is a two-channel transfer: the firmware first
         // starts the TX channel (which issues the 0xE8 command and, in
