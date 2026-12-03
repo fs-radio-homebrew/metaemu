@@ -1,6 +1,6 @@
 #!/bin/bash
 # Complete Windows cross-compilation with SDL3
-# Usage: ./build_windows_full.sh [clean|release|debug]
+# Usage: ./build_windows.sh [clean|release|debug]
 
 set -e
 
