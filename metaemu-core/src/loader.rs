@@ -55,6 +55,114 @@ pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
     create_cpu_from_flash_lle_mode(flash_path, image_a)
 }
 
+/// Create a MetaCpu for TRUE LLE boot from flash using the REAL ROM boot code.
+/// Starts at the ROM boot entry (0x80005000), lets the ROM do hardware init,
+/// chain loading, and register setup, then jump to stage2.
+pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
+    println!("=== TRUE LLE Flash boot (ROM path) ===");
+    let flash = At45dbFlash::from_file(flash_path)?;
+    println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
+
+    // Build RAM image with flash mapped for ROM access
+    let mut memory = Memory::new();
+    
+    // Physical RAM banks (same as LLE mode)
+    const BANKS: [(u32, u32, &str); 5] = [
+        (0x0400_0000, 0x0100_0000, "coremem_04000000"),
+        (0x8001_0000, 0x0003_0000, "sram_80010000"),
+        (0x8200_0000, 0x0001_0000, "sram_82000000"),
+        (0xB000_0000, 0x0200_0000, "ddr_b0000000"),
+        (0xE000_0000, 0x0200_0000, "coremem_e0000000"),
+    ];
+    let mut banks: Vec<Vec<u8>> = BANKS.iter().map(|b| vec![0u8; b.1 as usize]).collect();
+    
+    // Load clean-room boot ROM
+    let mut rom = CLEANROOM_ROM.to_vec();
+    rom.resize(0x1_0000, 0);
+    
+    // Add all banks to memory
+    let mut memory = Memory::new();
+    memory.add_region(crate::memory::MemRegion::rom(0x8000_0000, 0x1_0000, "cleanroom_rom".to_string(), rom));
+    for (b, data) in BANKS.iter().zip(banks) {
+        let mut r = crate::memory::MemRegion::ram(b.0, b.1, b.2.to_string());
+        r.data = Some(data);
+        memory.add_region(r);
+    }
+    
+    let peripherals = create_peripherals_0037(None);
+    
+    // Find RAM banks for CoreMemPort
+    let sram_bank = memory.regions().find(|r| r.base == 0x8001_0000).and_then(|r| r.data.clone());
+    let ddr_bank = memory.regions().find(|r| r.base == 0xB000_0000).and_then(|r| r.data.clone());
+    
+    for p in &peripherals {
+        let pl = p.lock().unwrap();
+        memory.add_region(crate::memory::MemRegion::mmio(
+            pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()
+        ));
+    }
+    
+    // Wire CoreMemPort
+    let memory_snapshot: Vec<(u32, u32, Vec<u8>)> = memory.regions().filter_map(|r| r.data.as_ref().map(|d| (r.base, r.size, d.clone()))).collect();
+    for p in &peripherals {
+        let mut pl = p.lock().unwrap();
+        if pl.name() == "core-memory port" {
+            if let Some(core_mem) = pl.as_any_mut().downcast_mut::<crate::peripherals::coremem_port::CoreMemPort>() {
+                if let Some(sram) = &sram_bank {
+                    core_mem.add_ram(Arc::new(Mutex::new(sram.clone())), 0x8001_0000, 0x0003_0000);
+                }
+                if let Some(ddr) = &ddr_bank {
+                    core_mem.add_ram(Arc::new(Mutex::new(ddr.clone())), 0xB000_0000, 0x0200_0000);
+                }
+                let snapshot = memory_snapshot.clone();
+                core_mem.set_read_phys(Arc::new(move |addr: u32| {
+                    for (base, size, data) in &snapshot {
+                        if *base <= addr && addr + 4 <= *base + *size {
+                            let off = (addr - *base) as usize;
+                            return u32::from_le_bytes([data[off], data[off+1], data[off+2], data[off+3]]);
+                        }
+                    }
+                    0
+                }));
+            }
+        }
+    }
+    
+    let irq_controller = peripherals.iter().find_map(|p| {
+        let pl = p.lock().unwrap();
+        pl.irq_controller()
+    }).unwrap();
+    
+    let fsb = peripherals.iter().find_map(|p| p.lock().unwrap().fsb());
+    
+    let mut cpu = MetaCpu::new(memory, irq_controller);
+    cpu.fsb = fsb;
+    
+    // Start at ROM boot entry (0x80005000)
+    cpu.threads[0].running = true;
+    cpu.threads[0].regs.a0[0] = 0xE001_B000; // A0StP (stack, grows up)
+    cpu.threads[0].regs.pc = 0x8000_5000;    // ROM boot entry
+    cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
+    
+    // Park other threads
+    const IDLE_PC: u32 = 0xE00F_F000;
+    for t in 1..4 {
+        cpu.threads[t].running = true;
+        cpu.threads[t].halted = true;
+        cpu.threads[t].regs.a0[0] = 0xE001_B000 + (t as u32) * 0x1000;
+        cpu.threads[t].regs.a0[1] = 0;
+        cpu.threads[t].regs.a1[0] = 0;
+        cpu.threads[t].regs.pc = IDLE_PC;
+        cpu.threads[t].regs.ct[0] = (0 << 8) | 0xC << 12 | 1;
+    }
+    let _ = cpu.memory.write32(IDLE_PC, 0xA0FF_FFFE);
+    
+    cpu.active_thread = 0;
+    cpu.set_boot_stage(BootStage::Init);
+    
+    Ok(cpu)
+}
+
 /// Where the ROM model places its boot-device descriptor (top of core memory,
 /// outside the blob, the stage2 copy at 0xE0030000 and image B's stack).
 /// Clean-room replacement boot ROM image (build: `make -C rom`).

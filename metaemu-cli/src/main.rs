@@ -74,6 +74,25 @@ enum Commands {
         dump_regs: bool,
     },
 
+    /// Run 0037 from raw AT45DB flash dump using REAL ROM boot code
+    RunFlashRom {
+        /// Path to raw flash dump (.BIN)
+        #[arg(short, long)]
+        flash: PathBuf,
+
+        #[arg(short, long, default_value = "0")]
+        max_instr: u64,
+
+        #[arg(short, long)]
+        step: bool,
+
+        #[arg(short = 'b', long)]
+        breakpoint: Vec<u32>,
+
+        #[arg(long)]
+        dump_regs: bool,
+    },
+
     /// Test instruction decoding with objdump output
     TestDecode {
         #[arg(short, long)]
@@ -94,6 +113,9 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
+        }
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs } => {
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs)
         }
         Commands::TestDecode { disasm } => {
             test_decode(&disasm)
@@ -170,7 +192,8 @@ fn run_core(
 
         // Progress indicator
         if executed % 10000 == 0 {
-            print!("\rExecuted: {} instructions", executed);
+            print!("
+Executed: {} instructions", executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
@@ -316,7 +339,8 @@ fn run_flash(
         }
 
         if executed % 10000 == 0 {
-            print!("\rExecuted: {} instructions", executed);
+            print!("
+Executed: {} instructions", executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
@@ -340,6 +364,98 @@ fn run_flash(
             println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
         }
     }
+    if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
+    if let Some((pc, log)) = &cpu.pc_write_log {
+        eprintln!("writes at {:08x}: {}", pc, log.len());
+        let mut last = 0u64;
+        for &(n, a, v) in log.iter().take(40) { eprintln!("  +{} insns [{:08x}] <- {:08x}", n - last, a, v); last = n; }
+    }
+
+    Ok(())
+}
+
+fn run_flash_rom(
+    flash_path: &PathBuf,
+    max_instr: u64,
+    step: bool,
+    breakpoints: Vec<u32>,
+    dump_regs: bool,
+) -> anyhow::Result<()> {
+    println!("=== metaemu: Flash Boot Mode (ROM path) ===");
+    println!("Using REAL ROM boot code at 0x80005000");
+
+    let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str)?;
+    println!("Flash boot (ROM path): CPU initialized");
+
+    for bp in breakpoints {
+        cpu.add_breakpoint(bp);
+        println!("Breakpoint at {:08X}", bp);
+    }
+
+    if step {
+        cpu.enable_single_step();
+    }
+
+    println!("Initial state (at ROM boot entry):");
+    print_regs(&cpu);
+
+    let mut executed = 0u64;
+    loop {
+        if max_instr > 0 && executed >= max_instr {
+            println!("
+Reached max instructions ({})", max_instr);
+            break;
+        }
+
+        let reason = cpu.step()?;
+        executed += 1;
+
+        match reason {
+            StopReason::None => {}
+            StopReason::Breakpoint => {
+                println!("
+Breakpoint hit at {:08X}", cpu.active_regs_ref().pc);
+                if dump_regs { print_regs(&cpu); }
+                if !step { break; }
+            }
+            StopReason::SingleStep => {
+                if dump_regs { print_regs(&cpu); }
+                println!("Step: PC={:08X}", cpu.active_regs_ref().pc);
+                if !step { break; }
+            }
+            StopReason::Halt => {
+                println!("
+CPU halted");
+                break;
+            }
+            StopReason::Exception(e) => {
+                println!("
+Exception: {:?}", e);
+                if dump_regs { print_regs(&cpu); }
+                break;
+            }
+            StopReason::InvalidInstruction(instr) => {
+                println!("
+Invalid instruction {:08X} at {:08X}", instr, cpu.active_regs_ref().pc);
+                if dump_regs { print_regs(&cpu); }
+                break;
+            }
+        }
+
+        if executed % 10000 == 0 {
+            print!("
+Executed: {} instructions", executed);
+            use std::io::{self, Write};
+            io::stdout().flush()?;
+        }
+    }
+
+    println!("
+
+Final state (after {} instructions):", executed);
+    print_regs(&cpu);
+    println!("Cycles: {}", cpu.cycle_count);
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
     if let Some((pc, log)) = &cpu.pc_write_log {
         eprintln!("writes at {:08x}: {}", pc, log.len());

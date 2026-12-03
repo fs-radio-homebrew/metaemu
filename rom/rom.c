@@ -85,3 +85,113 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
 	for (i = 0; i < a6 * 4u; i++) ;
 	return 0;
 }
+
+/* ========================================================================
+ * True boot ROM implementation (called from rom_boot_trampoline)
+ * Returns stage2 entry address in D0Re0
+ * ======================================================================== */
+
+/* Memory map */
+#define SPI1_BASE		0x02043300
+#define SPI1_CFG		(SPI1_BASE + 0x00)
+#define SPI1_CNT		(SPI1_BASE + 0x04)
+#define SPI1_START		(SPI1_BASE + 0x08)
+
+#define FSB_BASE		0x02001000
+#define FSB_CH1_ADDR	(FSB_BASE + 0x20)
+#define FSB_CH1_CTRL	(FSB_BASE + 0x24)
+#define FSB_CH1_CFG		(FSB_BASE + 0x28)
+#define FSB_CH1_STAT	(FSB_BASE + 0x2C)
+
+#define TIMER_CTRL		0x02000000
+#define TBI_CTRL		0x02002000
+
+#define PAGE0_MAGIC		0x01AA5500
+#define CHAIN_OFFSET	0x00060000
+#define LOAD_BASE		0xE0000000
+#define STAGE2_ENTRY	LOAD_BASE
+#define BOOT_DESC		0xE00F0000
+#define VECTOR_TABLE	0x80010000
+
+#define DMA_PERIPH_SPI1	0x01010CD8
+
+/* Volatile pointers for MMIO access */
+#define REG32(addr)	(*(volatile u32*)(addr))
+
+/* ROM boot function - true LLE boot implementation
+ * Returns stage2 entry address in D0Re0 */
+u32 rom_boot(void)
+{
+	/* 1. Initialize SPI1/FSB for AT45 flash */
+	REG32(FSB_CH1_CFG) = 0x01010CD8;
+	REG32(SPI1_CFG) = 0x01010CD8;
+
+	/* 2. Read page-0 header */
+	REG32(FSB_CH1_ADDR) = 0;
+	REG32(FSB_CH1_CTRL) = 16;
+	REG32(FSB_CH1_CTRL) = 0x04000000;
+
+	/* Wait for DMA complete */
+	while ((REG32(FSB_CH1_STAT) & 0x20000) == 0) ;
+
+	/* Verify magic */
+	if (REG32(LOAD_BASE) != 0x01AA5500) {
+		while (1) ;  /* boot_fail */
+	}
+
+	/* Read script address and SPI config */
+	u32 script_addr = REG32(LOAD_BASE + 8);
+	u32 spi_cfg = REG32(LOAD_BASE + 12);
+
+	/* 3. DMA chain from flash to 0xE0000000 */
+	u32 flash_off = 0x00060000;
+	u32 dest = LOAD_BASE;
+	int i;
+	for (i = 0; i < 1192; i++) {
+		REG32(FSB_CH1_ADDR) = dest;
+		REG32(FSB_CH1_CTRL) = 528 | 0x04000000;
+
+		REG32(SPI1_CFG) = spi_cfg;
+		REG32(SPI1_CNT) = 12;
+
+		u32 flash_page = (flash_off >> 10) << 10;
+		u32 flash_addr = flash_page | (flash_off & 0x3FF);
+		REG32(SPI1_START) = flash_addr;
+
+		while ((REG32(FSB_CH1_STAT) & 0x20000) == 0) ;
+
+		flash_off += 528;
+		dest += 528;
+	}
+
+	/* 4. Write boot descriptor */
+	REG32(0xE00F0000 + 136) = script_addr;
+	REG32(0xE00F0000 + 96) = 1;
+	REG32(0xE00F0000 + 200) = spi_cfg;
+
+	/* Mirror at 0x04830000 */
+	REG32(0x04830000 + 136) = script_addr;
+	REG32(0x04830000 + 96) = 1;
+	REG32(0x04830000 + 200) = spi_cfg;
+
+	/* 5. Setup timer/TBI */
+	REG32(0x02000000) = 0xC001;
+	REG32(0x02002000) = 1;
+
+	/* 6. Setup SRAM vector table */
+	u32 *vt = (u32*)0x80010000;
+	vt[0xA8/4] = 0x80003000;
+	vt[0x12C/4] = 0x80003100;
+	vt[0x16C/4] = 0x80003200;
+	vt[0x184/4] = 0x80003300;
+	vt[0x270/4] = 0x80003400;
+	vt[0x274/4] = 0x80003410;
+	vt[0x27C/4] = 0x80003420;
+	vt[0x284/4] = 0x80003430;
+	vt[0x288/4] = 0x80003440;
+	vt[0x300/4] = 0x80003500;
+	vt[0x314/4] = 0x80003600;
+
+	/* Return stage2 entry address in D0Re0 */
+	return STAGE2_ENTRY;
+}

@@ -12,6 +12,6 @@ pub mod peripherals;
 
 pub use cpu::{MetaCpu, RegisterFile, ThreadContext, StopReason, Breakpoint, ExceptionKind, Flags, Fault, NUM_HW_THREADS};
 pub use flash::{At45dbFlash, BootChain, BootRecord, Stage3Info, parse_boot_script, parse_stage3};
-pub use loader::{create_cpu_0037, create_cpu_0286, load_core_image, create_cpu_from_flash_lle, create_cpu_from_flash_lle_mode};
+pub use loader::{create_cpu_0037, create_cpu_0286, load_core_image, create_cpu_from_flash_lle, create_cpu_from_flash_lle_mode, create_cpu_from_flash_lle_rom};
 pub use memory::{Memory, MemRegion, Perms, MemError};
 pub use peripherals::{Peripheral, IrqController, FsbEngine, fsb_type_name, CoreMemPort, create_peripherals_0037, create_peripherals_0286};

@@ -4,11 +4,14 @@
  * Each routine is reconstructed from its observed contract; unknown entries
  * park in rom_unimpl_<off> (a named spin) so traces show which one is hit.
  * Executed instruction-by-instruction by metaemu (LLE, no interception). */
+
 	.text
 	.extern _rom_block_check
 	.extern _rom_delay_unit
 	.extern _rom_crc16
+	.extern _rom_boot_trampoline
 	.global _rom_start
+
 _rom_start:
 	.org 0x0000
 	B	_rom_block_check	/* type-5 record block validation */
@@ -108,3 +111,8 @@ rom_unimpl_0018: B rom_unimpl_0018
 rom_unimpl_003c: B rom_unimpl_003c
 rom_unimpl_1034: B rom_unimpl_1034
 rom_unimpl_1038: B rom_unimpl_1038
+
+	/* True boot ROM entry point */
+	.org 0x5000
+rom_boot_entry:
+	B	_rom_boot_trampoline
