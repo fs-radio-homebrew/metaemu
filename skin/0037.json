@@ -195,6 +195,17 @@
     "space": 52,
     "up": 48
   },
+  "leds": [
+    {
+      "address": "0x02000004",
+      "id": "LED",
+      "shape": {
+        "cx": 309,
+        "cy": 559,
+        "r": 6
+      }
+    }
+  ],
   "mute_keycode": 66,
   "normalized_size": {
     "height": 514,

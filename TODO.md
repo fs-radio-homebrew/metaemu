@@ -12,6 +12,15 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
 
 ---
 
+## 🔴 MMIO: collisioni e discrepanze con HARDWARE_0037.md
+
+Vedi `docs/MMIO_AUDIT_0037.md`. In sintesi: Timer e USB entrambi a
+`0x02000000` (Timer sovrascritto), IrqShare e GpioController entrambi a
+`0x04820000` (IRQ sovrascritto), `0x02000004/08` (strobe/scratch) senza driver,
+ADC start su registro sbagliato, `GpioInputStatus` oscurato da `uct_reg`.
+
+---
+
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 
 `mod.rs` contiene ancora vecchie definizioni `struct`+`impl` che **shadowano**

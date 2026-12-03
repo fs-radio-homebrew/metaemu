@@ -54,13 +54,13 @@ impl OledDisplay {
         self.dirty = true;
     }
 
-    /// Set a single pixel (x, y) - column major for SSD1309 compatibility
+    /// Set a single pixel (x, y). Layout: 8 pages x 128 columns, bit0 = top (ST7565).
     pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
         if x >= OLED_WIDTH || y >= OLED_HEIGHT {
             return;
         }
-        let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
-        let bit = 7 - (y % 8) as usize; // Column-major: bit 7 = top of page
+        let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
+        let bit = (y % 8) as usize; // ST7565 page byte: bit0 = top row
         if on {
             self.framebuffer[byte_idx] |= 1 << bit;
         } else {
@@ -74,8 +74,8 @@ impl OledDisplay {
         if x >= OLED_WIDTH || y >= OLED_HEIGHT {
             return false;
         }
-        let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
-        let bit = 7 - (y % 8) as usize;
+        let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
+        let bit = (y % 8) as usize; // ST7565 page byte: bit0 = top row
         (self.framebuffer[byte_idx] >> bit) & 1 != 0
     }
 
@@ -84,7 +84,7 @@ impl OledDisplay {
         if page >= 8 || column >= OLED_WIDTH {
             return;
         }
-        let byte_idx = page as usize * OLED_STRIDE as usize + column as usize;
+        let byte_idx = page as usize * OLED_WIDTH as usize + column as usize;
         self.framebuffer[byte_idx] = data;
         self.dirty = true;
     }
@@ -110,8 +110,8 @@ impl OledDisplay {
 
         for y in 0..OLED_HEIGHT {
             for x in 0..OLED_WIDTH {
-                let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
-                let bit = 7 - (y % 8) as usize;
+                let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
+                let bit = (y % 8) as usize; // ST7565 page byte: bit0 = top row
                 let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
                 let color = if on { color_on } else { color_off };
 
@@ -186,8 +186,8 @@ impl OledDisplay {
         let mut rgba = vec![0u8; (OLED_WIDTH * OLED_HEIGHT * 4) as usize];
         for y in 0..OLED_HEIGHT {
             for x in 0..OLED_WIDTH {
-                let byte_idx = (y / 8) as usize * OLED_STRIDE as usize + (x as usize);
-                let bit = 7 - (y % 8) as usize;
+                let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
+                let bit = (y % 8) as usize; // ST7565 page byte: bit0 = top row
                 let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
                 let c = if on { color_on } else { color_off };
                 let o = ((y * OLED_WIDTH + x) * 4) as usize;

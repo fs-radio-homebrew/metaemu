@@ -9,6 +9,9 @@
 	.extern _rom_block_check
 	.extern _rom_delay_unit
 	.extern _rom_crc16
+	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
+	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
+	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
 	.extern _rom_boot_trampoline
 	.global _rom_start
 
@@ -24,86 +27,214 @@ _rom_start:
 	.org 0x1038
 	B	rom_unimpl_1038
 
-	/* ROM function area 0x80002000+ (reached through the RAM vector table
-	   0x80010004+ and through pointers such as [A1GbP+0x20] in stage3). */
-	.org 0x21b4
-	B	_rom_crc16		/* crc16(buf, len, init): CCITT-FALSE */
+	/* ROM API branch table. Flash code fills the SRAM slots 0x80010000+off
+	   with "B .-0xE004" (word 0xA0F8FFE0, imageA cache_mmu_init @0xe00010f0
+	   writes it through the core-memory port for off = 0..0x314), so slot
+	   `off` lands here at 0x80001FFC+off. One branch per slot. */
+	.org 0x1ffc
+	B	_rom_api_unimpl	/* slot 0x000 */
+	B	_rom_api_unimpl	/* slot 0x004 */
+	B	_rom_api_unimpl	/* slot 0x008 */
+	B	_rom_api_unimpl	/* slot 0x00c */
+	B	_rom_api_unimpl	/* slot 0x010 */
+	B	_rom_api_unimpl	/* slot 0x014 */
+	B	_rom_api_unimpl	/* slot 0x018 */
+	B	_rom_api_unimpl	/* slot 0x01c */
+	B	_rom_api_unimpl	/* slot 0x020 */
+	B	_rom_api_unimpl	/* slot 0x024 */
+	B	_rom_api_unimpl	/* slot 0x028 */
+	B	_rom_api_unimpl	/* slot 0x02c */
+	B	_rom_api_unimpl	/* slot 0x030 */
+	B	_rom_api_unimpl	/* slot 0x034 */
+	B	_rom_api_unimpl	/* slot 0x038 */
+	B	_rom_api_unimpl	/* slot 0x03c */
+	B	_rom_api_unimpl	/* slot 0x040 */
+	B	_rom_api_unimpl	/* slot 0x044 */
+	B	_rom_api_unimpl	/* slot 0x048 */
+	B	_rom_api_unimpl	/* slot 0x04c */
+	B	_rom_api_unimpl	/* slot 0x050 */
+	B	_rom_api_unimpl	/* slot 0x054 */
+	B	_rom_api_unimpl	/* slot 0x058 */
+	B	_rom_api_unimpl	/* slot 0x05c */
+	B	_rom_api_unimpl	/* slot 0x060 */
+	B	_rom_api_unimpl	/* slot 0x064 */
+	B	_rom_api_unimpl	/* slot 0x068 */
+	B	_rom_api_unimpl	/* slot 0x06c */
+	B	_rom_api_unimpl	/* slot 0x070 */
+	B	_rom_api_unimpl	/* slot 0x074 */
+	B	_rom_api_unimpl	/* slot 0x078 */
+	B	_rom_api_unimpl	/* slot 0x07c */
+	B	_rom_api_unimpl	/* slot 0x080 */
+	B	_rom_api_unimpl	/* slot 0x084 */
+	B	_rom_api_unimpl	/* slot 0x088 */
+	B	_rom_api_unimpl	/* slot 0x08c */
+	B	_rom_api_unimpl	/* slot 0x090 */
+	B	_rom_api_unimpl	/* slot 0x094 */
+	B	_rom_api_unimpl	/* slot 0x098 */
+	B	_rom_api_unimpl	/* slot 0x09c */
+	B	_rom_api_unimpl	/* slot 0x0a0 */
+	B	_rom_api_unimpl	/* slot 0x0a4 */
+	B	_rom_memset	/* slot 0x0a8 */
+	B	_rom_api_unimpl	/* slot 0x0ac */
+	B	_rom_api_unimpl	/* slot 0x0b0 */
+	B	_rom_api_unimpl	/* slot 0x0b4 */
+	B	_rom_api_unimpl	/* slot 0x0b8 */
+	B	_rom_api_unimpl	/* slot 0x0bc */
+	B	_rom_api_unimpl	/* slot 0x0c0 */
+	B	_rom_api_unimpl	/* slot 0x0c4 */
+	B	_rom_api_unimpl	/* slot 0x0c8 */
+	B	_rom_api_unimpl	/* slot 0x0cc */
+	B	_rom_api_unimpl	/* slot 0x0d0 */
+	B	_rom_api_unimpl	/* slot 0x0d4 */
+	B	_rom_api_unimpl	/* slot 0x0d8 */
+	B	_rom_api_unimpl	/* slot 0x0dc */
+	B	_rom_api_unimpl	/* slot 0x0e0 */
+	B	_rom_api_unimpl	/* slot 0x0e4 */
+	B	_rom_api_unimpl	/* slot 0x0e8 */
+	B	_rom_api_unimpl	/* slot 0x0ec */
+	B	_rom_api_unimpl	/* slot 0x0f0 */
+	B	_rom_api_unimpl	/* slot 0x0f4 */
+	B	_rom_api_unimpl	/* slot 0x0f8 */
+	B	_rom_api_unimpl	/* slot 0x0fc */
+	B	_rom_api_unimpl	/* slot 0x100 */
+	B	_rom_api_unimpl	/* slot 0x104 */
+	B	_rom_api_unimpl	/* slot 0x108 */
+	B	_rom_api_unimpl	/* slot 0x10c */
+	B	_rom_api_unimpl	/* slot 0x110 */
+	B	_rom_api_unimpl	/* slot 0x114 */
+	B	_rom_api_unimpl	/* slot 0x118 */
+	B	_rom_api_unimpl	/* slot 0x11c */
+	B	_rom_api_unimpl	/* slot 0x120 */
+	B	_rom_api_unimpl	/* slot 0x124 */
+	B	_rom_api_unimpl	/* slot 0x128 */
+	B	_rom_strlen	/* slot 0x12c */
+	B	_rom_api_unimpl	/* slot 0x130 */
+	B	_rom_api_unimpl	/* slot 0x134 */
+	B	_rom_api_unimpl	/* slot 0x138 */
+	B	_rom_api_unimpl	/* slot 0x13c */
+	B	_rom_api_unimpl	/* slot 0x140 */
+	B	_rom_api_unimpl	/* slot 0x144 */
+	B	_rom_api_unimpl	/* slot 0x148 */
+	B	_rom_api_unimpl	/* slot 0x14c */
+	B	_rom_api_unimpl	/* slot 0x150 */
+	B	_rom_api_unimpl	/* slot 0x154 */
+	B	_rom_api_unimpl	/* slot 0x158 */
+	B	_rom_api_unimpl	/* slot 0x15c */
+	B	_rom_api_unimpl	/* slot 0x160 */
+	B	_rom_api_unimpl	/* slot 0x164 */
+	B	_rom_api_unimpl	/* slot 0x168 */
+	B	_rom_memcpy	/* slot 0x16c */
+	B	_rom_api_unimpl	/* slot 0x170 */
+	B	_rom_api_unimpl	/* slot 0x174 */
+	B	_rom_api_unimpl	/* slot 0x178 */
+	B	_rom_api_unimpl	/* slot 0x17c */
+	B	_rom_api_unimpl	/* slot 0x180 */
+	B	_rom_vsnprintf	/* slot 0x184 */
+	B	_rom_api_unimpl	/* slot 0x188 */
+	B	_rom_api_unimpl	/* slot 0x18c */
+	B	_rom_api_unimpl	/* slot 0x190 */
+	B	_rom_api_unimpl	/* slot 0x194 */
+	B	_rom_api_unimpl	/* slot 0x198 */
+	B	_rom_api_unimpl	/* slot 0x19c */
+	B	_rom_api_unimpl	/* slot 0x1a0 */
+	B	_rom_api_unimpl	/* slot 0x1a4 */
+	B	_rom_api_unimpl	/* slot 0x1a8 */
+	B	_rom_api_unimpl	/* slot 0x1ac */
+	B	_rom_api_unimpl	/* slot 0x1b0 */
+	B	_rom_api_unimpl	/* slot 0x1b4 */
+	B	_rom_crc16	/* slot 0x1b8 */
+	B	_rom_api_unimpl	/* slot 0x1bc */
+	B	_rom_api_unimpl	/* slot 0x1c0 */
+	B	_rom_api_unimpl	/* slot 0x1c4 */
+	B	_rom_api_unimpl	/* slot 0x1c8 */
+	B	_rom_api_unimpl	/* slot 0x1cc */
+	B	_rom_api_unimpl	/* slot 0x1d0 */
+	B	_rom_api_unimpl	/* slot 0x1d4 */
+	B	_rom_api_unimpl	/* slot 0x1d8 */
+	B	_rom_api_unimpl	/* slot 0x1dc */
+	B	_rom_api_unimpl	/* slot 0x1e0 */
+	B	_rom_api_unimpl	/* slot 0x1e4 */
+	B	_rom_api_unimpl	/* slot 0x1e8 */
+	B	_rom_api_unimpl	/* slot 0x1ec */
+	B	_rom_api_unimpl	/* slot 0x1f0 */
+	B	_rom_api_unimpl	/* slot 0x1f4 */
+	B	_rom_api_unimpl	/* slot 0x1f8 */
+	B	_rom_api_unimpl	/* slot 0x1fc */
+	B	_rom_api_unimpl	/* slot 0x200 */
+	B	_rom_api_unimpl	/* slot 0x204 */
+	B	_rom_api_unimpl	/* slot 0x208 */
+	B	_rom_api_unimpl	/* slot 0x20c */
+	B	_rom_api_unimpl	/* slot 0x210 */
+	B	_rom_api_unimpl	/* slot 0x214 */
+	B	_rom_api_unimpl	/* slot 0x218 */
+	B	_rom_api_unimpl	/* slot 0x21c */
+	B	_rom_api_unimpl	/* slot 0x220 */
+	B	_rom_api_unimpl	/* slot 0x224 */
+	B	_rom_api_unimpl	/* slot 0x228 */
+	B	_rom_api_unimpl	/* slot 0x22c */
+	B	_rom_api_unimpl	/* slot 0x230 */
+	B	_rom_api_unimpl	/* slot 0x234 */
+	B	_rom_api_unimpl	/* slot 0x238 */
+	B	_rom_api_unimpl	/* slot 0x23c */
+	B	_rom_api_unimpl	/* slot 0x240 */
+	B	_rom_api_unimpl	/* slot 0x244 */
+	B	_rom_api_unimpl	/* slot 0x248 */
+	B	_rom_api_unimpl	/* slot 0x24c */
+	B	_rom_api_unimpl	/* slot 0x250 */
+	B	_rom_api_unimpl	/* slot 0x254 */
+	B	_rom_api_unimpl	/* slot 0x258 */
+	B	_rom_api_unimpl	/* slot 0x25c */
+	B	_rom_api_unimpl	/* slot 0x260 */
+	B	_rom_api_unimpl	/* slot 0x264 */
+	B	_rom_api_unimpl	/* slot 0x268 */
+	B	_rom_api_unimpl	/* slot 0x26c */
+	B	_rom_divsi3	/* slot 0x270 */
+	B	_rom_udivsi3	/* slot 0x274 */
+	B	_rom_modsi3	/* slot 0x278 */
+	B	_rom_umodsi3	/* slot 0x27c */
+	B	_rom_api_unimpl	/* slot 0x280 */
+	B	___TBICtxRestore	/* slot 0x284 */
+	B	___TBICtxSave	/* slot 0x288 */
+	B	_rom_api_unimpl	/* slot 0x28c */
+	B	_rom_api_unimpl	/* slot 0x290 */
+	B	_rom_api_unimpl	/* slot 0x294 */
+	B	_rom_api_unimpl	/* slot 0x298 */
+	B	_rom_api_unimpl	/* slot 0x29c */
+	B	_rom_api_unimpl	/* slot 0x2a0 */
+	B	_rom_api_unimpl	/* slot 0x2a4 */
+	B	_rom_api_unimpl	/* slot 0x2a8 */
+	B	_rom_api_unimpl	/* slot 0x2ac */
+	B	_rom_api_unimpl	/* slot 0x2b0 */
+	B	_rom_api_unimpl	/* slot 0x2b4 */
+	B	_rom_api_unimpl	/* slot 0x2b8 */
+	B	_rom_api_unimpl	/* slot 0x2bc */
+	B	_rom_api_unimpl	/* slot 0x2c0 */
+	B	_rom_api_unimpl	/* slot 0x2c4 */
+	B	_rom_api_unimpl	/* slot 0x2c8 */
+	B	_rom_api_unimpl	/* slot 0x2cc */
+	B	_rom_api_unimpl	/* slot 0x2d0 */
+	B	_rom_api_unimpl	/* slot 0x2d4 */
+	B	_rom_api_unimpl	/* slot 0x2d8 */
+	B	_rom_api_unimpl	/* slot 0x2dc */
+	B	_rom_api_unimpl	/* slot 0x2e0 */
+	B	_rom_api_unimpl	/* slot 0x2e4 */
+	B	_rom_api_unimpl	/* slot 0x2e8 */
+	B	_rom_api_unimpl	/* slot 0x2ec */
+	B	_rom_api_unimpl	/* slot 0x2f0 */
+	B	_rom_api_unimpl	/* slot 0x2f4 */
+	B	_rom_api_unimpl	/* slot 0x2f8 */
+	B	_rom_api_unimpl	/* slot 0x2fc */
+	B	_rom_gpio_pin_mode	/* slot 0x300 */
+	B	_rom_api_unimpl	/* slot 0x304 */
+	B	_rom_api_unimpl	/* slot 0x308 */
+	B	_rom_api_unimpl	/* slot 0x30c */
+	B	_rom_api_unimpl	/* slot 0x310 */
+	B	_rom_gpio_pin_write	/* slot 0x314 */
 
-	/* ROM API dispatch (0x80002270) - DFU/stage3 calls this. Return 0. */
-	.org 0x2270
-	B	rom_api_stub
-rom_api_stub:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	/* ROM API area 0x80002300+ : the core jumps here through the SRAM
-	   vector table. Keep every entry a "return 0" stub so the core does not
-	   run off into the zero-filled tail of the ROM. */
-	.org 0x2300
-rom_api_2300: B rom_api_stub
-	.org 0x2310
-rom_api_2310: B rom_api_stub
-	.org 0x2320
-rom_api_2320: B rom_api_stub
-	.org 0x2330
-rom_api_2330: B rom_api_stub
-	.org 0x2340
-rom_api_2340: B rom_api_stub
-
-	.org 0x3000
-rom_kapi_00a8:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3100
-rom_kapi_012c:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3200
-rom_kapi_016c:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3300
-rom_kapi_0184:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3400
-rom_kapi_0270:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3410
-rom_kapi_0274:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3420
-rom_kapi_027c:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3430
-rom_kapi_0284:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3440
-rom_kapi_0288:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3500
-rom_kapi_0300:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
-
-	.org 0x3600
-rom_kapi_0314:
-	MOV    D0Re0, #0
-	MOV    PC, D1RtP
+	/* Unimplemented ROM API slot: named spin so traces show it. */
+	.global _rom_api_unimpl
+_rom_api_unimpl:
+	B	_rom_api_unimpl
 
 	.org 0x4000
 rom_unimpl_0000: B rom_unimpl_0000

@@ -225,9 +225,33 @@ void at45_read(u32 flash_addr, u32 dst, u32 len)
 }
 
 
-/* ROM boot function - true LLE boot implementation
- * Returns stage2 entry address in D0Re0 */
-void rom_boot(void)
+/* Board boot-mode straps. On the real chip the ROM samples boot pins; the
+ * emulator exposes them as a read-only word (METAEMU_BOOT_IMAGE=A sets
+ * image A). The value is handed verbatim to stage2 in D0Ar2. */
+#define EMU_STRAP	0x03FFF000u
+/* Scratch word read back by rom_boot.S: end of the loaded blob (D1Ar3). */
+#define ROM_BLOB_END	0x80010810u
+
+/* ---- ROM API jump table -------------------------------------------------
+ * Flash code reaches ROM services through veneers "MOVT D0FrT,#0x8001 ;
+ * JUMP D0FrT,#off", i.e. it executes the word at 0x80010000+off. Each slot
+ * holds "B .-0xE004" (0xA0F8FFE0), landing on the ROM branch table at
+ * 0x80001FFC+off (rom.S). imageA writes the same table itself through the
+ * core-memory port (cache_mmu_init); the ROM fills it at boot as well so
+ * code running before that point can use it. */
+#define API_TABLE	0x80010000u
+#define API_SLOT_END	0x318u
+#define API_SLOT_WORD	0xA0F8FFE0u	/* B .-0xE004 */
+
+static void rom_api_table(void)
+{
+	u32 off;
+	for (off = 0; off < API_SLOT_END; off += 4u) REG32(API_TABLE + off) = API_SLOT_WORD;
+}
+
+/* ROM boot function - full LLE boot.
+ * Returns the boot flags for stage2 (D0Ar2) in D0Re0. */
+u32 rom_boot(void)
 {
 	debug_uart_init();
 	debug_uart_puts("[ROM] Boot...\r\n");
@@ -269,33 +293,19 @@ void rom_boot(void)
 	}
 	debug_uart_puts("[ROM] Chain done\r\n");
 
-	/* 4. Write boot descriptor */
-	REG32(0xE00F0000 + 136) = script_addr;
-	REG32(0xE00F0000 + 96) = 1;
-	REG32(0xE00F0000 + 200) = spi_cfg;
+	REG32(ROM_BLOB_END) = dest;
 
-	/* Mirror at 0x04830000 */
-	REG32(0x04830000 + 136) = script_addr;
-	REG32(0x04830000 + 96) = 1;
-	REG32(0x04830000 + 200) = spi_cfg;
+	/* 4. Write boot descriptor (image B copies it to 0x04830000 itself) */
+	REG32(BOOT_DESC + 136) = script_addr;
+	REG32(BOOT_DESC + 96) = 1;
+	REG32(BOOT_DESC + 200) = spi_cfg;
 
 	/* 5. Setup timer/TBI */
 	REG32(0x02000000) = 0xC001;
 	REG32(0x02002000) = 1;
 
-	/* 6. Setup SRAM vector table */
-	u32 *vt = (u32*)0x80010000;
-	vt[0xA8/4] = 0x80003000;
-	vt[0x12C/4] = 0x80003100;
-	vt[0x16C/4] = 0x80003200;
-	vt[0x184/4] = 0x80003300;
-	vt[0x270/4] = 0x80003400;
-	vt[0x274/4] = 0x80003410;
-	vt[0x27C/4] = 0x80003420;
-	vt[0x284/4] = 0x80003430;
-	vt[0x288/4] = 0x80003440;
-	vt[0x300/4] = 0x80003500;
-	vt[0x314/4] = 0x80003600;
+	/* 6. ROM API jump table in SRAM */
+	rom_api_table();
 	debug_uart_puts("[ROM] Done\r\n");
-
+	return REG32(EMU_STRAP);
 }

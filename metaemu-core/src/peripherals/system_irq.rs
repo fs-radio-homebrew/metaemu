@@ -30,9 +30,13 @@ impl SystemIrqController {
     /// Assert an external IRQ from a device. `level` holds the source active
     /// until `set_level(irq, false)`; edge sources pulse it.
     pub fn trigger(&mut self, irq: u32) { self.set_level(irq, true); }
+    pub fn is_enabled(&self, irq: u32) -> bool { irq < 128 && self.enabled & (1u128 << irq) != 0 }
     pub fn set_level(&mut self, irq: u32, active: bool) {
         if irq >= 128 { return; }
-        if active && (!self.level & (1u128 << irq) != 0 || self.level_sense & (1u128 << irq) == 0) {
+        // Edge-sensitive sources latch a pending bit (cleared by the W1C to
+        // HWSTATEXT); level-sensitive ones (HWLEVELEXT bit set) follow the
+        // device line and are not latched - the firmware does not clear them.
+        if active && self.level_sense & (1u128 << irq) == 0 && !self.level & (1u128 << irq) != 0 {
             self.pending |= 1u128 << irq;
         }
         self.level = (self.level & !(1u128 << irq)) | ((active as u128) << irq);
@@ -62,7 +66,8 @@ impl SystemIrqController {
     pub fn deliver(&self, threads: &mut [crate::ThreadContext]) -> usize {
         let mut delivered = 0;
         for irq in 0..128u32 {
-            if self.pending & (1u128 << irq) == 0 || self.enabled & (1u128 << irq) == 0 { continue; }
+            let active = (self.pending | (self.level & self.level_sense)) & (1u128 << irq) != 0;
+            if !active || self.enabled & (1u128 << irq) == 0 { continue; }
             let trig = self.vector[irq as usize] & 0xF;
             if !(4..8).contains(&trig) { continue; }
             let thread = (trig - 4) as usize;

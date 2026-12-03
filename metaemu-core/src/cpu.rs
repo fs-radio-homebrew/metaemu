@@ -146,11 +146,6 @@ pub struct MetaCpu {
     pub single_step: bool,
     pub stop_reason: StopReason,
     pub boot_stage: BootStage,
-    /// ROM->stage2 hand-off: when set, reaching `rom_handoff_pc` (the
-    /// _rom_boot epilogue) loads the stage2 entry state and jumps there.
-    pub rom_handoff: bool,
-    pub rom_handoff_pc: u32,
-    pub rom_handoff_image_a: bool,
     pub boot_log: Vec<String>,
     /// Instructions executed per thread before switching (round robin).
     pub timeslice: u32,
@@ -172,6 +167,11 @@ pub struct MetaCpu {
     /// Cycles to charge to TXTIMER for the NEXT step (cycle-accurate CPI model:
     /// set from the previously executed instruction's class cost).
     pending_cycles: u32,
+    /// Core clock in MHz (cycles per TXTIMER microsecond); META122 @ 166 MHz
+    /// (sdk/docs/PLATFORM.md). Override with METAEMU_CPU_MHZ.
+    pub cpu_mhz: u32,
+    /// Cycles not yet converted into whole TXTIMER microseconds.
+    cycle_frac: u32,
     idle_skip_pause: u32,
     irq_selftest_done: bool,
     /// BOOT_TRACE LZO-completion detector state.
@@ -335,7 +335,7 @@ impl MetaCpu {
         Self {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
-            boot_stage: BootStage::Init, rom_handoff: false, rom_handoff_pc: 0x8000_5348, rom_handoff_image_a: false, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
+            boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
             trace: std::collections::VecDeque::with_capacity(4096),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
@@ -348,6 +348,8 @@ impl MetaCpu {
             mmio_regs: HashMap::new(),
             idle_us: 0,
             pending_cycles: 1,
+            cpu_mhz: std::env::var("METAEMU_CPU_MHZ").ok().and_then(|v| v.parse().ok()).filter(|&v: &u32| v > 0).unwrap_or(166),
+            cycle_frac: 0,
             idle_skip_pause: 0,
             irq_selftest_done: false,
             lzo_seen: false,
@@ -429,31 +431,10 @@ impl MetaCpu {
             U_D0 => r.d0[n] = v, U_D1 => r.d1[n] = v,
             U_A0 => r.a0[n] = v, U_A1 => r.a1[n] = v,
             U_CT if n == 2 => r.ct[2] = (v & !0x1_0000) | (r.ct[2] & 0x1_0000),
-            U_CT if n == 4 => {
-                let target = r.ct[13];
-                r.ct[4] = v;
-                // TXTIMER (ct4) free-running up counter. TXTIMERI holds the
-                // negated expiry: fire when TXTIMER + TXTIMERI reaches 0.
-                if target != 0
-                    && (v as i32).wrapping_add(target as i32) >= 0
-                    && (r.tr[2] & 1) == 0
-                {
-                    r.tr[2] |= 1;
-                }
-            }
-            U_CT if n == 13 => {
-                // TXTIMERI (ct13) holds the negated expiry (-1000, -2000, ...).
-                // Fire when TXTIMER + TXTIMERI reaches 0 (signed). Edge-latched
-                // once, cleared by the TXSTATI ack write.
-                let cur = r.ct[4];
-                r.ct[13] = v;
-                if v != 0
-                    && (cur as i32).wrapping_add(v as i32) >= 0
-                    && (r.tr[2] & 1) == 0
-                {
-                    r.tr[2] |= 1;
-                }
-            }
+            // TXTIMER (ct4) / TXTIMERI (ct13) are plain up-counters; the
+            // interrupt timer trigger is raised in advance_timers() when
+            // TXTIMERI crosses from negative to >= 0 (Linux metag_generic.c
+            // arms it with -delta). Writes just load the counter.
             U_CT => r.ct[n] = v,
             U_PC => if n == 0 { return Ok(Some(v)) } else { r.pcx = v },
             U_TR => match n & 7 {
@@ -670,46 +651,6 @@ impl MetaCpu {
 
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
-        // ROM -> stage2 hand-off: the clean-room ROM's _rom_boot() returns
-        // with D1RtP clobbered by the C code, so instead of jumping to 0 we
-        // load the stage2 entry state here (the ROM has already initialised
-        // the hardware and loaded the chain at 0xE0000000).
-        if self.rom_handoff
-            && self.threads[self.active_thread as usize].regs.pc == self.rom_handoff_pc
-        {
-            let image_a = self.rom_handoff_image_a;
-            self.rom_handoff = false;
-            let mut r = self.active_regs();
-            r.a0[0] = 0xE001_B000;          // A0StP (grows up)
-            r.d1[3] = 0xE00F_0000;          // D1Ar1 = boot descriptor
-            // D0Ar2 = boot mode: stage2 at 0xE0000040 does MOV D0.5,D0Ar2,
-            // then at 0xE0000084 tests D0.5>>20 & 3 to select imageA (1) vs imageB.
-            r.d0[3] = if image_a { 0x10_0000 } else { 0 }; // D0Ar2 = boot mode
-            r.d0[5] = r.d0[3];              // D0.5 = boot mode
-            // D1Ar3 = end of loaded blob (stage2 overwrites this at 0xE0000058
-            // with the copy length, so the hand-off value only matters for imageB)
-            r.d1[4] = if image_a { 0 } else { 0xE000_1D88 }; // D1RtP
-            r.d1[5] = 0xE000_0000;          // D1.5 = PIC load base
-            r.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
-            r.pc = 0xE000_0000;             // stage2 entry
-            /* Debug: dump first 64 bytes at 0xE0000000 */
-            eprintln!("[HANDOFF] Memory at 0xE0000000:");
-            for i in (0..64).step_by(16) {
-                let mut line = String::new();
-                for j in 0..16 {
-                    let addr = 0xE0000000 + i + j;
-                    if let Ok(val) = self.memory.read32(addr) {
-                        line.push_str(&format!(" {:08x}", val));
-                    } else {
-                        line.push_str(" ????????");
-                    }
-                }
-                eprintln!("  0x{:08x}:{}", 0xE0000000 + i, line);
-            }
-            
-            self.set_boot_stage(BootStage::Stage2Load);
-            return Ok(StopReason::None);
-        }
         self.schedule();
         self.tick_irq_sources();
         self.deliver_irqs();
@@ -731,7 +672,9 @@ impl MetaCpu {
                 if nz > 1000 { eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count); }
             }
             // BOOT_TRACE: log entries into known boot functions (high-level flow).
-            if let Some(name) = Self::bootfn_name(pc) {
+            // Opt-in (METAEMU_TRACE_BOOTFN): the names are imageB addresses
+            // and alias image A code (e.g. its USB/UI loops).
+            if !env_on!("METAEMU_TRACE_BOOTFN") {} else if let Some(name) = Self::bootfn_name(pc) {
                 let dup = self.bootfn_last_name.as_deref() == Some(name)
                     && self.instruction_count.saturating_sub(self.bootfn_last) < 100_000;
                 if !dup {
@@ -746,14 +689,6 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
-        if pc >= 0xE0000080 && pc <= 0xE00000D0 {
-            let r = &self.threads[t].regs;
-            eprintln!("[S2BOOT] PC={:08x} D0.5={:#010x} D0.8={:#010x}", pc, r.d0[5], r.d0[8]);
-        }
-        if pc >= 0xE0030108 && pc <= 0xE0030118 {
-            let r = &self.threads[t].regs;
-            eprintln!("[CPY] PC={:08x} D1Ar3={:#010x} D1Ar1={:#010x} D0Ar2={:#010x}", pc, r.d1[2], r.d1[3], r.d0[2]);
-        }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;
@@ -769,10 +704,6 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         };
-        // Debug: log instructions in image B crash region
-        if pc >= 0xE002_2C40 && pc < 0xE002_2C60 {
-            eprintln!("[CPU] CRASH REGION pc={:#x} insn_cnt={}", pc, self.instruction_count);
-        }
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
         if env_on!("METAEMU_TRACE_INSN") {
             let tmpl = self.decode.get(insn);
@@ -882,25 +813,13 @@ impl MetaCpu {
             self.advance_timers(1);
             return;
         }
-        // Cycle-accurate: advance TXTIMER by the previous instruction's cost.
-        let cpi = self.pending_cycles.max(1);
-        self.advance_timers(cpi);
-        // Strada 1: model the hardware timer tick that drives the MEOS scheduler.
-        // The kernel's re-arming init state machine (Gap B) must be dispatched once
-        // per timer tick; without a periodic trigger the idle loop (0x80020750 /
-        // stage3 0xE0003A68) spins forever. METAEMU_TIMER_TICK=N fires the per-thread
-        // timer trigger (TXSTATI bit0) every N cycles on ALL threads with armed
-        // timers, letting the firmware's own scheduler dispatch the ready task.
-        if let Some(v) = env_val!("METAEMU_TIMER_TICK") {
-            let period: u64 = v.parse().unwrap_or(1000);
-            if self.instruction_count % period == 0 {
-                for t in 0..NUM_HW_THREADS {
-                    if self.threads[t].running && self.threads[t].regs.ct[13] != 0 {
-                        self.threads[t].regs.tr[2] |= 1;
-                    }
-                }
-            }
-        }
+        // Cycle-accurate: the previous instruction's cost in core cycles,
+        // converted to the 1 MHz TXTIMER at the core clock.
+        self.cycle_frac += self.pending_cycles.max(1);
+        if self.cycle_frac < self.cpu_mhz { return; }
+        let us = self.cycle_frac / self.cpu_mhz;
+        self.cycle_frac -= us * self.cpu_mhz;
+        self.advance_timers(us);
         // Preemptive scheduling: if a timer interrupt fires on a non-active
         // thread, force a context switch to that thread (TBI preemption).
         for t in 0..NUM_HW_THREADS {
@@ -918,20 +837,15 @@ impl MetaCpu {
     fn advance_timers(&mut self, us: u32) {
         for t in self.threads.iter_mut().filter(|t| t.running) {
             let r = &mut t.regs;
-            let old = r.ct[4];
+            // TXTIMER: free-running 1 MHz clock.
             r.ct[4] = r.ct[4].wrapping_add(us);
-            // TXTIMER (ct4) free-running up counter; TXTIMERI (ct13) compare
-            // target (0 = disarmed), both compared as SIGNED: negative target =
-            // already past (firmware arms with 0xfffffc18 = -1000 to fire now).
-            // Edge-latched on the crossing from below to at-or-past; cleared by
-            // the TXSTATI ack write — no refire storm on stale targets.
-            let target = r.ct[13];
-            if target != 0 {
-                let reached_now = (r.ct[4] as i32).wrapping_add(target as i32) >= 0;
-                let was_before = (old as i32).wrapping_add(target as i32) < 0;
-                if reached_now && was_before && (r.tr[2] & 1) == 0 {
-                    r.tr[2] |= 1;
-                }
+            // TXTIMERI: counts up with the same clock; interrupt-level timer
+            // trigger (TXSTATI bit 0) on the crossing from negative to >= 0.
+            let old = r.ct[13] as i32;
+            let new = old.wrapping_add(us as i32);
+            r.ct[13] = new as u32;
+            if old < 0 && new >= 0 {
+                r.tr[2] |= 1;
             }
         }
     }
@@ -950,8 +864,10 @@ impl MetaCpu {
         let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
             let r = &t.regs;
             let pending = (r.tr[2] & r.tr[3]) & 0xFFFF != 0 || (r.tr[0] & r.tr[1]) & 0xFFFF != 0;
-            let timer_armed = r.ct[13] != 0;
-            !pending && !timer_armed && (r.waiting || r.pc >= 0x8000_0000)
+            // Only a thread blocked in a TXSTAT/TXSTATI read is idle. (The old
+            // "pc >= 0x80000000 = spinning in ROM" heuristic skipped time
+            // while ROM API calls ran inside ISRs, refiring the tick forever.)
+            !pending && r.waiting
         });
         if !all_blocked { return; }
         if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
@@ -959,13 +875,9 @@ impl MetaCpu {
         let next = self.threads.iter().filter(|t| t.running).flat_map(|t| {
             let r = &t.regs;
             let mut v = vec![];
-            if r.tr[3] & 1 != 0 && r.ct[13] != 0 {
-                let d = (r.ct[13] as i32).wrapping_sub(r.ct[4] as i32);
-                v.push(if d > 0 { d as u64 } else { 1 });
-            }
-            if r.tr[1] & 1 != 0 && r.ct[13] != 0 {
-                let d = (r.ct[4] as i32).wrapping_sub(r.ct[13] as i32);
-                v.push(if d > 0 { d as u64 } else { 1 });
+            // Armed interrupt timer: TXTIMERI < 0 fires after -TXTIMERI us.
+            if r.tr[3] & 1 != 0 && (r.ct[13] as i32) < 0 {
+                v.push((r.ct[13] as i32).unsigned_abs() as u64);
             }
             v
         }).min();
@@ -1210,10 +1122,7 @@ impl MetaCpu {
                 if su == U_PC { self.active_regs().pc = b; } else { self.wr(su, sn, b).map_err(anyhow::Error::msg)?; }
                 if du == U_PC { self.active_regs().pc = a; } else { self.wr(du, dn, a).map_err(anyhow::Error::msg)?; }
                 let np = self.active_regs_ref().pc;
-                if std::env::var("METAEMU_SWAP_DBG").is_ok() { eprintln!("[SWAP] su={} sn={} du={} dn={} a={:#x} b={:#x} newpc={:#x}", su, sn, du, dn, a, b, np); }
-                if su == U_PC || du == U_PC {
-                    eprintln!("[SWAP] pc={:#x} a={:#x} b={:#x} newpc={:#x}", pc, a, b, np);
-                }
+                if env_on!("METAEMU_SWAP_DBG") { eprintln!("[SWAP] pc={:#x} su={} sn={} du={} dn={} a={:#x} b={:#x} newpc={:#x}", pc, su, sn, du, dn, a, b, np); }
                 Ok(if su == U_PC || du == U_PC { Flow::Jump(np) } else { Flow::Next })
             }
             Enc::GetSet => self.exec_get_set(w, tp),
@@ -1266,8 +1175,10 @@ impl MetaCpu {
         // forms bits 1..4 are the condition code.
         let o1z = !cond && matches!(major, 0 | 1 | 8) && (w >> 2) & 1 != 0;
         let base = match (is_addr, unit_bit) { (true, 1) => U_A1, (true, _) => U_A0, (false, 1) => U_D1, _ => U_D0 };
-        // AND (major 2) dest is A[26:21]>>1 (GNU D0.8); ADD/MOV (major 0) uses bits[23:19].
-        let mut dn = if major == 2 { ((w >> 21) & 0x3f) >> 1 } else { (w >> 19) & 31 };
+        // Destination is bits[23:19] for every major (verified against
+        // binutils: ANDT D1.6 = 0x2337fff9, ANDMB D0.5 = 0x222fffc4,
+        // AND D0.8 = 0x22400018).
+        let mut dn = (w >> 19) & 31;
         let s1n = (w >> 14) & 31;
         let s2n = (w >> 9) & 31;
         let mut du = base;
@@ -1334,7 +1245,7 @@ impl MetaCpu {
     }
 
     fn trace_copy_func(&mut self, pc: u32, w: u32) {
-        if pc >= 0xE003_0108 && pc <= 0xE003_0120 {
+        if env_on!("METAEMU_TRACE_COPYFUNC") && pc >= 0xE003_0108 && pc <= 0xE003_0120 {
             let d1rtp = self.active_regs().d1[4];
             let d1ar3 = self.active_regs().d1[2];
             eprintln!("[COPYFUNC] pc={:#x} insn={:08x} D1RtP={:#x} D1Ar3={:#x}", pc, w, d1rtp, d1ar3);

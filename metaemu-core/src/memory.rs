@@ -106,6 +106,20 @@ pub struct Memory {
     pub regions: BTreeMap<u32, MemRegion>, // base -> region
     /// Fast path for RAM: direct slice access
     ram_regions: Vec<(u32, u32, Vec<u8>)>, // (base, size, data)
+    /// GPIO/LED write watchers (e.g. the boot ROM's panic_blink_loop, which
+    /// toggles 0x02000004). Observed by the UI to animate skin LEDs.
+    pub led_watches: Vec<LedWatch>,
+}
+
+/// Watches 32-bit writes to `addr`; `level` is `(val & mask) != 0` of the last
+/// write, `toggles` counts level changes, `writes` counts all writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedWatch {
+    pub addr: u32,
+    pub mask: u32,
+    pub level: bool,
+    pub toggles: u64,
+    pub writes: u64,
 }
 
 impl Clone for Memory {
@@ -113,6 +127,7 @@ impl Clone for Memory {
         Self {
             regions: self.regions.clone(),
             ram_regions: self.ram_regions.clone(),
+            led_watches: self.led_watches.clone(),
         }
     }
 }
@@ -121,7 +136,19 @@ impl Memory {
         Self {
             regions: BTreeMap::new(),
             ram_regions: Vec::new(),
+            led_watches: Vec::new(),
         }
+    }
+
+    /// Register a GPIO/LED write watcher; returns its index in `led_watches`.
+    /// Reuses an existing watcher with the same address and mask.
+    pub fn add_led_watch(&mut self, addr: u32, mask: u32) -> usize {
+        let addr = addr & !3;
+        if let Some(i) = self.led_watches.iter().position(|w| w.addr == addr && w.mask == mask) {
+            return i;
+        }
+        self.led_watches.push(LedWatch { addr, mask, level: false, toggles: 0, writes: 0 });
+        self.led_watches.len() - 1
     }
 
     /// Add a memory region
@@ -269,6 +296,18 @@ impl Memory {
             return Ok(());
         }
 
+        // LED/GPIO watchers (cheap: usually empty).
+        if !self.led_watches.is_empty() {
+            for w in self.led_watches.iter_mut().filter(|w| w.addr == addr) {
+                let level = val & w.mask != 0;
+                w.writes += 1;
+                if level != w.level {
+                    w.level = level;
+                    w.toggles += 1;
+                }
+            }
+        }
+
         // Fast path: check RAM regions
         for (base, size, data) in &mut self.ram_regions {
             let base_val = *base;
@@ -297,6 +336,8 @@ impl Memory {
                     let r = p.lock().unwrap().write32(addr, val).map_err(MemError::Peripheral);
                     let job = p.lock().unwrap().take_dma();
                     if let Some(job) = job { self.run_dma(&p, job); }
+                    let list = p.lock().unwrap().take_dma_list();
+                    if let Some((ch, first)) = list { self.run_dma_list(&p, ch, first); }
                     let bw = p.lock().unwrap().take_bus_writes();
                     for (a, v) in bw { let _ = self.write32(a, v); }
                     return r;
@@ -429,6 +470,30 @@ struct RamSpan {
     perms: String, // "rx", "rw", "ro"
 }
 impl Memory {
+    /// MDC list-mode DMA. Descriptor (0x20 bytes, imageA dma_list_add):
+    ///   [0] channel ctrl template   [1] len (15:0) | 0x80000000 last/IRQ
+    ///   [2] peripheral (addr>>2)    [3] flags, bit26 = peripheral -> memory
+    ///   [6] memory address          [7] next node (26-bit physical)
+    fn run_dma_list(&mut self, p: &Arc<Mutex<dyn Peripheral>>, ch: u8, first: u32) {
+        let mut node = first;
+        let mut irq = false;
+        for _ in 0..1024 {
+            let w = |m: &Self, i: u32| m.read32(node.wrapping_add(i * 4)).unwrap_or(0);
+            let (ctl, cnt, periph, flags, mem, next) = (w(self, 0), w(self, 1), w(self, 2), w(self, 3), w(self, 6), w(self, 7));
+            let len = (cnt & 0xFFFF) as usize;
+            let to_periph = flags & 0x0400_0000 == 0;
+            let tx: Vec<u8> = if to_periph { (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
+            let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
+            if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
+            if trace_mmio() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
+            if cnt & 0x8000_0000 != 0 { irq = true; break; }
+            let n = next & 0x03FF_FFFF;
+            if n == 0 { break; }
+            node = (node & 0xFC00_0000) | n;
+        }
+        p.lock().unwrap().dma_list_done(ch, irq);
+    }
+
     /// Bus-master DMA for one channel (memory <-> peripheral).
     fn run_dma(&mut self, p: &Arc<Mutex<dyn Peripheral>>, job: crate::peripherals::DmaJob) {
         let tx: Vec<u8> = if job.to_periph { (0..job.len).map(|i| self.read8(job.addr.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
@@ -450,4 +515,22 @@ impl Memory {
 fn trace_mmio() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
+}
+
+#[cfg(test)]
+mod led_watch_tests {
+    use super::*;
+
+    #[test]
+    fn led_watch_counts_toggles() {
+        let mut m = Memory::new();
+        m.add_region(MemRegion::ram(0x0200_0000, 0x1000, "gpio".into()));
+        let i = m.add_led_watch(0x0200_0004, 1);
+        for _ in 0..3 {
+            m.write32(0x0200_0004, 1).unwrap();
+            m.write32(0x0200_0004, 0).unwrap();
+        }
+        let w = m.led_watches[i];
+        assert_eq!((w.writes, w.toggles, w.level), (6, 6, false));
+    }
 }

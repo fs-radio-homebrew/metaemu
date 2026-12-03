@@ -93,6 +93,33 @@ enum Commands {
         dump_regs: bool,
     },
 
+    /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
+    /// recovery), enumerates it and downloads or uploads a firmware file.
+    /// DFU errors (GETSTATUS bStatus/bState/iString) are reported and cleared.
+    Dfu {
+        /// Raw AT45 flash dump to boot
+        #[arg(short, long)]
+        flash: PathBuf,
+        /// Direction: host -> device (write FILE to the device)
+        #[arg(long, value_name = "FILE", conflicts_with = "upload")]
+        download: Option<PathBuf>,
+        /// Direction: device -> host (read the device into FILE)
+        #[arg(long, value_name = "FILE")]
+        upload: Option<PathBuf>,
+        /// Upload size limit in bytes
+        #[arg(long, default_value_t = 16 * 1024 * 1024)]
+        max_len: usize,
+        /// Only enumerate and print DFU status
+        #[arg(long)]
+        status: bool,
+        /// Write the (possibly modified) emulated flash back to this file
+        #[arg(long, value_name = "FILE")]
+        save_flash: Option<PathBuf>,
+        /// Log USB host transactions
+        #[arg(short, long)]
+        verbose: bool,
+    },
+
     /// Test instruction decoding with objdump output
     TestDecode {
         #[arg(short, long)]
@@ -116,6 +143,9 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs)
+        }
+        Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose } => {
+            run_dfu(&flash, download, upload, max_len, status, save_flash, verbose)
         }
         Commands::TestDecode { disasm } => {
             test_decode(&disasm)
@@ -527,4 +557,43 @@ fn isu_to_sap(isu: &[u8]) -> Vec<u8> {
     sap.extend_from_slice(&isu[76..isu.len() - 16]);
     sap.extend_from_slice(&isu[108..112]);
     sap
+}
+
+/// Boot image A in full LLE and act as a USB DFU host.
+fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, max_len: usize,
+           status_only: bool, save_flash: Option<PathBuf>, verbose: bool) -> anyhow::Result<()> {
+    use metaemu_core::usb_host::UsbHost;
+    let flash_str = flash.to_str().ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle_mode(flash_str, true)?;
+    let mut host = UsbHost { verbose, ..Default::default() };
+    let t0 = std::time::Instant::now();
+    host.attach(&mut cpu)?;
+    host.enumerate(&mut cpu)?;
+    let st = host.get_status(&mut cpu)?;
+    println!("DFU status: {}", st);
+    let result = if status_only {
+        Ok(())
+    } else if let Some(path) = download {
+        let image = fs::read(&path)?;
+        println!("DFU download {} ({} bytes, wTransferSize {})", path.display(), image.len(), host.transfer_size);
+        host.download(&mut cpu, &image).map(|st| println!("DFU download OK: {}", st))
+    } else if let Some(path) = upload {
+        println!("DFU upload -> {} (wTransferSize {})", path.display(), host.transfer_size);
+        host.upload(&mut cpu, max_len).and_then(|img| {
+            fs::write(&path, &img)?;
+            println!("DFU upload OK: {} bytes", img.len());
+            Ok(())
+        })
+    } else {
+        Err(anyhow::anyhow!("specify --download FILE, --upload FILE or --status"))
+    };
+    if let Some(out) = save_flash {
+        if let Some(p) = cpu.memory.get_peripheral(0x0200_1000) {
+            if let Some(fsb) = p.lock().unwrap().fsb() {
+                if let Some(data) = fsb.lock().unwrap().at45_data() { fs::write(&out, data)?; println!("flash saved to {}", out.display()); }
+            }
+        }
+    }
+    println!("{} instructions, {:.1}s", cpu.instruction_count, t0.elapsed().as_secs_f32());
+    result
 }

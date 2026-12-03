@@ -97,7 +97,7 @@ struct Prompt {
 }
 
 #[derive(PartialEq)]
-enum PromptKind { Function, Keycode, RotaryCw, RotaryCcw, RotaryPress }
+enum PromptKind { Function, Keycode, RotaryCw, RotaryCcw, RotaryPress, LedAddr }
 
 struct Editor {
     image: Image,
@@ -121,7 +121,7 @@ struct Editor {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tool { Select, Rect, Circle, Rotary, Display }
+enum Tool { Select, Rect, Circle, Rotary, Display, Led }
 
 #[derive(Clone)]
 struct SurfaceDef {
@@ -130,6 +130,16 @@ struct SurfaceDef {
     keycode: Option<String>,
     /// Present for rotary encoders (cw / ccw / press keycodes).
     rotary: Option<RotaryKeys>,
+    /// Present for GPIO-driven LEDs (saved in the `leds` array).
+    led: Option<LedProps>,
+}
+
+/// LED properties: the GPIO address it follows plus any other JSON fields
+/// (mask, color, blink_hz, active_high...) preserved verbatim.
+#[derive(Clone)]
+struct LedProps {
+    address: String,
+    extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -336,6 +346,7 @@ impl App {
             Keycode::C => e.tool = Tool::Circle,
             Keycode::O => e.tool = Tool::Rotary,
             Keycode::D => e.tool = Tool::Display,
+            Keycode::L => e.tool = Tool::Led,
             Keycode::Delete | Keycode::Backspace => e.delete_selected(),
             Keycode::T => {
                 if let Some(i) = e.selected {
@@ -353,7 +364,9 @@ impl App {
             }
             Keycode::K => {
                 if let Some(i) = e.selected {
-                    let (kind, buf) = if e.surfaces[i].rotary.is_some() {
+                    let (kind, buf) = if let Some(l) = &e.surfaces[i].led {
+                        (PromptKind::LedAddr, l.address.clone())
+                    } else if e.surfaces[i].rotary.is_some() {
                         (PromptKind::RotaryPress, e.surfaces[i].rotary.as_ref().unwrap().press.clone())
                     } else {
                         (PromptKind::Keycode, e.surfaces[i].keycode.clone().unwrap_or_default())
@@ -407,6 +420,9 @@ impl App {
                     PromptKind::RotaryPress => {
                         if let Some(rk) = &mut s.rotary { rk.press = text; }
                     }
+                    PromptKind::LedAddr => {
+                        if let Some(l) = &mut s.led { l.address = text; }
+                    }
                 }
                 self.ed.dirty = true;
                 self.ed.status = format!("surface {} updated; Ctrl+S = save", p.target);
@@ -441,7 +457,7 @@ impl App {
         let Some((ix, iy)) = self.to_image(x, y) else { return };
         let e = &mut self.ed;
         match (btn, e.tool) {
-            (MouseButton::Left, Tool::Rect | Tool::Circle | Tool::Rotary | Tool::Display) => e.anchor = Some((ix, iy)),
+            (MouseButton::Left, Tool::Rect | Tool::Circle | Tool::Rotary | Tool::Display | Tool::Led) => e.anchor = Some((ix, iy)),
             (MouseButton::Left, Tool::Select) => {
                 let hit_i = e.surfaces.iter().position(|s| s.shape.contains(ix, iy));
                 // Pressing the already-selected surface starts a drag: move by
@@ -575,13 +591,26 @@ impl App {
                     ccw: "pagedown".into(),
                     press: "insert".into(),
                 });
-                e.surfaces.push(SurfaceDef { shape, function: String::new(), keycode: None, rotary });
+                e.surfaces.push(SurfaceDef { shape, function: String::new(), keycode: None, rotary, led: None });
                 e.selected = Some(e.surfaces.len() - 1);
                 e.status = if is_rotary {
                     "rotary added; F = label, K = press, W = cw, E = ccw".into()
                 } else {
                     "surface added; F = function, K = keycode, Del = delete".into()
                 };
+                e.dirty = true;
+            }
+            Tool::Led => {
+                let shape = Shape::from_drag(Tool::Circle, a, b);
+                e.surfaces.push(SurfaceDef {
+                    shape,
+                    function: "LED".into(),
+                    keycode: None,
+                    rotary: None,
+                    led: Some(LedProps { address: "0x02000004".into(), extra: serde_json::Map::new() }),
+                });
+                e.selected = Some(e.surfaces.len() - 1);
+                e.status = "led added (addr 0x02000004); F = label, K = gpio address".into();
                 e.dirty = true;
             }
             Tool::Display => {
@@ -787,7 +816,10 @@ impl App {
                 draw_text(&mut self.canvas, x + rr.x() + 20, rr.y() + 4, &idx, Color::RGB(180, 180, 190), 1)?;
                 let name = if s.function.is_empty() { "?".to_string() } else { s.function.to_uppercase() };
                 draw_text(&mut self.canvas, x + rr.x() + 40, rr.y() + 4, &name, Color::RGB(230, 230, 230), 1)?;
-                if s.rotary.is_some() {
+                if let Some(l) = &s.led {
+                    let at = format!("LED {}", l.address.to_uppercase());
+                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &at, Color::RGB(255, 110, 110), 1)?;
+                } else if s.rotary.is_some() {
                     draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, "ROT", Color::RGB(230, 180, 60), 1)?;
                 } else if let Some(k) = &s.keycode {
                     let kt = k.to_uppercase();
@@ -809,8 +841,8 @@ impl App {
 
         // Always-visible help block at the bottom of the panel.
         let help = [
-            "O: ROTARY  F: FUNCTION",
-            "K: KEY  W/E: CW/CCW ROT",
+            "O: ROTARY  L: LED  F: FUNCTION",
+            "K: KEY/LED ADDR  W/E: CW/CCW ROT",
             "T: SHAPE  DEL: DELETE",
             "DRAG:MOVE SHIFT:RESIZE WHEEL:SCROLL",
             "CTRL+S: SAVE JSON",
@@ -829,7 +861,7 @@ impl App {
         self.canvas.set_draw_color(Color::RGB(20, 20, 30));
         self.canvas.fill_rect(FRect::new(0.0, view_h as f32, ww as f32, STATUS_H as f32))?;
         let msg = if let Some(p) = &self.prompt {
-            format!("{}: {}", if p.kind == PromptKind::Function { "FUNC" } else { "KEY" }, p.buf)
+            format!("{}: {}", match p.kind { PromptKind::Function => "FUNC", PromptKind::LedAddr => "LED ADDR", _ => "KEY" }, p.buf)
         } else {
             self.ed.status.clone()
         };
@@ -855,11 +887,11 @@ impl App {
 }
 
 /// Screen-space rectangles (panel-local x) for the four palette tool buttons.
-fn palette_rects(_view_w: u32) -> [(Tool, Rect); 5] {
-    let tools = [Tool::Select, Tool::Rect, Tool::Circle, Tool::Rotary, Tool::Display];
-    let avail = PANEL_W as i32 - 2 * PALETTE_MARGIN - 4 * PALETTE_GAP;
-    let bw = avail / 5;
-    let mut out = [(Tool::Select, Rect::new(0, 0, 0, 0)); 5];
+fn palette_rects(_view_w: u32) -> [(Tool, Rect); 6] {
+    let tools = [Tool::Select, Tool::Rect, Tool::Circle, Tool::Rotary, Tool::Display, Tool::Led];
+    let avail = PANEL_W as i32 - 2 * PALETTE_MARGIN - 5 * PALETTE_GAP;
+    let bw = avail / 6;
+    let mut out = [(Tool::Select, Rect::new(0, 0, 0, 0)); 6];
     for (i, tool) in tools.into_iter().enumerate() {
         let bx = PALETTE_MARGIN + i as i32 * (bw + PALETTE_GAP);
         out[i] = (tool, Rect::new(bx, PALETTE_Y, bw as u32, PALETTE_H as u32));
@@ -879,6 +911,7 @@ fn tool_name(t: Tool) -> &'static str {
         Tool::Circle => "CIRCLE",
         Tool::Rotary => "ROTARY",
         Tool::Display => "DISPLAY",
+        Tool::Led => "LED",
     }
 }
 
@@ -889,6 +922,7 @@ fn tool_desc(t: Tool) -> &'static str {
         Tool::Circle => "DRAG A CIRCLE",
         Tool::Rotary => "DRAG A ROTARY KNOB",
         Tool::Display => "SET DISPLAY AREA",
+        Tool::Led => "DRAG A GPIO LED",
     }
 }
 
@@ -899,6 +933,7 @@ fn tool_color(t: Tool) -> Color {
         Tool::Circle => Color::RGB(90, 150, 230),
         Tool::Rotary => Color::RGB(230, 180, 60),
         Tool::Display => Color::RGB(0, 200, 200),
+        Tool::Led => Color::RGB(220, 60, 60),
     }
 }
 
@@ -988,7 +1023,16 @@ impl Editor {
         // Split surfaces into plain buttons and rotary encoders.
         let mut buttons: Vec<ButtonDef> = self.preserved.iter().cloned().collect();
         let mut rotaries: Vec<RotaryJson> = Vec::new();
+        let mut leds: Vec<Value> = Vec::new();
         for s in &self.surfaces {
+            if let Some(l) = &s.led {
+                let mut o = l.extra.clone();
+                o.insert("id".into(), Value::String(s.function.clone()));
+                o.insert("address".into(), Value::String(l.address.clone()));
+                o.insert("shape".into(), serde_json::to_value(s.shape.to_json())?);
+                leds.push(Value::Object(o));
+                continue;
+            }
             match &s.rotary {
                 Some(rk) => {
                     if let Shape::Circle { cx, cy, r } = &s.shape {
@@ -1009,6 +1053,11 @@ impl Editor {
             }
         }
         extra.insert("rotary_buttons".into(), serde_json::to_value(&rotaries)?);
+        if leds.is_empty() {
+            extra.remove("leds");
+        } else {
+            extra.insert("leds".into(), Value::Array(leds));
+        }
         let meta = SkinMeta {
             id: out.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
             source_file: png.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -1102,6 +1151,7 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                 function: b.button_id,
                 keycode: (!b.keycode.is_empty()).then_some(b.keycode),
                 rotary: None,
+                led: None,
             }),
             None => preserved.push(b),
         }
@@ -1119,8 +1169,30 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                         ccw: r.ccw_keycode.unwrap_or_else(|| "pagedown".into()),
                         press: r.press_keycode.unwrap_or_else(|| "insert".into()),
                     }),
+                    led: None,
                 });
             }
+        }
+    }
+    // Load GPIO LEDs from leds (if present).
+    if let Some(Value::Array(items)) = orig_extra.get("leds") {
+        for it in items {
+            let Value::Object(o) = it else { continue };
+            let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeJson>(v.clone()).ok()) else { continue };
+            let address = match o.get("address") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Number(n)) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
+                _ => "0x02000004".into(),
+            };
+            let mut extra = o.clone();
+            for k in ["id", "address", "shape"] { extra.remove(k); }
+            surfaces.push(SurfaceDef {
+                shape: Shape::from_json(shape),
+                function: o.get("id").and_then(|v| v.as_str()).unwrap_or("LED").to_string(),
+                keycode: None,
+                rotary: None,
+                led: Some(LedProps { address, extra }),
+            });
         }
     }
     (Some(meta.source_file), surfaces, display, preserved, orig_display, orig_extra)
@@ -1273,6 +1345,13 @@ fn draw_icon(canvas: &mut Canvas<Window>, tool: Tool, cx: i32, cy: i32, color: C
             canvas.draw_rect(FRect::new((cx - 9) as f32, (cy - 7) as f32, 18.0, 12.0))?;
             canvas.fill_rect(FRect::new((cx - 2) as f32, (cy + 5) as f32, 4.0, 3.0))?;
             canvas.fill_rect(FRect::new((cx - 5) as f32, (cy + 8) as f32, 10.0, 2.0))?;
+        }
+        Tool::Led => {
+            // Lamp: filled dot + rays.
+            canvas.fill_rect(FRect::new((cx - 3) as f32, (cy - 3) as f32, 7.0, 7.0))?;
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+                canvas.draw_line(((cx + 5 * dx) as f32, (cy + 5 * dy) as f32), ((cx + 9 * dx) as f32, (cy + 9 * dy) as f32))?;
+            }
         }
     }
     Ok(())

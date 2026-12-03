@@ -41,8 +41,20 @@ pub struct EmulatorApp {
     instruction_budget: u64,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
+    start: Instant,
     /// Optional skin: reference photo background with the OLED overlaid.
     skin: Option<Skin>,
+    /// Per-skin-LED runtime state (parallel to `skin.leds`).
+    leds: Vec<LedState>,
+}
+
+/// Runtime state of a skin LED bound to a memory write watcher.
+struct LedState {
+    watch: usize,
+    last_toggles: u64,
+    /// Last time the firmware toggled faster than the frame rate.
+    fast_until: Option<Instant>,
+    lit: bool,
 }
 
 impl EmulatorApp {
@@ -73,7 +85,7 @@ impl EmulatorApp {
         Self::new_internal_skin(cpu, scale, None)
     }
 
-    fn new_internal_skin(cpu: MetaCpu, scale: u32, skin_path: Option<String>) -> anyhow::Result<Self> {
+    fn new_internal_skin(mut cpu: MetaCpu, scale: u32, skin_path: Option<String>) -> anyhow::Result<Self> {
         // Initialize SDL
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
@@ -100,6 +112,14 @@ impl EmulatorApp {
             None => None,
         };
 
+        // Bind skin LEDs to GPIO write watchers on the memory bus.
+        let leds = skin.as_ref().map(|s| s.leds.iter().map(|l| LedState {
+            watch: cpu.memory.add_led_watch(l.addr, l.mask),
+            last_toggles: 0,
+            fast_until: None,
+            lit: false,
+        }).collect()).unwrap_or_default();
+
         // OLED display
         let oled_display = OledDisplay::new(scale);
         let shared_oled = SharedOled::new();
@@ -118,6 +138,7 @@ impl EmulatorApp {
         let initial_threads = cpu.threads.clone();
         Ok(Self {
             initial_threads,
+            start: Instant::now(),
             cpu,
             oled_display,
             shared_oled,
@@ -132,6 +153,7 @@ impl EmulatorApp {
             instruction_budget: 0,
             canvas,
             skin,
+            leds,
         })
     }
 
@@ -161,13 +183,20 @@ impl EmulatorApp {
                 self.shared_oled.clear_dirty();
             }
 
-            // Sync OLED from DisplayController peripheral (0x02062000)
-            if let Some(disp_periph) = self.cpu.memory.get_peripheral(0x0206_2000) {
+            // Sync from the emulated front-panel LCD (ST7565 on the SPIM bus),
+            // else from the legacy DisplayController (0x02062000).
+            if let Some(fb) = self.cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
+                .and_then(|p| p.lock().unwrap().framebuffer_copy())
+            {
+                self.oled_display.framebuffer_mut().copy_from_slice(&fb);
+            } else if let Some(disp_periph) = self.cpu.memory.get_peripheral(0x0206_2000) {
                 let mut guard = disp_periph.lock().unwrap();
                 if let Some(fb) = guard.framebuffer() {
                     self.oled_display.framebuffer_mut().copy_from_slice(fb);
                 }
             }
+
+            self.update_leds();
 
             // Render
             self.render()?;
@@ -260,6 +289,30 @@ impl EmulatorApp {
         }
     }
 
+    /// Sample the LED write watchers once per frame. If the firmware toggled
+    /// the line more than once during the frame (e.g. panic_blink_loop, which
+    /// toggles 0x02000004 millions of times per second), a visible blink at
+    /// the LED's `blink_hz` is synthesized; otherwise the real level is shown.
+    fn update_leds(&mut self) {
+        let Some(skin) = &self.skin else { return };
+        let now = Instant::now();
+        let t = now.duration_since(self.start).as_secs_f32();
+        for (st, def) in self.leds.iter_mut().zip(&skin.leds) {
+            let w = &self.cpu.memory.led_watches[st.watch];
+            let delta = w.toggles - st.last_toggles;
+            st.last_toggles = w.toggles;
+            if delta >= 2 {
+                st.fast_until = Some(now + Duration::from_millis(300));
+            }
+            let fast = st.fast_until.is_some_and(|u| now < u);
+            st.lit = if fast {
+                (t * def.blink_hz).fract() < 0.5
+            } else {
+                w.level == def.active_high && w.writes > 0
+            };
+        }
+    }
+
     fn step_once(&mut self) {
         if let Ok(reason) = self.cpu.step() {
             match reason {
@@ -283,6 +336,10 @@ impl EmulatorApp {
         self.shared_oled = SharedOled::new();
         self.shared_input = SharedInput::new();
         self.instruction_budget = 0;
+        for st in &mut self.leds {
+            st.fast_until = None;
+            st.lit = false;
+        }
         println!("CPU reset");
     }
 
@@ -323,6 +380,8 @@ impl EmulatorApp {
         let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
         self.oled_display.render_into(&mut self.canvas, dst)?;
+        let lit: Vec<bool> = self.leds.iter().map(|l| l.lit).collect();
+        self.skin.as_ref().unwrap().draw_leds(&mut self.canvas, bg, &lit)?;
 
         if self.debug_overlay.is_visible() {
             self.debug_overlay.render(&mut self.canvas, &self.cpu)?;

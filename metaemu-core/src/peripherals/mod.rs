@@ -28,6 +28,13 @@ mod adc;
 mod debug_uart;
 mod fsfs;
 mod usb;
+mod emu_strap;
+pub mod st7565;
+pub mod usb_ci;
+mod sysctl;
+pub use sysctl::SysCtrl;
+pub use usb_ci::UsbCi;
+pub mod gpio_bank;
 
 pub use uart::*;
 pub use display::*;
@@ -54,6 +61,7 @@ pub use at45_flash::*;
 pub use adc::*;
 pub use debug_uart::*;
 pub use usb::*;
+pub use emu_strap::*;
 
 use crate::memory::MemRegion;
 use std::sync::{Arc, Mutex};
@@ -88,10 +96,18 @@ pub trait Peripheral: Send + Sync {
     fn framebuffer(&self) -> Option<&[u8]> { None }
     /// Optional mutable framebuffer for display peripherals.
     fn framebuffer_mut(&mut self) -> Option<&mut [u8]> { None }
+    /// Snapshot of a panel framebuffer (8 pages x 128 columns, bit0 = top).
+    fn framebuffer_copy(&self) -> Option<Vec<u8>> { None }
     /// Optional access to shared FSB engine for FSBShare.
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { None }
     /// Optional DMA job fetch for FSB engine.
     fn take_dma(&mut self) -> Option<DmaJob> { None }
+    /// MDC list mode: (channel, first descriptor address) of a started list.
+    fn take_dma_list(&mut self) -> Option<(u8, u32)> { None }
+    /// Exchange one list descriptor with peripheral `periph` (config word).
+    fn dma_list_exchange(&mut self, _periph: u32, _to_periph: bool, _tx: &[u8], len: usize) -> Vec<u8> { vec![0xFF; len] }
+    /// The list on `ch` completed (`irq` = a descriptor requested an interrupt).
+    fn dma_list_done(&mut self, _ch: u8, _irq: bool) {}
     /// DMA exchange for FSB engine / FSBMsg.
     fn dma_exchange(&mut self, _job: &DmaJob, _tx: &[u8]) -> Vec<u8> { Vec::new() }
     /// IRQ controller access for IrqShare / SystemIrqController.
@@ -112,6 +128,9 @@ impl Peripheral for FsbShare {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { Some(self.0.clone()) }
     fn take_dma(&mut self) -> Option<DmaJob> { self.0.lock().unwrap().take_dma() }
+    fn take_dma_list(&mut self) -> Option<(u8, u32)> { self.0.lock().unwrap().take_list() }
+    fn dma_list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> { self.0.lock().unwrap().list_exchange(periph, to_periph, tx, len) }
+    fn dma_list_done(&mut self, ch: u8, irq: bool) { self.0.lock().unwrap().list_done(ch, irq) }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().dma_exchange(job, tx) }
     fn dma_complete(&mut self, job: &DmaJob) { self.0.lock().unwrap().dma_complete(job) }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { self.0.lock().unwrap().take_bus_writes() }
@@ -129,79 +148,81 @@ impl Peripheral for IrqShare {
     fn irq_line(&mut self, irq: u32) { self.0.lock().unwrap().irq_line(irq) }
 }
 
-pub fn create_peripherals_0037(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use std::sync::Arc;
-    use std::sync::Mutex;
-    use crate::peripherals::fsfs::FsfsController;
-    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort, UsbDevice, Timer, GpioController, GpioInputStatus, DebugUart};
-    
+/// Which peripherals to instantiate for 0037.
+///
+/// The hardware map is being re-validated (see `docs/MMIO_AUDIT_0037.md`), so
+/// by default only the devices that the ROM + image A (USB DFU) path actually
+/// uses are mapped. `METAEMU_PERIPHERALS=all` restores the full legacy set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeripheralProfile {
+    /// ROM + stage2 + image A: FSB/SPI1 (AT45), USB, chip id, core-memory
+    /// port, IRQ controller, debug UART, boot straps.
+    ImageA,
+    /// Legacy full set (contains known address collisions).
+    All,
+}
+
+impl PeripheralProfile {
+    pub fn from_env() -> Self {
+        match std::env::var("METAEMU_PERIPHERALS") {
+            Ok(v) if v.eq_ignore_ascii_case("all") => Self::All,
+            _ => Self::ImageA,
+        }
+    }
+}
+
+/// Legacy entry point: reads the flash dump from the historical relative path.
+pub fn create_peripherals_0037(_irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     let flash_data = std::fs::read("../dump/Roberts istream2 at45db 528 22nov24.BIN").unwrap_or_default();
-    
+    create_peripherals_0037_with(flash_data, PeripheralProfile::from_env())
+}
+
+/// Build the 0037 peripheral set for `profile`, backing the AT45 with `flash_data`.
+pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProfile) -> Vec<Arc<Mutex<dyn Peripheral>>> {
+    use crate::peripherals::fsfs::FsfsController;
+
     let irq = Arc::new(Mutex::new(SystemIrqController::new()));
     let irq_share = Arc::new(Mutex::new(IrqShare(irq.clone())));
     let fsb = Arc::new(Mutex::new(FsbEngine::new(0x0200_1000, irq.clone())));
     let spi1_bus = fsb.lock().unwrap().spi1_bus();
-    
-    // Initialize FSB channel 1 (SPI1/AT45) as if ROM did it, and attach the
-    // AT45 flash contents so the SPI1/AT45 DMA exchange returns real data (the
-    // boot-script records) instead of 0xFF. Without this the firmware reads a
-    // bogus record type and panics (imageB 0x248 -> 0x264 bit-bang).
-    {
-        let mut fsb_eng = fsb.lock().unwrap();
-        fsb_eng.attach_at45(flash_data.clone());
-        if fsb_eng.chans.len() > 1 {
-            fsb_eng.chans[1].config = 0x0101_0CD8; // SPI1 peripheral select
-            fsb_eng.chans[1].ctrl_raw = 0; // not started
-            fsb_eng.chans[1].addr = 0; // will be set by firmware
-            if trace_mmio() { eprintln!("[FSB] ch1 initialized: config=0x01010CD8"); }
-        }
-    }
-    
+    spi1_bus.lock().unwrap().irq = Some(irq.clone());
+    // The AT45 sits on SPI1: the FSB DMA exchange returns real flash bytes.
+    fsb.lock().unwrap().attach_at45(flash_data.clone());
+
+    // Devices used by ROM + stage2 + image A.
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
-        Arc::new(Mutex::new(CoreMemPort::new(0x0483_0300))),
-        Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus))),
-        Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))),
+        Arc::new(Mutex::new(EmuStrap::from_env())),               // 0x03FFF000 boot straps (emulator)
+        Arc::new(Mutex::new(DebugUart::new(0x03F8))),             // DEBUG_UART (emulator, ROM log)
+        Arc::new(Mutex::new(FsbShare(fsb.clone()))),              // 0x02001000 MDC DMA
+        Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus.clone()))), // SPI1/SPIM (AT45)
+        Arc::new(Mutex::new(gpio_bank::GpioBanks::new(spi1_bus.clone()))), // 0x02050000 GPIO (SPI CS, LCD D/C)
+        Arc::new(Mutex::new(st7565::LcdPanel(spi1_bus.lock().unwrap().lcd.clone()))), // LCD framebuffer window
+        Arc::new(Mutex::new(SysCtrl::new(0x0200_0000))),         // system control words (strobe/scratch/pinmux)
+        Arc::new(Mutex::new(UsbCi::new(0x0200_C000).with_irq(irq.clone()))), // USB ChipIdea device (imageA resource table)
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
-        irq_share.clone(),
-        Arc::new(Mutex::new(FsbShare(fsb.clone()))),
-        Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
-        Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
-        Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000))), // front-panel serial engine (0037)
-        Arc::new(Mutex::new(DisplayController::new(0x0206_2000))), // front panel display
-        // Timer/TBI at 0x02000000/0x02002000 (per ROM: TIMER_CTRL=0x02000000, TBI_CTRL=0x02002000)
-        // The real ROM from 0037 dump initializes these for timer/TBI.
-        Arc::new(Mutex::new(Timer::new(0x0200_0000, 0))),
-        // FSFS Flash Controller at 0x06000000 (runtime flash filesystem access)
-        Arc::new(Mutex::new(FsfsController::new(0x0600_0000, Arc::new(flash_data)))),
-        // USB Device Controller for DFU (imageA) - address TBD for 0037
-        Arc::new(Mutex::new(UsbDevice::new(0x0200_0000, None))),
-        Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
-        Arc::new(Mutex::new(GpioController::new(0x0482_0000))), // GPIO Controller
-        Arc::new(Mutex::new(GpioInputStatus::new(0x0480_0000))), // GPIO Input Status (boot mode pin)
-        // DEBUG_UART at 0x03F8 (standard COM1 address) - enabled via METAEMU_DEBUG_UART=1
-        Arc::new(Mutex::new(DebugUart::new(0x03F8))), // DEBUG_UART (16550)
+        Arc::new(Mutex::new(CoreMemPort::new(0x0483_0300))),      // core-memory port
+        irq_share.clone(),                                        // 0x04820000 IRQ
     ];
 
+    if profile == PeripheralProfile::All {
+        // Legacy devices, temporarily disabled by default (MMIO audit pending).
+        peripherals.extend([
+            Arc::new(Mutex::new(FunctionTable::new(0x0400_0000, 0x400))) as Arc<Mutex<dyn Peripheral>>,
+            Arc::new(Mutex::new(MeosThreadControl::new(0x0400_0040))),
+            Arc::new(Mutex::new(SchedulerKick::new(0x0400_0100))),
+            Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000))),
+            Arc::new(Mutex::new(DisplayController::new(0x0206_2000))),
+            Arc::new(Mutex::new(FsfsController::new(0x0600_0000, Arc::new(flash_data)))),
+            Arc::new(Mutex::new(AdcController::new(0x0204_7000))),
+            Arc::new(Mutex::new(GpioInputStatus::new(0x0480_0000))),
+        ]);
+        // NOTE: Timer@0x02000000 (collides with USB) and GpioController@0x04820000
+        // (collides with the IRQ controller) are left out: see MMIO_AUDIT_0037.md.
+    }
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }
-    // Initialize GPIO boot mode pin based on METAEMU_BOOT_IMAGE
-    // Pin 0 at 0x04800000 (GPIO input status) - high = DFU mode, low = normal boot
-    let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
-    for p in &peripherals {
-        let mut pl = p.lock().unwrap();
-        if pl.name() == "GPIO Controller" {
-            if let Some(gpio) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioController>() {
-                gpio.set_boot_mode(image_a);
-                eprintln!("[PERIPHERALS] GPIO boot mode pin set to DFU={}", image_a);
-            }
-        } else if pl.name() == "GPIO Input Status" {
-            if let Some(gpio_input) = pl.as_any_mut().downcast_mut::<crate::peripherals::gpio::GpioInputStatus>() {
-                gpio_input.set_boot_mode(image_a);
-                eprintln!("[PERIPHERALS] GPIO Input Status boot mode pin set to DFU={}", image_a);
-            }
-        }
-    }
+    eprintln!("[PERIPHERALS] 0037 profile {:?}: {} devices", profile, peripherals.len());
     peripherals
 }
 

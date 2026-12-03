@@ -13,7 +13,7 @@
 //!   3. DEFAULT_RECT
 
 use sdl3::image::LoadSurface;
-use sdl3::pixels::PixelFormatEnum;
+use sdl3::pixels::{Color, PixelFormatEnum};
 use sdl3::rect::Rect;
 use sdl3::render::{Canvas, FRect};
 use sdl3::video::Window;
@@ -29,6 +29,8 @@ pub struct Skin {
     tex_h: u32,
     /// Display rectangle in source-image pixel coordinates.
     rect: (i32, i32, i32, i32),
+    /// LEDs defined by the skin (`leds` array in the JSON).
+    pub leds: Vec<LedDef>,
 }
 
 impl Skin {
@@ -55,7 +57,15 @@ impl Skin {
         let png_str = png_path.to_string_lossy().into_owned();
 
         let rect = rect_from_meta(&meta);
-        Self::load_png(&png_str, rect)
+        let mut skin = Self::load_png(&png_str, rect)?;
+        skin.leds = meta.leds.iter().filter_map(|l| match LedDef::from_json(l) {
+            Ok(d) => Some(d),
+            Err(e) => { eprintln!("[skin] ignoring LED {:?}: {e}", l.id); None }
+        }).collect();
+        for l in &skin.leds {
+            println!("[skin] LED '{}' -> addr {:#010x} mask {:#x}", l.id, l.addr, l.mask);
+        }
+        Ok(skin)
     }
 
     /// Decode `png_path` into RGBA8888 and compute the pixel-space display rect.
@@ -71,7 +81,7 @@ impl Skin {
             ((x1 - x0) * tex_w as f32) as i32,
             ((y1 - y0) * tex_h as f32) as i32,
         );
-        Ok(Self { rgba, tex_w, tex_h, rect })
+        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new() })
     }
 
     /// Draw the background letterboxed into the canvas, preserving aspect ratio.
@@ -91,6 +101,32 @@ impl Skin {
         let texture = creator.create_texture_from_surface(&surface)?;
         canvas.copy(&texture, None, Some(FRect::new(dx as f32, dy as f32, dw as f32, dh as f32)))?;
         Ok(dst)
+    }
+
+    /// Draw every LED that is currently lit. `lit[i]` is the state of `self.leds[i]`.
+    /// LED shapes are in source-image pixels and are mapped into `bg`.
+    pub fn draw_leds(&self, canvas: &mut Canvas<Window>, bg: Rect, lit: &[bool]) -> anyhow::Result<()> {
+        let sx = bg.width() as f32 / self.tex_w as f32;
+        let sy = bg.height() as f32 / self.tex_h as f32;
+        canvas.set_blend_mode(sdl3::render::BlendMode::Blend);
+        for (led, &on) in self.leds.iter().zip(lit) {
+            if !on {
+                continue;
+            }
+            let (r, g, b) = led.color;
+            let cx = bg.x() as f32 + led.cx * sx;
+            let cy = bg.y() as f32 + led.cy * sy;
+            let rx = (led.rx * sx).max(1.0);
+            let ry = (led.ry * sy).max(1.0);
+            // Soft halo, then the solid lamp.
+            fill_ellipse(canvas, cx, cy, rx * 2.0, ry * 2.0, Color::RGBA(r, g, b, 60))?;
+            fill_ellipse(canvas, cx, cy, rx * 1.4, ry * 1.4, Color::RGBA(r, g, b, 110))?;
+            fill_ellipse(canvas, cx, cy, rx, ry, Color::RGBA(r, g, b, 255))?;
+            let hi = |c: u8| c.saturating_add(120);
+            fill_ellipse(canvas, cx, cy, rx * 0.45, ry * 0.45, Color::RGBA(hi(r), hi(g), hi(b), 255))?;
+        }
+        canvas.set_blend_mode(sdl3::render::BlendMode::None);
+        Ok(())
     }
 
     /// Map the source-image display rectangle into the letterboxed destination.
@@ -119,6 +155,119 @@ struct SkinMeta {
     source_file: Option<String>,
     #[serde(default)]
     display_region: Option<DisplayRegion>,
+    /// Optional LEDs driven by GPIO writes.
+    #[serde(default)]
+    leds: Vec<LedJson>,
+}
+
+/// LED entry in the skin JSON:
+/// ```json
+/// "leds": [{ "id": "Status", "address": "0x02000004", "mask": 1,
+///            "active_high": true, "color": "#ff2020", "blink_hz": 2.0,
+///            "shape": { "cx": 120, "cy": 300, "r": 6 } }]
+/// ```
+/// `address`/`mask` accept numbers or "0x.." strings; `shape` uses source-image
+/// pixels (circle `{cx,cy,r}` or rect `{x,y,w,h}`, same as buttons).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct LedJson {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub address: serde_json::Value,
+    #[serde(default)]
+    pub mask: Option<serde_json::Value>,
+    #[serde(default)]
+    pub active_high: Option<bool>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub blink_hz: Option<f32>,
+    pub shape: LedShape,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(untagged)]
+pub enum LedShape {
+    Circle { cx: f32, cy: f32, r: f32 },
+    Rect { x: f32, y: f32, w: f32, h: f32 },
+}
+
+/// Resolved LED definition.
+#[derive(Debug, Clone)]
+pub struct LedDef {
+    pub id: String,
+    pub addr: u32,
+    pub mask: u32,
+    pub active_high: bool,
+    pub color: (u8, u8, u8),
+    /// Visible blink rate used when the firmware toggles faster than the frame rate.
+    pub blink_hz: f32,
+    /// Center and radii in source-image pixels.
+    pub cx: f32,
+    pub cy: f32,
+    pub rx: f32,
+    pub ry: f32,
+}
+
+impl LedDef {
+    fn from_json(j: &LedJson) -> anyhow::Result<Self> {
+        let addr = parse_u32(&j.address).ok_or_else(|| anyhow::anyhow!("bad address {}", j.address))?;
+        let mask = match &j.mask {
+            Some(v) => parse_u32(v).ok_or_else(|| anyhow::anyhow!("bad mask {v}"))?,
+            None => 1,
+        };
+        let color = match &j.color {
+            Some(c) => parse_color(c).ok_or_else(|| anyhow::anyhow!("bad color {c}"))?,
+            None => (255, 32, 32),
+        };
+        let (cx, cy, rx, ry) = match j.shape {
+            LedShape::Circle { cx, cy, r } => (cx, cy, r, r),
+            LedShape::Rect { x, y, w, h } => (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
+        };
+        Ok(Self {
+            id: j.id.clone().unwrap_or_else(|| "LED".into()),
+            addr,
+            mask,
+            active_high: j.active_high.unwrap_or(true),
+            color,
+            blink_hz: j.blink_hz.unwrap_or(2.0).max(0.1),
+            cx, cy, rx, ry,
+        })
+    }
+}
+
+fn parse_u32(v: &serde_json::Value) -> Option<u32> {
+    match v {
+        serde_json::Value::Number(n) => n.as_u64().map(|x| x as u32),
+        serde_json::Value::String(s) => {
+            let s = s.trim().replace('_', "");
+            match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                Some(h) => u32::from_str_radix(h, 16).ok(),
+                None => s.parse().ok(),
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 { return None; }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// Filled ellipse via horizontal spans.
+fn fill_ellipse(canvas: &mut Canvas<Window>, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) -> anyhow::Result<()> {
+    canvas.set_draw_color(c);
+    let y0 = (cy - ry).floor() as i32;
+    let y1 = (cy + ry).ceil() as i32;
+    for y in y0..=y1 {
+        let dy = (y as f32 + 0.5 - cy) / ry;
+        if dy.abs() > 1.0 { continue; }
+        let half = rx * (1.0 - dy * dy).sqrt();
+        canvas.fill_rect(FRect::new(cx - half, y as f32, 2.0 * half, 1.0))?;
+    }
+    Ok(())
 }
 
 /// Resolve the display rectangle from already-parsed metadata.
@@ -173,6 +322,19 @@ mod tests {
         );
         let r = meta.display_region.as_ref().expect("display_region present");
         assert_eq!((r.x0, r.y0, r.x1, r.y1), (0.348, 0.177, 0.647, 0.389));
+    }
+
+    #[test]
+    fn parses_leds() {
+        let json = r##"{"id":"x","leds":[
+            {"id":"Panic","address":"0x02000004","color":"#00ff00","shape":{"cx":10,"cy":20,"r":3}},
+            {"address":33554436,"mask":"0x2","active_high":false,"shape":{"x":0,"y":0,"w":4,"h":2}}]}"##;
+        let meta: SkinMeta = serde_json::from_str(json).unwrap();
+        let a = LedDef::from_json(&meta.leds[0]).unwrap();
+        assert_eq!((a.addr, a.mask, a.color, a.active_high), (0x0200_0004, 1, (0, 255, 0), true));
+        assert_eq!((a.cx, a.cy, a.rx), (10.0, 20.0, 3.0));
+        let b = LedDef::from_json(&meta.leds[1]).unwrap();
+        assert_eq!((b.addr, b.mask, b.active_high, b.cx, b.ry), (0x0200_0004, 2, false, 2.0, 1.0));
     }
 
     #[test]

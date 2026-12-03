@@ -17,7 +17,22 @@ pub struct FsbChannel {
     pub ctrl_raw: u32,
     pub config: u32,
     pub dma_done: bool,
+    /// MDC status (+0x0C) for list mode: 0x20000 node done, 0x200000 list
+    /// done, 0x100000 error. Write-1-to-clear.
+    pub status: u32,
+    /// List mode started (ctrl bit 18), waiting for the memory layer to walk it.
+    pub list_pending: bool,
+    /// MDC interrupt line (32+ch) currently asserted.
+    pub irq_line: bool,
 }
+
+/// SPIM data register (0x02043360) as encoded in a descriptor/config word:
+/// (addr & 0x1fffffc) >> 2.
+pub const MDC_PERIPH_SPIM_DATA: u32 = (0x0204_3360 & 0x01ff_fffc) >> 2;
+/// System IRQ raised by MDC channel `ch` (imageA irq_register_handler(.., 0x1c+ch) -> 32+ch).
+pub const fn mdc_irq(ch: u32) -> u32 { 32 + ch }
+/// SPIM interrupt line (imageA irq_register_handler(.., 8, spim_isr) -> IRQ 12).
+pub const SPIM_IRQ: u32 = 12;
 
 /// FSB engine at 0x02001000: 16 channels × 0x20 B stride.
 /// The META core programs a channel and the DSP/MCP services it.
@@ -45,7 +60,15 @@ impl FsbEngine {
         }
     }
 
-    pub fn attach_at45(&mut self, data: Vec<u8>) { self.at45 = Some(data); }
+    pub fn attach_at45(&mut self, data: Vec<u8>) {
+        self.spi1.lock().unwrap().flash = data.clone();
+        self.at45 = Some(data);
+    }
+    /// Current AT45 contents (including DFU/firmware writes).
+    pub fn at45_data(&self) -> Option<Vec<u8>> {
+        self.at45.as_ref()?;
+        Some(self.spi1.lock().unwrap().flash.clone())
+    }
     pub fn spi1_bus(&self) -> Arc<Mutex<Spi1Bus>> { self.spi1.clone() }
 
     /// The first started, not yet completed channel (start = ctrl bit16).
@@ -89,6 +112,57 @@ impl FsbEngine {
     }
 }
 
+impl FsbEngine {
+    /// First channel with a started descriptor list: (ch, first descriptor).
+    pub fn take_list(&mut self) -> Option<(u8, u32)> {
+        let ch = (0..self.chans.len()).find(|&i| self.chans[i].list_pending)?;
+        self.chans[ch].list_pending = false;
+        Some((ch as u8, self.chans[ch].addr))
+    }
+
+    /// One descriptor's data phase against the addressed peripheral.
+    /// Only the SPIM data register is modelled (AT45 slave transaction).
+    pub fn list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> {
+        if periph & 0x7F_FFFF != MDC_PERIPH_SPIM_DATA {
+            return if to_periph { Vec::new() } else { vec![0xFF; len] };
+        }
+        let mut bus = self.spi1.lock().unwrap();
+        if to_periph {
+            bus.shift_out(tx);
+            bus.count_bytes(tx.len() as u32);
+            return Vec::new();
+        }
+        if bus.xfer_left == 0 { bus.dma_rx_early += len as u32; } else { bus.count_bytes(len as u32); }
+        bus.read_slave(len)
+    }
+
+    /// Descriptor list finished: set MDC status, signal the SPIM (DMA complete,
+    /// status 0x40) and raise the interrupts the firmware enabled.
+    pub fn list_done(&mut self, ch: u8, desc_irq: bool) {
+        let c = &mut self.chans[ch as usize];
+        c.status |= 0x2_0000 | 0x20_0000;
+        c.ctrl_raw &= !0x4_0000;
+        let chan_irq = c.ctrl_raw & 0x8000_0000 != 0;
+        let spim_irq = {
+            let mut bus = self.spi1.lock().unwrap();
+            bus.spim_status |= 0x40;
+            bus.update_irq();
+            bus.spim_ie & 0x40 != 0
+        };
+        let mut irq = self.irq.lock().unwrap();
+        let n = mdc_irq(ch as u32);
+        if chan_irq || desc_irq {
+            // Line stays asserted until the firmware clears the MDC status
+            // (dma_chan_clear_irq W1C on +0x0C); edge-configured lines latch.
+            if irq.is_enabled(n) {
+                self.chans[ch as usize].irq_line = true;
+                irq.set_level(n, true);
+            }
+        }
+        if trace_mmio() { eprintln!("[MDC] ch{} LIST done (irq ch={} spim={})", ch, chan_irq || desc_irq, spim_irq); }
+    }
+}
+
 impl Peripheral for FsbEngine {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = (addr - self.base) as usize;
@@ -112,6 +186,7 @@ impl Peripheral for FsbEngine {
             }
             0x04 => c.ctrl_raw,
             0x08 => c.config,
+            0x0C if c.status != 0 || c.list_pending => c.status,
             0x0C => {
                 // Channel status. imageB (0x974) polls this and waits for the
                 // value to become exactly 0x20000: bit17 (0x20000) = transfer
@@ -167,7 +242,23 @@ impl Peripheral for FsbEngine {
                 }
             }
             0x08 => c.config = val,
+            0x0C => {
+                c.status &= !val; // write-1-to-clear (dma_chan_clear_irq)
+                if c.irq_line && c.status & 0x30_0000 == 0 {
+                    c.irq_line = false;
+                    self.irq.lock().unwrap().set_level(mdc_irq(ch as u32), false);
+                }
+            }
             _ => {}
+        }
+        if off == 0x04 {
+            let c = &mut self.chans[ch];
+            if val & 0x8_0000 != 0 { c.status = 0; c.list_pending = false; } // reset
+            if val & 0x4_0000 != 0 && !c.list_pending && c.status & 0x20_0000 == 0 {
+                c.status = 0;
+                c.list_pending = true;
+                if trace_mmio() { eprintln!("[MDC] ch{} LIST start desc={:#x}", ch, c.addr); }
+            }
         }
         Ok(())
     }
@@ -178,6 +269,9 @@ impl Peripheral for FsbEngine {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
     fn fsb(&self) -> Option<Arc<Mutex<FsbEngine>>> { None } // overridden by FsbShare
     fn take_dma(&mut self) -> Option<DmaJob> { self.pending_dma() }
+    fn take_dma_list(&mut self) -> Option<(u8, u32)> { self.take_list() }
+    fn dma_list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> { self.list_exchange(periph, to_periph, tx, len) }
+    fn dma_list_done(&mut self, ch: u8, irq: bool) { self.list_done(ch, irq) }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.spi_exchange(job, tx) }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.pending_bus_writes) }
     fn dma_complete(&mut self, job: &DmaJob) {
