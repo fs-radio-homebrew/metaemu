@@ -71,21 +71,34 @@ jobs:
           fi
 
       - name: Configure cargo for cross-compilation
+        working-directory: metaemu
         run: |
-          mkdir -p metaemu/.cargo
-          cat > metaemu/.cargo/config.toml << EOF
-          [target.${{ matrix.target }}]
-          linker = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
-          ar = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-ar' || 'i686-w64-mingw32-ar' }}"
+          TARGET="${{ matrix.target }}"
+          TARGET_ID="${TARGET//-/_}"
+          if [[ "$TARGET" == "x86_64-pc-windows-gnu" ]]; then
+            CROSS_CC="x86_64-w64-mingw32-gcc"
+            CROSS_CXX="x86_64-w64-mingw32-g++"
+            CROSS_AR="x86_64-w64-mingw32-ar"
+          else
+            CROSS_CC="i686-w64-mingw32-gcc"
+            CROSS_CXX="i686-w64-mingw32-g++"
+            CROSS_AR="i686-w64-mingw32-ar"
+          fi
+          mkdir -p .cargo
+          cat > .cargo/config.toml << EOF
+          [target.$TARGET]
+          linker = "$CROSS_CC"
+          ar = "$CROSS_AR"
 
           [env]
           PKG_CONFIG_ALLOW_CROSS = "1"
           PKG_CONFIG_PATH = "${{ github.workspace }}/metaemu/deps/sdl3-windows/lib/pkgconfig"
-          CC_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
-          CXX_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-g++' || 'i686-w64-mingw32-g++' }}"
-          AR_${{ matrix.target.replace('-', '_') }} = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-ar' || 'i686-w64-mingw32-ar' }}"
-          CARGO_TARGET_${{ matrix.target.replace('-', '_').upper() }}_LINKER = "${{ matrix.target == 'x86_64-pc-windows-gnu' && 'x86_64-w64-mingw32-gcc' || 'i686-w64-mingw32-gcc' }}"
+          CC_$TARGET_ID = "$CROSS_CC"
+          CXX_$TARGET_ID = "$CROSS_CXX"
+          AR_$TARGET_ID = "$CROSS_AR"
+          CARGO_TARGET_${TARGET_ID^^}_LINKER = "$CROSS_CC"
           EOF
+          cat .cargo/config.toml
 
       - name: Build metaemu-core
         working-directory: metaemu
