@@ -13,6 +13,12 @@ pub struct Spi1Bus {
     /// Image B polls the SPI1 master config register (0x02043300) until it
     /// equals this value to confirm the chunk read completed.
     pub dma_end: u32,
+    /// Bytes still owed by the in-flight AT45 page read. The slave clocks out a
+    /// full 528-byte page per 0xE8 command; the paired RX channel drains
+    /// `rx_page_len` of them and the rest is dropped so the next command starts
+    /// at a page boundary (page-aligned transfers).
+    pub rx_page_left: usize,
+    pub rx_page_len: usize,
 }
 
 impl Spi1Bus {

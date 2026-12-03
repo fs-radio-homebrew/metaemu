@@ -68,11 +68,14 @@ impl FsbEngine {
         if job.to_periph {
             if let (Some(f), false) = (&self.at45, tx.is_empty()) {
                 // The AT45 continuous read keeps clocking out bytes for as long as
-                // CS stays low; the paired RX channel decides how many to keep.
-                // Generate a full 528-byte page worth (the largest record) so the
-                // RX drain always has enough, independent of the SPI count reg.
-                let n = (bus.count as usize + 1).max(528);
+                // CS stays low. Model one full 528-byte page per command and
+                // remember how many bytes the paired RX channel still has to
+                // drain; the remainder is dropped on completion so the next
+                // command starts at a page boundary (page-aligned transfers).
+                let n = 528usize;
                 bus.rx = At45Slave::respond(f, tx, n).into();
+                bus.rx_page_len = job.len as usize;
+                bus.rx_page_left = n;
             }
         }
         // Return RX bytes (or dummy for TX)
@@ -80,6 +83,7 @@ impl FsbEngine {
             let take = (job.len as usize).min(bus.rx.len());
             let mut v: Vec<u8> = bus.rx.drain(..take).collect();
             v.resize(job.len as usize, 0xFF);
+            bus.rx_page_left = bus.rx_page_left.saturating_sub(take);
             v
         }
     }
@@ -194,6 +198,7 @@ impl Peripheral for FsbEngine {
             // next command's response starts at a page boundary instead of being
             // offset by the previous transfer's tail.
             bus.rx.clear();
+            bus.rx_page_left = 0;
         }
         // The AT45 continuous read is a two-channel transfer: the firmware first
         // starts the TX channel (which issues the 0xE8 command and, in
