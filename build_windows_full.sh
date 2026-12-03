@@ -66,15 +66,50 @@ if [[ ! -f "$SDL3_DIR/lib/SDL3.dll" ]]; then
     echo "SDL3 downloaded to $SDL3_DIR"
 fi
 
+# --- SDL3_image (matching SDL3 3.2.4) ---
+SDL3_IMAGE_DIR="$PROJECT_DIR/deps/sdl3-image-windows"
+mkdir -p "$SDL3_IMAGE_DIR"
+
+if [[ ! -f "$SDL3_IMAGE_DIR/x86_64-w64-mingw32/lib/libSDL3_image.dll.a" ]]; then
+    echo "Downloading SDL3_image for Windows..."
+    SDL3_IMAGE_URL="https://github.com/libsdl-org/SDL_image/releases/download/release-3.2.4/SDL3_image-devel-3.2.4-mingw.zip"
+    TMP_IMG_ZIP="/tmp/sdl3-image-mingw.zip"
+    wget -q -O "$TMP_IMG_ZIP" "$SDL3_IMAGE_URL" || {
+        echo "ERROR: Could not download SDL3_image"
+        exit 1
+    }
+    unzip -q -o "$TMP_IMG_ZIP" -d "$SDL3_IMAGE_DIR"
+    # Find the extracted directory (x86_64)
+    EXTRACTED_IMG=$(find "$SDL3_IMAGE_DIR" -maxdepth 1 -type d -name "SDL3_image*" | head -1)
+    if [[ -n "$EXTRACTED_IMG" && "$EXTRACTED_IMG" != "$SDL3_IMAGE_DIR" ]]; then
+        # Move x86_64 contents up
+        if [[ -d "$EXTRACTED_IMG/x86_64-w64-mingw32" ]]; then
+            mv "$EXTRACTED_IMG/x86_64-w64-mingw32"/* "$SDL3_IMAGE_DIR"/
+        fi
+        rm -rf "$EXTRACTED_IMG"
+    fi
+    rm -f "$TMP_IMG_ZIP"
+    echo "SDL3_image downloaded to $SDL3_IMAGE_DIR"
+fi
+
+# Create import library symlinks for both SDL3 and SDL3_image
+for _lib in SDL3 SDL3_image; do
+    _dir="$SDL3_DIR"
+    [[ "$_lib" == "SDL3_image" ]] && _dir="$SDL3_IMAGE_DIR"
+    if [[ -f "$_dir/lib/lib${_lib}.dll.a" && ! -e "$_dir/lib/lib${_lib}.a" ]]; then
+        ln -sf "lib${_lib}.dll.a" "$_dir/lib/lib${_lib}.a"
+    fi
+done
+
 # Set up environment for cross-compilation
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 export PKG_CONFIG_ALLOW_CROSS=1
-export PKG_CONFIG_PATH="$SDL3_DIR/lib/pkgconfig:${PKG_CONFIG_PATH}"
-export LIBRARY_PATH="$SDL3_DIR/lib:${LIBRARY_PATH}"
-export CPATH="$SDL3_DIR/include:${CPATH}"
+export PKG_CONFIG_PATH="$SDL3_IMAGE_DIR/lib/pkgconfig:$SDL3_DIR/lib/pkgconfig:${PKG_CONFIG_PATH}"
+export LIBRARY_PATH="$SDL3_IMAGE_DIR/lib:$SDL3_DIR/lib:${LIBRARY_PATH}"
+export CPATH="$SDL3_IMAGE_DIR/include:$SDL3_DIR/include:${CPATH}"
 
 # The bundled SDL3 import libraries are named libSDL3.dll.a / libSDL3_image.dll.a,
 # but the linker looks for -lSDL3 / -lSDL3_image (libSDL3.a / libSDL3_image.a).
@@ -97,7 +132,7 @@ cat > "$CARGO_CONFIG" << EOF
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
 runner = "wine"
-rustflags = ["-L", "$SDL3_DIR/lib"]
+rustflags = ["-L", "$SDL3_IMAGE_DIR/lib", "-L", "$SDL3_DIR/lib"]
 
 [env]
 PKG_CONFIG_ALLOW_CROSS = "1"
@@ -150,7 +185,7 @@ cp "$BUILD_DIR"/metaemu-ui.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$BUILD_DIR"/metaemu-skinmap.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$SDL3_DIR/lib/SDL3.dll" "$DIST_DIR"/ 2>/dev/null || true
 # Copy SDL3_image.dll if exists
-cp "$SDL3_DIR/lib/SDL3_image.dll" "$DIST_DIR"/ 2>/dev/null || true
+cp "$SDL3_IMAGE_DIR/bin/SDL3_image.dll" "$DIST_DIR"/ 2>/dev/null || true
 
 # Copy normalized skins into $DIST_DIR/skin
 if [[ -d "$PROJECT_DIR/skin" ]]; then
