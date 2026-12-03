@@ -133,18 +133,29 @@ if inject_vectors {
     put_vt(0x0314, 0x8000_3600);
     } // thunk_EXT_FUN_80010314 -> rom_kapi_0314
 
-    // imageB relocates its .data using D1RtP as destination (A1.2 = D1RtP at
-    // imageB+0x130). stage2 zeroes D1RtP at entry, so point imageB's PIC base
-    // (D1.5, imageB+0xf4) at the .data area and copy from it:
-    //   +0xf4  MOVT D1.5,#0xE000
-    //   +0xf8  ADD  D1.5,D1.5,#0x1D88
-    //   +0x130 MOV  A1.2,D1.5      (was MOV A1.2,D1RtP)
+    // Patch stage2 at 0x44 to NOT overwrite D1_7 (which we pre-load with 0xE0001D88).
+    // 0x44: was MOV D1_7,D1RtP -> NOP (0x00000000)
+    // This preserves D1_7=0xE0001D88 so stage2's restore at 0xF8 (MOV D1RtP,D1_7) works.
+    // 0xF8 (MOV D1RtP,D1_7) and 0xFC (MOVT D0_8,#0xE000) + 0x100 (ADD D0_8,#0x10)
+    // are left intact to set up the jump to imageB entry at 0xE0000010.
+    // Patch imageB at 0x12C: fix MOV A1_2, D1RtP encoding (sn=4 for D1RtP instead of sn=6 for D1_6)
+    // Chain offset: imageB starts at 0x20EC0, so 0x12C within imageB = 0x20EC0 + 0x12C = 0x20FEC
     if !image_a {
-        let imgb = IMG_B_OFF;
         let patch = |data: &mut [u8], off: usize, w: u32| data[off..off+4].copy_from_slice(&w.to_le_bytes());
-        patch(&mut banks[e0000_bank_idx], imgb + 0xf4, 0x032f_0005); // MOVT D1.5,#0xE000
-        patch(&mut banks[e0000_bank_idx], imgb + 0xf8, 0x0228_8d88); // ADD  D1.5,D1.5,#0x1D88
-        patch(&mut banks[e0000_bank_idx], imgb + 0x130, 0xa320_8860); // MOV  A1.2,D1.5
+        patch(&mut banks[e0000_bank_idx], 0x44, 0x0000_0000);  // NOP - preserve D1_7 (pre-loaded with 0xE0001D88)
+        patch(&mut banks[e0000_bank_idx], 0x20FEC, 0xA320_8880); // MOV A1_2, D1RtP (correct encoding)
+        // Debug: verify patches
+        let verify = |off: usize| {
+            let v = u32::from_le_bytes([
+                banks[e0000_bank_idx][off],
+                banks[e0000_bank_idx][off+1],
+                banks[e0000_bank_idx][off+2],
+                banks[e0000_bank_idx][off+3],
+            ]);
+            v
+        };
+        eprintln!("[LOADER] Patch verify: 0x44={:#x}, 0xF8={:#x}, 0xFC={:#x}, 0x20FEC={:#x}",
+            verify(0x44), verify(0xF8), verify(0xFC), verify(0x20FEC));
     }
 
     // ---- On-chip ROM model: boot-device descriptor (0x100 B) ----
@@ -326,6 +337,10 @@ if inject_vectors {
     // copy targets address 0 and imageB loops forever.
     cpu.threads[0].regs.d1[4] = if image_a { 0 } else { 0xE000_1D88 };
     cpu.threads[0].regs.d1[5] = 0xE000_0000; // D1.5 = PIC load base (imageB reloc)
+    // Stage2 clobbers D1RtP at 0x08-0x0C (MOVT D1RtP,#0xE000; ADD D1RtP,#0)
+    // before saving it to D1_7 at 0x44. Pre-load D1_7 with the correct
+    // imageB .data destination so stage2'"'"'s restore at 0xF8 works.
+    cpu.threads[0].regs.d1[7] = if image_a { 0 } else { 0xE000_1D88 };
     cpu.threads[0].regs.ct[0] = (0 << 8) | 0xC << 12 | 1; // TXENABLE
 
     // Threads 1-3 (T1..T3): hardware threads exist but are halted until kicked.
