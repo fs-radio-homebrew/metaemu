@@ -118,6 +118,9 @@ enum Commands {
         /// Log USB host transactions
         #[arg(short, long)]
         verbose: bool,
+        /// Skip the .sap.bin signature/size check on --download
+        #[arg(long)]
+        force: bool,
     },
 
     /// Test instruction decoding with objdump output
@@ -144,8 +147,8 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose } => {
-            run_dfu(&flash, download, upload, max_len, status, save_flash, verbose)
+        Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
+            run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
         }
         Commands::TestDecode { disasm } => {
             test_decode(&disasm)
@@ -561,8 +564,17 @@ fn isu_to_sap(isu: &[u8]) -> Vec<u8> {
 
 /// Boot image A in full LLE and act as a USB DFU host.
 fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, max_len: usize,
-           status_only: bool, save_flash: Option<PathBuf>, verbose: bool) -> anyhow::Result<()> {
+           status_only: bool, save_flash: Option<PathBuf>, verbose: bool, force: bool) -> anyhow::Result<()> {
     use metaemu_core::usb_host::UsbHost;
+    // Validate the download file before booting the emulator.
+    let dl_image = match &download {
+        Some(p) => {
+            let img = fs::read(p)?;
+            if !force { metaemu_core::usb_host::check_sap(&img).map_err(|e| anyhow::anyhow!("{}: {} (use --force to override)", p.display(), e))?; }
+            Some(img)
+        }
+        None => None,
+    };
     let flash_str = flash.to_str().ok_or_else(|| anyhow::anyhow!("invalid path"))?;
     let mut cpu = metaemu_core::create_cpu_from_flash_lle_mode(flash_str, true)?;
     let mut host = UsbHost { verbose, ..Default::default() };
@@ -574,7 +586,7 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
     let result = if status_only {
         Ok(())
     } else if let Some(path) = download {
-        let image = fs::read(&path)?;
+        let image = dl_image.unwrap_or_default();
         println!("DFU download {} ({} bytes, wTransferSize {})", path.display(), image.len(), host.transfer_size);
         host.download(&mut cpu, &image).map(|st| println!("DFU download OK: {}", st))
     } else if let Some(path) = upload {

@@ -1,4 +1,4 @@
 *.o
 rom.elf
-rom.bin
 rom.dis
+# rom.bin is committed: rebuilding needs the metag toolchain (make -C rom)

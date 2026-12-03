@@ -105,6 +105,35 @@ fn progress(msg: &str, blk: usize, total: usize) {
     }
 }
 
+/// `.sap.bin` signature: first record header of the FS2026 application image
+/// (also documented by frontier-silicon-firmwares).
+pub const SAP_MAGIC: [u8; 4] = [0x05, 0x00, 0x10, 0x00];
+/// Image A writes DFU blocks from AT45 page 682 (0x57EA0) and accepts at most
+/// 0x1CD6 blocks of 528 bytes (dfu_cb_download_block).
+pub const SAP_MAX_LEN: usize = 0x1CD6 * 528;
+
+/// Validate a DFU download image: must be a `.sap.bin` (not an `.isu.bin`,
+/// not a raw flash dump) and fit the application area. The bootloader itself
+/// checks nothing and would write any bytes to flash.
+pub fn check_sap(img: &[u8]) -> Result<()> {
+    if img.len() >= 8 {
+        let h = u32::from_le_bytes([img[4], img[5], img[6], img[7]]) as usize;
+        if (24..0x400).contains(&h) && h + 4 <= img.len() && img[h..h + 4] == SAP_MAGIC {
+            bail!("this is an .isu.bin (header {:#x} bytes): convert it first with metaemu-isutool/isu_to_sap", h);
+        }
+    }
+    if img.len() < 4 || img[..4] != SAP_MAGIC {
+        let at = img.windows(4).take(0x1000).position(|w| w == SAP_MAGIC);
+        bail!("not a .sap.bin: expected signature 05 00 10 00 at offset 0, found {:02x?}{}",
+            &img[..img.len().min(4)],
+            at.map(|o| format!(" (signature at offset {:#x}: file has {} extra leading bytes)", o, o)).unwrap_or_default());
+    }
+    if img.len() > SAP_MAX_LEN {
+        bail!("image too large: {} bytes > {} (0x1CD6 DFU blocks of 528); a raw flash dump is not a .sap.bin", img.len(), SAP_MAX_LEN);
+    }
+    Ok(())
+}
+
 fn run_until(cpu: &mut MetaCpu, budget: u64, what: &str, mut cond: impl FnMut(&mut MetaCpu) -> bool) -> Result<()> {
     let mut n = 0u64;
     while n < budget {

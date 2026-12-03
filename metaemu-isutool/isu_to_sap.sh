@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# isu_to_sap.sh — Convert FS2026 .isu.bin firmware to .sap.bin
-# Usage: ./isu_to_sap.sh input.isu output.sap
+# isu_to_sap.sh — .isu.bin -> .sap.bin (sap = isu[hdrlen..], hdrlen = u32 @4,
+# MD5(sap) stored in the 16 bytes before the payload). Usage: in.isu out.sap
 set -e
-in="$1"; out="$2"; data=$(wc -c < "$in"); 
-if [ "$data" -lt 128 ]; then echo "Input too small"; exit 1; fi
-header=76; body_len=$((data - header - 16)); body=$(dd if="$in" bs=1 skip=$header count=$body_len 2>/dev/null); 
-md5=$(python3 -c "import hashlib; d=open('$in','rb').read(); print(hashlib.md5(d[header:header+body_len]).hexdigest())"); 
-printf '%s' "$body" > "$out"; printf '%s' "$md5" >> "$out"; echo "Wrote $out ($body_len + 16 = $((body_len + 16)) bytes)"
+python3 - "$1" "$2" <<'PY'
+import sys, struct, hashlib
+d = open(sys.argv[1], 'rb').read(); h = struct.unpack('<I', d[4:8])[0]; sap = d[h:]
+if hashlib.md5(sap).digest() != d[h-16:h]: sys.exit("MD5 mismatch")
+open(sys.argv[2], 'wb').write(sap); print(f"MD5 OK, wrote {sys.argv[2]} ({len(sap)} bytes)")
+PY
