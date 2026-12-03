@@ -149,11 +149,18 @@ static void poll_dma(void)
 
 static void at45_read_page(u32 flash_addr, u32 dst, u32 len)
 {
-	/* Command frame, little-endian: E8 | addr[23:16] | addr[15:8] | addr[7:0] */
-	REG32(CMD_BUF + 0) = 0x000000E8u
-		| (((flash_addr >> 16) & 0xFFu) << 8)
-		| (((flash_addr >> 8) & 0xFFu) << 16)
-		| ((flash_addr & 0xFFu) << 24);
+	/* Command frame: E8 | addr[23:16] | addr[15:8] | addr[7:0].
+	 * Extract the address bytes through a byte pointer: metag-gcc 4.2.4
+	 * mis-compiles "x >> 16" (it emits a shift by 8), which corrupted the
+	 * 3rd address byte. */
+	{
+		const u8 *a = (const u8 *)&flash_addr;
+		u8 *f = (u8 *)CMD_BUF;
+		f[0] = 0xE8;
+		f[1] = a[2];
+		f[2] = a[1];
+		f[3] = a[0];
+	}
 
 	REG32(FSB_CH0_CFG) = 0x01010CD8;
 	REG32(FSB_CH0_ADDR) = CMD_BUF;

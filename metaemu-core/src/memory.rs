@@ -433,6 +433,7 @@ impl Memory {
     fn run_dma(&mut self, p: &Arc<Mutex<dyn Peripheral>>, job: crate::peripherals::DmaJob) {
         let tx: Vec<u8> = if job.to_periph { (0..job.len).map(|i| self.read8(job.addr.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
         let rx = p.lock().unwrap().dma_exchange(&job, &tx);
+        if trace_mmio() { eprintln!("[DMA] ch{} {} addr={:#x} len={} rx0={:02x?}", job.ch, if job.to_periph {"TX"} else {"RX"}, job.addr, job.len, &rx[..rx.len().min(4)]); }
         if !job.to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.addr.wrapping_add(i as u32), *b); } }
         p.lock().unwrap().dma_complete(&job);
         // A full-duplex SPI transfer (e.g. the AT45 continuous read) runs its RX
