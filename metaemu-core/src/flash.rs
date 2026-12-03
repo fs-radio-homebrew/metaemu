@@ -338,44 +338,6 @@ fn parse_boot_script_at(flash: &At45dbFlash, script_start: u32) -> Vec<BootRecor
     records
 }
 
-/// Stage 3 bootloader info
-#[derive(Debug)]
-pub struct Stage3Info {
-    pub code_addr: u32,        // 0x80010000
-    pub code_size: u32,
-    pub data_addr: u32,        // 0x82000xxx
-    pub data_size: u32,
-    pub entry_addr: u32,       // 0xE0002800
-    pub stack_addr: u32,       // 0xE00043C8
-    pub params_addr: u32,      // 0x82000F58
-    pub comp_buffer: u32,      // 0xB0000000
-    pub decomp_buffer: u32,    // 0xB0860000
-    pub comp_size: u32,        // 0x1D28BB
-    pub decomp_size: u32,      // 0x379D0C
-    pub code_size_val: u32,    // 0x1E38
-}
-
-/// Parse Stage 3 from Image B (loaded at 0xE0000000)
-pub fn parse_stage3(_image_b: &[u8]) -> Result<Stage3Info> {
-    // Image B is loaded at 0xE0000000, entry at +0x10
-    // Stage 3 entry at 0xE0002800
-    // Params at 0x82000F58 (A1GbP + 0x24)
-
-    Ok(Stage3Info {
-        code_addr: 0x80010000,
-        code_size: 0x1800,
-        data_addr: 0x82000000,
-        data_size: 0x10000,
-        entry_addr: 0xE0002800,
-        stack_addr: 0xE00043C8,
-        params_addr: 0x82000F58,
-        comp_buffer: 0xB0000000,
-        decomp_buffer: 0xB0860000,
-        comp_size: 0x1D28BB,
-        decomp_size: 0x379D0C,
-        code_size_val: 0x1E38,
-    })
-}
 /// LZO1X-1 decompressor, a direct port of the reference `lzo1x_decompress_safe`
 /// state machine (lzo1x_d.ch). Returns the number of bytes written to `dst`.
 /// Like the FS stage-3 loader, trailing input after the EOF marker is accepted.
