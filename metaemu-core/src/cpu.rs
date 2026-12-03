@@ -688,6 +688,21 @@ impl MetaCpu {
             r.d1[5] = 0xE000_0000;          // D1.5 = PIC load base
             r.d1[7] = if image_a { 0xE003_0108 } else { 0xE000_1D88 };
             r.pc = 0xE000_0000;             // stage2 entry
+            /* Debug: dump first 64 bytes at 0xE0000000 */
+            eprintln!("[HANDOFF] Memory at 0xE0000000:");
+            for i in (0..64).step_by(16) {
+                let mut line = String::new();
+                for j in 0..16 {
+                    let addr = 0xE0000000 + i + j;
+                    if let Ok(val) = self.memory.read32(addr) {
+                        line.push_str(&format!(" {:08x}", val));
+                    } else {
+                        line.push_str(" ????????");
+                    }
+                }
+                eprintln!("  0x{:08x}:{}", 0xE0000000 + i, line);
+            }
+            
             self.set_boot_stage(BootStage::Stage2Load);
             return Ok(StopReason::None);
         }

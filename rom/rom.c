@@ -134,7 +134,7 @@ int rom_delay_unit(void *ctx, u32 handle, u32 a3, u32 a4, u32 a5, u32 a6)
  * settle delay) instead of spinning on a mis-compiled bit test. */
 static void poll_dma(void)
 {
-	volatile u32 i;
+	register u32 i;
 	(void)REG32(FSB_CH1_STAT);
 	(void)REG32(FSB_CH0_STAT);
 	for (i = 0; i < 64u; i++) ;
@@ -185,15 +185,20 @@ void rom_boot(void)
 	u32 script_addr = REG32(LOAD_BASE + 8);
 	u32 spi_cfg = REG32(LOAD_BASE + 12);
 
-	/* 3. DMA chain from flash to 0xE0000000 */
-	u32 flash_off = 0x00060000;
+	/* 3. Copy block-chain from flash to LOAD_BASE */
+	u32 block_addr = CHAIN_OFFSET;
 	u32 dest = LOAD_BASE;
-	int i;
-	for (i = 0; i < 1192; i++) {
-		REG32(SPI1_CFG) = spi_cfg;
-		at45_read(flash_off, dest, 528);
-		flash_off += 528;
-		dest += 528;
+
+	for (;;) {
+		/* Read 120-byte block payload directly to dest */
+		at45_read(block_addr, dest, 120);
+		dest += 120;
+
+		/* Read next block address (at offset 120) */
+		at45_read(block_addr + 120, CMD_BUF, 4);
+		volatile u32 next_addr = *(volatile u32*)CMD_BUF;
+		if (next_addr == 0) break;
+		block_addr = next_addr;
 	}
 
 	/* 4. Write boot descriptor */
