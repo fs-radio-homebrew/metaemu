@@ -109,6 +109,8 @@ pub struct Memory {
     /// GPIO/LED write watchers (e.g. the boot ROM's panic_blink_loop, which
     /// toggles 0x02000004). Observed by the UI to animate skin LEDs.
     pub led_watches: Vec<LedWatch>,
+    /// PCM output of the emulated audio path (DSP/I2S), drained by the UI.
+    pub audio: crate::audio::AudioBus,
 }
 
 /// Watches 32-bit writes to `addr`; `level` is `(val & mask) != 0` of the last
@@ -128,6 +130,7 @@ impl Clone for Memory {
             regions: self.regions.clone(),
             ram_regions: self.ram_regions.clone(),
             led_watches: self.led_watches.clone(),
+            audio: self.audio.clone(),
         }
     }
 }
@@ -137,6 +140,7 @@ impl Memory {
             regions: BTreeMap::new(),
             ram_regions: Vec::new(),
             led_watches: Vec::new(),
+            audio: crate::audio::AudioBus::new(),
         }
     }
 
