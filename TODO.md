@@ -145,6 +145,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 # extra
 
 - [x] crare tool per convertire un immagine isu in dump flash (`metaemu-isutool`)
+- [x] `isu_to_flash` generico: donor bootloader, base app dall'ISU (patch page 0 + CRC), nome a 0x10800, NVRAM auto/keep/erase, raddoppio a 16384 pagine, validazione CRC boot script. 0286 da ISU → core EXEC + MEOS. `fsfs.rs` cerca FSH1 su confini 0x4000, `at45_slave` indirizza 14 bit di pagina.
 - [ ] emulate networking to host (wifi)
 - [ ] emulate enetworking to host (eth)
 

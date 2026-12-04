@@ -57,9 +57,12 @@ impl FsfsController {
     }
 
     fn parse_fsh1(&mut self) {
-        // Parse the second FSH1 at physical 0x234000 (has clear file entries)
-        let fsh1_phys = 0x234000;
-        let data = &self.flash_data[fsh1_phys..];
+        // The FSH1 filesystem follows the core on the next 0x4000-aligned flash
+        // offset (0x234000 on the 0037 dump, 0x230000 for its .isu): take the
+        // last aligned "FSH1" so synthesized flashes (isu_to_flash) work too.
+        let fsh1_phys = (0x60000..self.flash_data.len().saturating_sub(4)).step_by(0x4000)
+            .filter(|&o| &self.flash_data[o..o + 4] == b"FSH1").last().unwrap_or(0x234000);
+        let data = &self.flash_data[fsh1_phys.min(self.flash_data.len())..];
         
         if data.len() < 14 || &data[0..4] != b"FSH1" {
             if trace_mmio() { eprintln!("[FSFS] No FSH1 at 0x{:x}", fsh1_phys); }
