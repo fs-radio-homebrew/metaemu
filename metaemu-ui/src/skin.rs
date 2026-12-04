@@ -31,6 +31,8 @@ pub struct Skin {
     rect: (i32, i32, i32, i32),
     /// LEDs defined by the skin (`leds` array in the JSON).
     pub leds: Vec<LedDef>,
+    /// Clickable buttons and knobs.
+    pub controls: Vec<SkinControl>,
 }
 
 impl Skin {
@@ -65,6 +67,21 @@ impl Skin {
         for l in &skin.leds {
             println!("[skin] LED '{}' -> addr {:#010x} mask {:#x}", l.id, l.addr, l.mask);
         }
+        for b in &meta.buttons {
+            let Some(shape) = b.shape.clone() else { continue };
+            let ladder = b.panel.as_deref().and_then(parse_ladder).or_else(|| ladder_for_name(&b.button_id));
+            skin.controls.push(SkinControl { id: b.button_id.clone(), keycode: b.keycode.clone(), ladder, encoder: None, shape });
+        }
+        for r in &meta.rotary_buttons {
+            let l = r.label.to_ascii_lowercase();
+            let encoder = r.panel_encoder.or(if l.contains("volume") { Some(1) } else { Some(0) });
+            let ladder = r.panel_press.as_deref().and_then(parse_ladder).or_else(|| ladder_for_name(&r.label));
+            skin.controls.push(SkinControl { id: r.label.clone(), keycode: String::new(), ladder, encoder,
+                shape: LedShape::Circle { cx: r.cx, cy: r.cy, r: r.r } });
+        }
+        for c in &skin.controls {
+            println!("[skin] control '{}' -> ladder {:?} encoder {:?}", c.id, c.ladder, c.encoder);
+        }
         Ok(skin)
     }
 
@@ -81,7 +98,7 @@ impl Skin {
             ((x1 - x0) * tex_w as f32) as i32,
             ((y1 - y0) * tex_h as f32) as i32,
         );
-        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new() })
+        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new() })
     }
 
     /// Draw the background letterboxed into the canvas, preserving aspect ratio.
@@ -129,6 +146,17 @@ impl Skin {
         Ok(())
     }
 
+    /// Control under window point (x, y), given the letterboxed background rect.
+    pub fn control_at(&self, bg: Rect, x: f32, y: f32) -> Option<&SkinControl> {
+        if bg.width() == 0 || bg.height() == 0 { return None; }
+        let px = (x - bg.x() as f32) * self.tex_w as f32 / bg.width() as f32;
+        let py = (y - bg.y() as f32) * self.tex_h as f32 / bg.height() as f32;
+        self.controls.iter().find(|c| match c.shape {
+            LedShape::Circle { cx, cy, r } => (px - cx).powi(2) + (py - cy).powi(2) <= r * r,
+            LedShape::Rect { x, y, w, h } => px >= x && px < x + w && py >= y && py < y + h,
+        })
+    }
+
     /// Map the source-image display rectangle into the letterboxed destination.
     pub fn display_rect(&self, bg: Rect) -> Rect {
         let sx = bg.width() as f32 / self.tex_w as f32;
@@ -158,6 +186,71 @@ struct SkinMeta {
     /// Optional LEDs driven by GPIO writes.
     #[serde(default)]
     leds: Vec<LedJson>,
+    /// Clickable button surfaces (`shape` in source-image pixels).
+    #[serde(default)]
+    buttons: Vec<ButtonJson>,
+    /// Rotary knobs (circle in source-image pixels).
+    #[serde(default)]
+    rotary_buttons: Vec<RotaryJson>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ButtonJson {
+    #[serde(default)]
+    button_id: String,
+    #[serde(default)]
+    keycode: String,
+    #[serde(default)]
+    shape: Option<LedShape>,
+    /// Optional explicit panel action ("ladder:<ch>:<index>").
+    #[serde(default)]
+    panel: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RotaryJson {
+    cx: f32,
+    cy: f32,
+    r: f32,
+    #[serde(default)]
+    label: String,
+    /// Optional explicit encoder number (0 tuning, 1 volume).
+    #[serde(default)]
+    panel_encoder: Option<usize>,
+    /// Optional explicit press action ("ladder:<ch>:<index>").
+    #[serde(default)]
+    panel_press: Option<String>,
+}
+
+/// Something the user can click on the skin.
+#[derive(Debug, Clone)]
+pub struct SkinControl {
+    pub id: String,
+    pub keycode: String,
+    /// Ladder key (channel 1/2, index) pressed while the control is held.
+    pub ladder: Option<(usize, i32)>,
+    /// Encoder turned by the mouse wheel over the control.
+    pub encoder: Option<usize>,
+    /// Circle (cx, cy, r) or rect (x, y, w, h) in source-image pixels.
+    shape: LedShape,
+}
+
+/// Panel action for a known button name (0037 Roberts, verified by hand; see
+/// sdk/docs/INPUT_SEARCH.md). Unknown names return None until mapped.
+pub fn ladder_for_name(name: &str) -> Option<(usize, i32)> {
+    let n = name.to_ascii_lowercase();
+    let n = n.as_str();
+    if n.contains("mode") { return Some((1, 0)); }
+    if n.contains("menu") { return Some((1, 1)); }
+    if n.contains("select") { return Some((1, 3)); }
+    if n.contains("alarm") { return Some((2, 3)); }
+    None
+}
+
+/// Parse "ladder:<ch>:<index>".
+fn parse_ladder(s: &str) -> Option<(usize, i32)> {
+    let p: Vec<&str> = s.split(':').collect();
+    if p.len() == 3 && p[0] == "ladder" { Some((p[1].parse().ok()?, p[2].parse().ok()?)) } else { None }
 }
 
 /// LED entry in the skin JSON:

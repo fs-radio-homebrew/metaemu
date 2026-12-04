@@ -142,6 +142,10 @@ pub struct EmulatorApp {
     leds: Vec<LedState>,
     /// Host sound output (None if no audio device / --no-audio).
     audio: Option<audio::AudioOut>,
+    /// Background rect of the last skin frame (for mouse hit-testing).
+    last_bg: Option<Rect>,
+    /// Ladder key held by a mouse click on a skin control.
+    mouse_ladder: Option<usize>,
 }
 
 /// Runtime state of a skin LED bound to a memory write watcher.
@@ -260,6 +264,8 @@ impl EmulatorApp {
             skin,
             leds,
             audio,
+            last_bg: None,
+            mouse_ladder: None,
         })
     }
 
@@ -335,6 +341,14 @@ impl EmulatorApp {
 
         match event {
             Quit { .. } => self.running = false,
+            KeyDown { keycode: Some(key), repeat: false, .. } if self.skin_key(*key).is_some() => {
+                let (id, ch, idx) = self.skin_key(*key).unwrap();
+                metaemu_core::peripherals::panel_ladder(ch, Some(idx));
+                println!("panel: '{}' pressed (ladder ch{} index {})", id, ch, idx);
+            }
+            KeyUp { keycode: Some(key), .. } if self.skin_key(*key).is_some() => {
+                metaemu_core::peripherals::panel_ladder(self.skin_key(*key).unwrap().1, None);
+            }
             KeyDown { keycode: Some(key), repeat: false, .. } if panel_key(*key).is_some() => {
                 let (what, ch, idx) = panel_key(*key).unwrap();
                 match what {
@@ -353,9 +367,27 @@ impl EmulatorApp {
                     metaemu_core::peripherals::panel_ladder(ch, None);
                 }
             }
-            MouseWheel { y, .. } => {
+            MouseWheel { y, mouse_x, mouse_y, .. } => {
                 let s = if *y > 0.0 { 1 } else if *y < 0.0 { -1 } else { 0 };
-                if s != 0 { metaemu_core::peripherals::panel_encoder(0, s); }
+                let enc = self.skin_control(*mouse_x, *mouse_y).and_then(|c| c.encoder).unwrap_or(0);
+                // Encoder 1 (volume) counts down for "up": wheel up = louder.
+                let s = if enc == 1 { -s } else { s };
+                if s != 0 { metaemu_core::peripherals::panel_encoder(enc, s); }
+            }
+            MouseButtonDown { mouse_btn: sdl3::mouse::MouseButton::Left, x, y, .. }
+                if self.skin_control(*x, *y).is_some() => {
+                let c = self.skin_control(*x, *y).unwrap();
+                match c.ladder {
+                    Some((ch, idx)) => {
+                        metaemu_core::peripherals::panel_ladder(ch, Some(idx));
+                        self.mouse_ladder = Some(ch);
+                        println!("panel: '{}' pressed (ladder ch{} index {})", c.id, ch, idx);
+                    }
+                    None => println!("panel: '{}' not mapped yet (add \"panel\": \"ladder:<ch>:<index>\" in the skin JSON)", c.id),
+                }
+            }
+            MouseButtonUp { mouse_btn: sdl3::mouse::MouseButton::Left, .. } if self.mouse_ladder.is_some() => {
+                metaemu_core::peripherals::panel_ladder(self.mouse_ladder.take().unwrap(), None);
             }
             KeyDown { keycode: Some(key), repeat: false, .. } => {
                 match key {
@@ -384,6 +416,21 @@ impl EmulatorApp {
             }
             _ => {}
         }
+    }
+
+    /// Skin button bound to `key` by its JSON "keycode" field, if it has a
+    /// known panel action: (id, ladder channel, index).
+    fn skin_key(&self, key: Keycode) -> Option<(String, usize, i32)> {
+        let name = key.name().to_ascii_lowercase();
+        self.skin.as_ref()?.controls.iter()
+            .find(|c| !c.keycode.is_empty() && c.keycode.to_ascii_lowercase() == name && c.ladder.is_some())
+            .map(|c| (c.id.clone(), c.ladder.unwrap().0, c.ladder.unwrap().1))
+    }
+
+    /// Skin control under a window point, if a skin is shown.
+    fn skin_control(&self, x: f32, y: f32) -> Option<skin::SkinControl> {
+        let (skin, bg) = (self.skin.as_ref()?, self.last_bg?);
+        skin.control_at(bg, x, y).cloned()
     }
 
     /// Sample the LED write watchers once per frame. If the firmware toggled
@@ -481,6 +528,7 @@ impl EmulatorApp {
         self.canvas.clear();
 
         let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
+        self.last_bg = Some(bg);
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
         self.oled_display.render_into(&mut self.canvas, dst)?;
         let lit: Vec<bool> = self.leds.iter().map(|l| l.lit).collect();
@@ -716,6 +764,10 @@ KEYBOARD -> FRONT PANEL
   Enter = Select   Tab = Mode   Backspace = Menu
   Raw ladder keys: 1..9 = ch1 index 0..8 (1 Mode, 2 Menu, 4 Select),
                    Z X C V B N M , . = ch2 index 0..8 (V Alarm; others not mapped yet)
+  Skin: click a button / turn the wheel over a knob. Known names (mode, menu,
+  select, alarm) map automatically; others via "panel": "ladder:<ch>:<index>"
+  in the skin JSON (knobs: "panel_encoder": 0|1, "panel_press": "ladder:..");
+  a button's "keycode" binds a keyboard key to it.
 
 ENVIRONMENT VARIABLES
  Boot / hardware
