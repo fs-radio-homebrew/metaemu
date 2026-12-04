@@ -89,14 +89,18 @@ impl FsbEngine {
         if job.ctrl_raw != DMA_PERIPH_SPI1 { return if job.to_periph { Vec::new() } else { vec![0xFF; job.len as usize] }; }
         let mut bus = self.spi1.lock().unwrap();
         if job.to_periph {
-            if let (Some(f), false) = (&self.at45, tx.is_empty()) {
+            // Read from the live bus copy (spi1.flash), which also receives the
+            // firmware's AT45 writes; `self.at45` is only the power-on snapshot
+            // (reading it made every NVRAM write invisible to DMA reads).
+            if self.at45.is_some() && !tx.is_empty() {
                 // The AT45 continuous read keeps clocking out bytes for as long as
                 // CS stays low. Model one full 528-byte page per command and
                 // remember how many bytes the paired RX channel still has to
                 // drain; the remainder is dropped on completion so the next
                 // command starts at a page boundary (page-aligned transfers).
                 let n = 528usize;
-                bus.rx = At45Slave::respond(f, tx, n).into();
+                let rx = At45Slave::respond(&bus.flash, tx, n);
+                bus.rx = rx.into();
                 bus.rx_page_len = job.len as usize;
                 bus.rx_page_left = n;
             }

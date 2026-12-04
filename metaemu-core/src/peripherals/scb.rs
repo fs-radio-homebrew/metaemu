@@ -22,6 +22,12 @@ use crate::peripherals::{Peripheral, SystemIrqController};
 pub const SCB0_BASE: u32 = 0x0204_5400;
 /// System IRQ controller line (HW line = logical IRQ + 4; logical 5 -> line 9).
 pub const SCB0_IRQ: u32 = 9;
+/// SCB port 1 (0x02043000, logical IRQ 4) and port 2 (0x02043700, logical
+/// IRQ 14; 0286 audio device 0xB0 sits on it, transfer via 0x80037DFC).
+pub const SCB1_BASE: u32 = 0x0204_3000;
+pub const SCB1_IRQ: u32 = 8;
+pub const SCB2_BASE: u32 = 0x0204_3700;
+pub const SCB2_IRQ: u32 = 18;
 
 /// Status bit raised when a transfer completes. The master transfer path
 /// (0x8003B784) enables 0x58 | 0x200; handler bit 0x200 -> 0x8003AF90(0x200)
@@ -107,7 +113,7 @@ impl Peripheral for Scb {
         self.update_irq();
         Ok(())
     }
-    fn name(&self) -> &str { "SCB0 (I2C)" }
+    fn name(&self) -> &str { "SCB (I2C)" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }
