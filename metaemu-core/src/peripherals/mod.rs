@@ -6,6 +6,7 @@
 mod uart;
 mod display;
 mod spi1;
+pub mod ksz8851;
 mod fsb;
 mod fsb_msg;
 mod at45_slave;
@@ -150,6 +151,10 @@ impl Peripheral for IrqShare {
     fn irq_line(&mut self, irq: u32) { self.0.lock().unwrap().irq_line(irq) }
 }
 
+/// SPIM0 register base and interrupt line (logical 6 + 4).
+pub const SPIM0_BASE: u32 = 0x0204_3500;
+pub const SPIM0_IRQ: u32 = 10;
+
 /// Which peripherals to instantiate for 0037.
 ///
 /// The hardware map is being re-validated (see `docs/MMIO_AUDIT_0037.md`), so
@@ -191,6 +196,15 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
     spi1_bus.lock().unwrap().irq = Some(irq.clone());
     // The AT45 sits on SPI1: the FSB DMA exchange returns real flash bytes.
     fsb.lock().unwrap().attach_at45(flash_data.clone());
+    // SPIM0: KSZ8851SNL SPI Ethernet controller (0286 LAN, CS = GPIO bank0
+    // pin1). On cores without it the chip id check simply fails.
+    let spim0_bus = {
+        let mut b = Spi1Bus::new();
+        b.irq = Some(irq.clone());
+        b.irq_num = SPIM0_IRQ;
+        b.ksz = Some(ksz8851::Ksz8851::default());
+        Arc::new(Mutex::new(b))
+    };
 
     // Devices used by ROM + stage2 + image A.
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
@@ -198,7 +212,11 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         Arc::new(Mutex::new(DebugUart::new(0x03F8))),             // DEBUG_UART (emulator, ROM log)
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),              // 0x02001000 MDC DMA
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus.clone()))), // SPI1/SPIM (AT45)
-        Arc::new(Mutex::new(gpio_bank::GpioBanks::new(spi1_bus.clone()))), // 0x02050000 GPIO (SPI CS, LCD D/C)
+        // SPIM0 (0x02043500, logical IRQ 6 = line 10). The 0286 driver polls +0x28 for idle
+        // (bit2 set, bit0 clear) before every transfer; unmodelled it read 0
+        // and the boot task spun forever right after the splash.
+        Arc::new(Mutex::new(Spi1Master::new(SPIM0_BASE, spim0_bus.clone()))),
+        Arc::new(Mutex::new(gpio_bank::GpioBanks::new(spi1_bus.clone()).with_spim0(spim0_bus.clone()))), // 0x02050000 GPIO (SPI CS, LCD D/C)
         Arc::new(Mutex::new(st7565::LcdPanel(spi1_bus.lock().unwrap().lcd.clone()))), // LCD framebuffer window
         Arc::new(Mutex::new(SysCtrl::new(0x0200_0000))),         // system control words (strobe/scratch/pinmux)
         Arc::new(Mutex::new(UsbCi::new(0x0200_C000).with_irq(irq.clone()))), // USB ChipIdea device (imageA resource table)

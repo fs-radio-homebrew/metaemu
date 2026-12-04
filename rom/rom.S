@@ -11,7 +11,7 @@
 	.extern _rom_crc16
 	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr, _rom_cache_range
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
-	.extern _rom_strcmp, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy
+	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
 	.extern _rom_boot_trampoline
@@ -77,7 +77,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x0a0 */
 	B	_rom_api_unimpl	/* slot 0x0a4 */
 	B	_rom_memset	/* slot 0x0a8 */
-	B	_rom_api_unimpl	/* slot 0x0ac */
+	B	_rom_strchr	/* slot 0x0ac */
 	B	_rom_strcmp	/* slot 0x0b0 */
 	B	_rom_api_unimpl	/* slot 0x0b4 */
 	B	_rom_strcpy	/* slot 0x0b8 */

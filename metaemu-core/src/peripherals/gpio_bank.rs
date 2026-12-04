@@ -16,15 +16,20 @@ const BANKS: usize = 16;
 const FLASH_CS: (usize, u32) = (1, 6);
 const LCD_CS: (usize, u32) = (1, 7);
 const LCD_DC: (usize, u32) = (8, 10);
+/// 0286 KSZ8851SNL Ethernet on SPIM0: CS = bank0 pin1 (active low).
+const ETH_CS: (usize, u32) = (0, 1);
 
 pub struct GpioBanks {
     oe: [u32; BANKS],
     out: [u32; BANKS],
     spi: Arc<Mutex<Spi1Bus>>,
+    /// SPIM0 bus (KSZ8851SNL), chip select on ETH_CS.
+    spim0: Option<Arc<Mutex<Spi1Bus>>>,
 }
 
 impl GpioBanks {
-    pub fn new(spi: Arc<Mutex<Spi1Bus>>) -> Self { Self { oe: [0; BANKS], out: [0xFFFF; BANKS], spi } }
+    pub fn new(spi: Arc<Mutex<Spi1Bus>>) -> Self { Self { oe: [0; BANKS], out: [0xFFFF; BANKS], spi, spim0: None } }
+    pub fn with_spim0(mut self, b: Arc<Mutex<Spi1Bus>>) -> Self { self.spim0 = Some(b); self }
     fn level(&self, (b, p): (usize, u32)) -> bool { self.out[b] & (1 << p) != 0 }
 }
 
@@ -45,12 +50,19 @@ impl Peripheral for GpioBanks {
             0x00 => self.oe[b] = merge(self.oe[b]),
             0x04 => {
                 let flash_before = self.level(FLASH_CS);
+                let eth_before = self.level(ETH_CS);
                 self.out[b] = merge(self.out[b]);
                 let mut spi = self.spi.lock().unwrap();
                 if b == FLASH_CS.0 && flash_before != self.level(FLASH_CS) { spi.cs_edge(); }
                 spi.flash_cs = !self.level(FLASH_CS);
                 spi.lcd_cs = !self.level(LCD_CS);
                 spi.lcd_dc = self.level(LCD_DC);
+                drop(spi);
+                if b == ETH_CS.0 && eth_before != self.level(ETH_CS) {
+                    if let Some(s0) = &self.spim0 {
+                        if let Some(k) = s0.lock().unwrap().ksz.as_mut() { k.cs(!self.level(ETH_CS)); }
+                    }
+                }
             }
             _ => {}
         }

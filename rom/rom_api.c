@@ -188,6 +188,16 @@ int rom_strcmp(const char *a, const char *b)
 	return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
+/* 0x0AC strchr(s, c) -> first c in s (c == 0 finds the terminator) or NULL.
+ * Caller 0xB04A3BB8 (0286): p = strchr(buf, '\n'); if (p) *p = 0; */
+char *rom_strchr(const char *s, int c)
+{
+	for (;; s++) {
+		if (*s == (char)c) return (char *)s;
+		if (!*s) return 0;
+	}
+}
+
 /* 0x0B8 strcpy(dst, src) -> dst. Caller 0xB04E096C (stack buffer, string). */
 char *rom_strcpy(char *dst, const char *src)
 {

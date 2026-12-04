@@ -29,6 +29,8 @@ pub struct Spi1Bus {
     pub spim_status: u32,
     /// System interrupt controller for the SPIM interrupt (IRQ 12).
     pub irq: Option<Arc<Mutex<crate::peripherals::SystemIrqController>>>,
+    /// Interrupt line of this master (0 = SPIM_IRQ, i.e. SPIM1 0x02043300).
+    pub irq_num: u32,
     /// Chip selects (true = asserted) and LCD D/C level (true = data).
     pub flash_cs: bool,
     pub lcd_cs: bool,
@@ -41,6 +43,8 @@ pub struct Spi1Bus {
     pub xfer_left: u32,
     /// Bytes already delivered by an RX DMA list started before +0x08.
     pub dma_rx_early: u32,
+    /// KSZ8851SNL Ethernet slave (SPIM0 only); takes precedence over AT45/LCD.
+    pub ksz: Option<crate::peripherals::ksz8851::Ksz8851>,
     /// AT45 SRAM buffers 1 and 2.
     pub at45_bufs: [Vec<u8>; 2],
 }
@@ -70,7 +74,8 @@ impl Spi1Bus {
     pub fn update_irq(&mut self) {
         let active = self.status() & self.spim_ie & 0x7F != 0;
         if let Some(irq) = &self.irq {
-            irq.lock().unwrap().set_level(crate::peripherals::SPIM_IRQ, active);
+            let n = if self.irq_num != 0 { self.irq_num } else { crate::peripherals::SPIM_IRQ };
+            irq.lock().unwrap().set_level(n, active);
         }
     }
     /// Account `n` bytes of the current transfer; at the end set status 0x08
@@ -84,6 +89,7 @@ impl Spi1Bus {
     /// Receive `len` bytes from the selected slave (continuing the current
     /// AT45 transaction's data stream).
     pub fn read_slave(&mut self, len: usize) -> Vec<u8> {
+        if let Some(k) = self.ksz.as_mut() { return (0..len).map(|_| k.read()).collect(); }
         if self.lcd_cs { return vec![0xFF; len]; }
         let pos = self.txn_rx_pos;
         let resp = if self.txn_tx.is_empty() { vec![0xFF; pos + len] }
@@ -93,6 +99,7 @@ impl Spi1Bus {
     }
     /// PIO full-duplex byte: shift `b` out and return the byte clocked in.
     pub fn pio_xfer(&mut self, b: u8) -> u8 {
+        if let Some(k) = self.ksz.as_mut() { return k.xfer(b); }
         if self.lcd_cs { self.shift_out(&[b]); return 0xFF; }
         self.txn_tx.push(b);
         let i = self.txn_tx.len() - 1;
@@ -103,6 +110,7 @@ impl Spi1Bus {
     }
     /// Bytes clocked out by the SPIM to whichever slave is selected.
     pub fn shift_out(&mut self, tx: &[u8]) {
+        if let Some(k) = self.ksz.as_mut() { for &b in tx { k.xfer(b); } return; }
         if self.lcd_cs {
             let mut l = self.lcd.lock().unwrap();
             for &b in tx { if self.lcd_dc { l.data(b) } else { l.command(b) } }
