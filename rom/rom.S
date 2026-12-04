@@ -120,7 +120,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x150 */
 	B	_rom_api_unimpl	/* slot 0x154 */
 	B	_rom_api_unimpl	/* slot 0x158 */
-	B	_rom_api_unimpl	/* slot 0x15c */
+	B	rom_audio_init_stub	/* slot 0x15c (hyp: audio channel setup, no-op) */
 	B	_rom_api_unimpl	/* slot 0x160 */
 	B	_rom_api_unimpl	/* slot 0x164 */
 	B	_rom_api_unimpl	/* slot 0x168 */
@@ -253,6 +253,17 @@ rom_unimpl_003c: B rom_unimpl_003c
 rom_host_req:
 	MOV	D0Re0, #0
 	MOV	D1Re0, #-1
+	MOV	PC, D1RtP
+/* ROM API slot 0x15C - audio channel setup, contract only partly known.
+ * Caller (0037 core 0xB00A0DE0, 0286 core 0xB0102AF4): D1Ar1 = channel+0x1C,
+ * D0Ar2..D1Ar5 = four buffer pointers (0x82005D88/EA8/60E8/6168 in both
+ * firmwares), D0Ar6 = 0x100, stack = {GbP-relative ptr, 48000, 0, 2, 16}
+ * (48 kHz, 2 channels, 16 bit). The return value is not used. Returning 0
+ * without side effects lets both firmwares continue (verified with
+ * METAEMU_ROM_UNIMPL_RET0); the real routine probably also programs the
+ * audio hardware, which is not modelled yet. */
+rom_audio_init_stub:
+	MOV	D0Re0, #0
 	MOV	PC, D1RtP
 rom_unimpl_1034: B rom_unimpl_1034
 rom_unimpl_1038: B rom_unimpl_1038

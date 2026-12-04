@@ -77,10 +77,14 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     }
 
     // Physical memory: on-chip ROM + RAM banks, all zero (the ROM fills them).
-    const BANKS: [(u32, u32, &str); 5] = [
+    const BANKS: [(u32, u32, &str); 6] = [
         (0x0400_0000, 0x0100_0000, "coremem_04000000"),
         (0x8001_0000, 0x0003_0000, "sram_80010000"),
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
+        // Audio/DSP shared RAM window used by the core (0x60004358..0x600043C0
+        // descriptor block). Writes used to fall into unmodelled I/O registers
+        // and byte reads always returned 0.
+        (0x6000_0000, 0x0001_0000, "ram_60000000"),
         (0xB000_0000, 0x0200_0000, "ddr_b0000000"),
         (0xE000_0000, 0x0200_0000, "coremem_e0000000"),
     ];
