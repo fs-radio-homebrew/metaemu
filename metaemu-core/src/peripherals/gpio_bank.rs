@@ -32,7 +32,8 @@ impl Peripheral for GpioBanks {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = addr - GPIO_BANK_BASE;
         let (b, r) = ((o / 0x1000) as usize, o % 0x1000);
-        Ok(match r { 0x00 => self.oe[b], 0x04 | 0x08 => self.out[b], _ => 0 })
+        let (m, v) = crate::peripherals::panel_gpio(b);
+        Ok(match r { 0x00 => self.oe[b], 0x04 => self.out[b], 0x08 => (self.out[b] & !m) | v, _ => 0 })
     }
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = addr - GPIO_BANK_BASE;

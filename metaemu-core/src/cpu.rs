@@ -631,7 +631,7 @@ impl MetaCpu {
             0x0204_704c => {
                 // Channel selected by the last 0x02047048 write ((ch<<3)|0xC002).
                 let ch = ((self.mmio_regs.get(&0x0204_7048).copied().unwrap_or(0) >> 3) & 7) as usize;
-                if let Some(k) = crate::peripherals::adc_key(ch) {
+                if let Some(k) = crate::peripherals::adc_key(ch).or_else(|| crate::peripherals::panel_adc(ch)) {
                     let j = (self.instruction_count as u32 >> 4) & 1; // 1 LSB of noise
                     return (((k as u32 + j) & 0x3FF) << 1) | 1;
                 }
@@ -927,6 +927,23 @@ impl MetaCpu {
         // slot a thread took so a hit on _rom_api_unimpl (0x80002314) names it.
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
+        }
+        if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
+        // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
+        // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
+        // release (back to the idle level). Front-panel key test hook.
+        {
+            static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
+            let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
+                let p: Vec<&str> = e.split(':').collect();
+                Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?))
+            }).collect()).unwrap_or_default());
+            for &(n, ch, v) in ks.iter() {
+                if self.instruction_count == n {
+                    crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) });
+                    eprintln!("[KEYS] insn {} ADC ch{} = {}", n, ch, v);
+                }
+            }
         }
         // METAEMU_DUMP_AT=insn:addr:len (hex addr/len): hex-dump memory once.
         {

@@ -335,6 +335,28 @@ impl EmulatorApp {
 
         match event {
             Quit { .. } => self.running = false,
+            KeyDown { keycode: Some(key), repeat: false, .. } if panel_key(*key).is_some() => {
+                let (what, ch, idx) = panel_key(*key).unwrap();
+                match what {
+                    PanelKey::Ladder => {
+                        metaemu_core::peripherals::panel_ladder(ch, Some(idx));
+                        println!("panel: ladder ch{} index {} pressed", ch, idx);
+                    }
+                    PanelKey::Encoder => {
+                        metaemu_core::peripherals::panel_encoder(ch, idx);
+                        println!("panel: encoder {} step {:+}", ch, idx);
+                    }
+                }
+            }
+            KeyUp { keycode: Some(key), .. } if panel_key(*key).is_some() => {
+                if let Some((PanelKey::Ladder, ch, _)) = panel_key(*key) {
+                    metaemu_core::peripherals::panel_ladder(ch, None);
+                }
+            }
+            MouseWheel { y, .. } => {
+                let s = if *y > 0.0 { 1 } else if *y < 0.0 { -1 } else { 0 };
+                if s != 0 { metaemu_core::peripherals::panel_encoder(0, s); }
+            }
             KeyDown { keycode: Some(key), repeat: false, .. } => {
                 match key {
                     Keycode::Escape => self.running = false,
@@ -357,7 +379,7 @@ impl EmulatorApp {
             KeyUp { keycode: Some(_key), .. } => {
                 self.input_handler.handle_event(event);
             }
-            MouseWheel { .. } | MouseButtonDown { .. } | MouseButtonUp { .. } | MouseMotion { .. } => {
+            MouseButtonDown { .. } | MouseButtonUp { .. } | MouseMotion { .. } => {
                 self.input_handler.handle_event(event);
             }
             _ => {}
@@ -749,4 +771,27 @@ EXAMPLES
   metaemu-ui --dfu "backup 580.bin"           USB DFU recovery via key combination
   METAEMU_SPEED=0 metaemu-ui dump.bin 3       unthrottled, zoom 3
 "#);
+}
+
+#[derive(Clone, Copy)]
+enum PanelKey { Ladder, Encoder }
+
+/// Raw front-panel mapping (0037 kernel scanner, see
+/// sdk/docs/INPUT_SEARCH.md): 1..9 = ladder ch1 index 0..8, Z X C V B N M , .
+/// = ladder ch2 index 0..8, Left/Right = encoder 0, PageDown/PageUp =
+/// encoder 1, mouse wheel = encoder 0. Returns (kind, channel/encoder, index/step).
+fn panel_key(k: Keycode) -> Option<(PanelKey, usize, i32)> {
+    use Keycode::*;
+    let ch1 = [Kp1, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8, Kp9];
+    let ch1b = [_1, _2, _3, _4, _5, _6, _7, _8, _9];
+    let ch2 = [Z, X, C, V, B, N, M, Comma, Period];
+    if let Some(i) = ch1b.iter().position(|&x| x == k).or_else(|| ch1.iter().position(|&x| x == k)) { return Some((PanelKey::Ladder, 1, i as i32)); }
+    if let Some(i) = ch2.iter().position(|&x| x == k) { return Some((PanelKey::Ladder, 2, i as i32)); }
+    match k {
+        Right => Some((PanelKey::Encoder, 0, 1)),
+        Left => Some((PanelKey::Encoder, 0, -1)),
+        PageUp => Some((PanelKey::Encoder, 1, 1)),
+        PageDown => Some((PanelKey::Encoder, 1, -1)),
+        _ => None,
+    }
 }

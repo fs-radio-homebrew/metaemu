@@ -110,3 +110,61 @@ pub fn take_soft_reset() -> Option<u32> {
     let v = SOFT_RESET_REQ.swap(0, Ordering::AcqRel);
     (v != 0).then_some(v & 0x7FFF_FFFF)
 }
+
+// ---------------------------------------------------------------------------
+// Runtime front panel (0037 kernel key scanner 0x8003DB6C, see
+// sdk/docs/INPUT_SEARCH.md): two AUX ADC resistor ladders (ch1, ch2), each
+// decoded into 9 positions (index 0..8, windows of 111 counts from 77;
+// >= 967 = no key), plus two quadrature encoders:
+//   encoder 0: phase A = ladder ch1 index 4, phase B = ladder ch2 index 4
+//   encoder 1: GPIO bank 7 pins 8 (A) and 9 (B)
+// Which physical button each ladder index is remains to be mapped.
+// ---------------------------------------------------------------------------
+use std::sync::atomic::AtomicI32;
+
+/// Pressed ladder index per channel (index 0 = ch1, 1 = ch2), -1 = none.
+static LADDER: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+/// Quadrature phase (0..3, Gray order 00,10,11,01) and pending steps.
+static ENC_PHASE: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+static ENC_PENDING: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
+/// Encoder phase hold time in instructions (several scanner periods).
+pub const ENC_PHASE_INSNS: u64 = 1_000_000;
+
+/// Sample of a ladder window centre: index 0 -> 38, k -> 77 + 111*(k-1) + 55.
+pub fn ladder_value(idx: i32) -> u16 { if idx <= 0 { 38 } else { (77 + 111 * (idx - 1) + 55) as u16 } }
+/// Press (Some(index 0..8)) or release (None) a key on ladder `ch` (1 or 2).
+pub fn panel_ladder(ch: usize, idx: Option<i32>) {
+    if (1..=2).contains(&ch) { LADDER[ch - 1].store(idx.unwrap_or(-1), Ordering::Relaxed); }
+}
+/// Queue `steps` detents (+ = one direction) on encoder 0 or 1.
+pub fn panel_encoder(enc: usize, steps: i32) {
+    if enc < 2 { ENC_PENDING[enc].fetch_add(steps, Ordering::Relaxed); }
+}
+fn phase_ab(p: i32) -> (bool, bool) { match p & 3 { 0 => (false, false), 1 => (true, false), 2 => (true, true), _ => (false, true) } }
+/// Advance the encoders by one phase toward their pending steps (one detent
+/// = 4 phases). Called by the CPU every ENC_PHASE_INSNS instructions.
+pub fn panel_tick() {
+    for e in 0..2 {
+        let pend = ENC_PENDING[e].load(Ordering::Relaxed);
+        if pend == 0 { continue; }
+        let d = pend.signum();
+        let p = ENC_PHASE[e].load(Ordering::Relaxed) + d;
+        ENC_PHASE[e].store(p & 3, Ordering::Relaxed);
+        if p & 3 == 0 { ENC_PENDING[e].fetch_sub(d, Ordering::Relaxed); }
+    }
+}
+/// Panel-driven sample for AUX ADC `ch` (None = idle / not a panel channel).
+pub fn panel_adc(ch: usize) -> Option<u16> {
+    if !(1..=2).contains(&ch) { return None; }
+    let k = LADDER[ch - 1].load(Ordering::Relaxed);
+    if k >= 0 { return Some(ladder_value(k)); }
+    let (a, b) = phase_ab(ENC_PHASE[0].load(Ordering::Relaxed));
+    if (ch == 1 && a) || (ch == 2 && b) { return Some(ladder_value(4)); }
+    None
+}
+/// GPIO input override for bank 7 pins 8/9 (encoder 1). Returns (mask, value).
+pub fn panel_gpio(bank: usize) -> (u32, u32) {
+    if bank != 7 { return (0, 0); }
+    let (a, b) = phase_ab(ENC_PHASE[1].load(Ordering::Relaxed));
+    (0x300, (a as u32) << 8 | (b as u32) << 9)
+}
