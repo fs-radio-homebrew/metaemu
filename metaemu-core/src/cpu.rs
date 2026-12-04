@@ -637,7 +637,11 @@ impl MetaCpu {
                 }
                 let mut x = self.instruction_count ^ 0x9E37_79B9_7F4A_7C15;
                 x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33;
-                let sample = 0x200 + (x as u32 & 3);
+                // Key ladders (ch1, ch2): no key pressed = near full scale. The
+                // kernel key scanner (0x8003DB6C, 0037) maps samples 0..966 to
+                // keys 0..8 per channel and >= 967 to "none"; mid-scale reads
+                // as two keys held forever.
+                let sample = if ch == 1 || ch == 2 { 0x3FC + (x as u32 & 3) } else { 0x200 + (x as u32 & 3) };
                 (sample << 1) | 1
             }
             _ => v,
