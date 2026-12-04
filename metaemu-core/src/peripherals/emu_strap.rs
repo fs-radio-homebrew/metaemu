@@ -43,3 +43,70 @@ impl Peripheral for EmuStrap {
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
 }
+
+// ---------------------------------------------------------------------------
+// Front-panel key ADC (AUX ADC 0x02047048/0x0204704C) and SoC soft reset.
+//
+// imageB `boot_key_mode_detect` (@0xE0001994 in both 0286 and 0037) samples AUX ADC channel 1, waits ~1000 ticks, samples
+// channel 2 (10-bit, `(r>>1)&0x3FF`):
+//   ch1 in the model window & ch2 219..257 -> mode 1:
+//       ch1 window: 0286 (DigitRadio 580) 450..488, 0037 (Roberts) 219..257
+//       scratch 0x02000008 = 0x10, then the reset loop at imageB 0x264
+//       pulses 0x02000004 -> SoC reset -> ROM boot flags 0x10<<16 = 0x100000
+//       -> stage2 `(flags>>20)&3 == 1` -> image A (USB DFU).
+//   ch1 3..41 & ch2 219..257 & !(scratch bit6) -> mode 3 (scratch 0x40).
+// Which physical keys produce these voltages is NOT in the firmware: only
+// the windows are. Values below are the window centres.
+// ---------------------------------------------------------------------------
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// AUX ADC channels.
+pub const ADC_CHANNELS: usize = 8;
+/// Per-channel forced sample (0 = none, else value + 1).
+static ADC_OVERRIDE: [AtomicU32; ADC_CHANNELS] = [const { AtomicU32::new(0) }; ADC_CHANNELS];
+/// Pending SoC soft reset: 0 = none, else 0x8000_0000 | boot flags.
+static SOFT_RESET_REQ: AtomicU32 = AtomicU32::new(0);
+
+/// DFU key combination held at power-on (window centres from imageB).
+pub const DFU_KEYS_CH1_0286: u16 = 469;
+pub const DFU_KEYS_CH1_0037: u16 = 238;
+pub const DFU_KEYS_CH2: u16 = 238;
+static DFU_CH1: AtomicU32 = AtomicU32::new(DFU_KEYS_CH1_0286 as u32);
+
+/// Select the ch1 voltage of the DFU combo from the firmware customisation
+/// id (flash 0x10800 name "ir-mmi-FS2026-0500-<id>_..."): 0037 -> 238,
+/// anything else (0286 and unknown) -> 469.
+pub fn set_dfu_model_from_flash(flash: &[u8]) {
+    let name = flash.get(0x10800..0x10880).unwrap_or(&[]);
+    let is_0037 = name.windows(6).any(|w| w == b"-0037_");
+    DFU_CH1.store(if is_0037 { DFU_KEYS_CH1_0037 } else { DFU_KEYS_CH1_0286 } as u32, Ordering::Relaxed);
+}
+pub fn dfu_keys() -> (u16, u16) { (DFU_CH1.load(Ordering::Relaxed) as u16, DFU_KEYS_CH2) }
+
+/// Force (Some) or release (None) the key voltage seen on an AUX ADC channel.
+pub fn set_adc_key(ch: usize, v: Option<u16>) {
+    if ch < ADC_CHANNELS { ADC_OVERRIDE[ch].store(v.map_or(0, |v| v as u32 + 1), Ordering::Relaxed); }
+}
+/// Forced sample for `ch`, if any.
+pub fn adc_key(ch: usize) -> Option<u16> {
+    let v = ADC_OVERRIDE.get(ch)?.load(Ordering::Relaxed);
+    (v != 0).then(|| (v - 1) as u16)
+}
+/// Hold / release the DFU key combination (ch1 + ch2).
+pub fn hold_dfu_keys(on: bool) {
+    set_adc_key(1, on.then_some(dfu_keys().0));
+    set_adc_key(2, on.then_some(DFU_KEYS_CH2));
+}
+/// True when the DFU combo should be held at power-on (`METAEMU_BOOT_KEYS=dfu`).
+pub fn boot_keys_dfu_from_env() -> bool {
+    std::env::var("METAEMU_BOOT_KEYS").map(|v| v.eq_ignore_ascii_case("dfu")).unwrap_or(false)
+}
+
+pub fn request_soft_reset(boot_flags: u32) { SOFT_RESET_REQ.store(0x8000_0000 | boot_flags, Ordering::Release); }
+/// Take a pending soft reset request (returns the boot flags).
+#[inline]
+pub fn take_soft_reset() -> Option<u32> {
+    if SOFT_RESET_REQ.load(Ordering::Relaxed) == 0 { return None; }
+    let v = SOFT_RESET_REQ.swap(0, Ordering::AcqRel);
+    (v != 0).then_some(v & 0x7FFF_FFFF)
+}

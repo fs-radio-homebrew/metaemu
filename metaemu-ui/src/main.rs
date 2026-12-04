@@ -494,6 +494,15 @@ fn main() -> anyhow::Result<()> {
             skin_id = it.next().cloned();
         } else if a == "--no-skin" {
             no_skin = true;
+        } else if a == "--help" || a == "-h" {
+            print_help();
+            return Ok(());
+        } else if a == "--dfu" {
+            // Hold the model's DFU key combination at power-on (ADC ch1/ch2).
+            std::env::set_var("METAEMU_BOOT_KEYS", "dfu");
+        } else if a == "--dfu-strap" {
+            // Emulator shortcut: boot image A directly via the boot straps.
+            std::env::set_var("METAEMU_BOOT_IMAGE", "A");
         } else {
             positional.push(a.clone());
         }
@@ -558,9 +567,7 @@ fn main() -> anyhow::Result<()> {
     println!("  Insert     - Encoder Press");
     println!("  Mouse wheel- Encoder");
     println!("  Mouse drag - Encoder");
-    println!("\nSkin mode:  auto from firmware name @0x10800 (e.g. ...-0500-0037_... -> skin/0037.json)");
-    println!("            --skin <id>  force a skin    --no-skin  plain UI");
-    println!("            METAEMU_SKIN_RECT=x0,y0,x1,y1  (display fractions 0..1)");
+    println!("\nRun with --help for options and environment variables.");
 
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
@@ -647,4 +654,98 @@ fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<String> {
             found
         }
     }
+}
+
+fn print_help() {
+    print!("{}", r#"metaemu-ui - Frontier Silicon FS2026 (Imagination META) emulator, SDL3 front-end
+
+USAGE
+  metaemu-ui [OPTIONS] [<flash.bin | map.json>] [scale]
+
+  <flash.bin>   raw AT45DB flash dump (.bin/.BIN): full LLE boot (ROM -> stage2 -> image A/B)
+  <map.json>    RAM image (core segments + map), legacy 0037 mode
+  scale         OLED zoom factor (default 4)
+  No path: "dump/Roberts istream2 at45db 528 22nov24.BIN" if present, else the 0037 RAM image.
+
+OPTIONS
+  --skin <id>   force skin <id>.json (searched in $METAEMU_SKIN_DIR, <exe>/skin, ./skin)
+  --no-skin     plain UI (no product photo)
+                Default: skin auto-detected from the firmware name at flash 0x10800
+                (ir-mmi-FS2026-0500-<id>_V...bin -> <id>.json), plain UI if missing.
+  --dfu         power on holding the USB-DFU key combination (as on the real radio).
+                imageB reads the key ladder on AUX ADC ch1/ch2:
+                  0286 DigitRadio 580: ch1 450..488, ch2 219..257 (emulated 469/238)
+                  0037 Roberts:        ch1 219..257, ch2 219..257 (emulated 238/238)
+                then stores boot mode 0x10, soft-resets the SoC and stage2 starts
+                image A ("Waiting for PC wizard..."). Same as METAEMU_BOOT_KEYS=dfu.
+  --dfu-strap   emulator shortcut: start image A directly (METAEMU_BOOT_IMAGE=A)
+  -h, --help    this help
+
+CONTROLS
+  SPACE pause/resume   S single step   R reset CPU   ESC quit
+  F12 debug overlay    F1-F4 debug panels   PgUp/PgDn scroll disasm/memory
+  F9 audio test tone (440 Hz)   F10 audio mute
+
+KEYBOARD -> FRONT PANEL
+  F1-F5 presets 1-5   M menu   I info   Backspace back   Arrows navigate
+  Enter/Space select   +/- volume   PgUp/PgDn encoder CW/CCW   Insert encoder press
+  Mouse wheel / drag: encoder
+
+ENVIRONMENT VARIABLES
+ Boot / hardware
+  METAEMU_BOOT_KEYS=dfu        hold the DFU key combination at power-on (= --dfu)
+  METAEMU_BOOT_IMAGE=A|DFU     boot straps select image A (USB DFU); default image B
+  METAEMU_PERIPHERALS=all      legacy full peripheral set (default: validated boot set)
+  METAEMU_CPU_MHZ=<n>          core clock for the timer model (default 166)
+  METAEMU_CPI=<n>              fixed cycles per instruction (default: per-class model)
+  METAEMU_INSNS_PER_US=<n>     legacy timer: 1 TXTIMER tick every n instructions
+  METAEMU_NO_IDLE_SKIP=1       do not fast-forward time while all threads are idle
+  METAEMU_IRQ_SELFTEST=1       pulse IRQ 33 once after the controller is set up
+  METAEMU_WAKEUP_HLE=1         legacy wakeup-flag HLE (diagnostics only)
+  METAEMU_ISR_BANK_D15=1       bank D1.5 across interrupt entry (diagnostics)
+ UI / host
+  METAEMU_SPEED=<f>            speed factor vs real time (1.0 default, 0 = unthrottled)
+  METAEMU_NO_AUDIO=1           disable host audio output
+  METAEMU_SKIN_DIR=<dir>       extra skin directory (searched first)
+  METAEMU_SKIN_RECT=x0,y0,x1,y1  override the display rectangle (fractions 0..1)
+ Tracing / debugging (stderr)
+  METAEMU_DEBUG_UART=1         debug UART at 0x3F8 (ROM/firmware console)
+  METAEMU_TRACE_PRINTF=1       firmware printf output
+  METAEMU_TRACE_STRINGS=1      imageA message strings
+  METAEMU_PROBE=1              first access to each unmodelled I/O address + summary at exit
+  METAEMU_TRACE_MMIO=1         every MMIO access (very verbose)
+  METAEMU_MMIO_ALL=1           log every unmodelled MMIO access, not only the first
+  METAEMU_TRACE_LCD=1          front-panel display command bytes
+  METAEMU_TRACE_AT45=1         AT45 flash write/erase commands
+  METAEMU_TRACE_INSN=1         every instruction with disassembly
+  METAEMU_TRACE_FROM=<n>       trace instructions from instruction count n
+  METAEMU_TRACE_TRIG=1         interrupt trigger entry
+  METAEMU_TRACE_PREEMPT=1      timer preemption thread switches
+  METAEMU_TRACE_TXMASKI=1      TXMASKI changes
+  METAEMU_TRACE_COND=1         skipped conditional instructions
+  METAEMU_TRACE_BOOTFN=1       imageB boot function names
+  METAEMU_TRACE_MOV / _COPYFUNC / _SCB / _BLK02062   targeted traces
+  METAEMU_KICK_TRACE=1         thread KICK writes
+  METAEMU_SWAP_DBG=1           SWAP instruction details
+  METAEMU_CALLWATCH=a[,b..]    log calls to these PCs (hex) with arguments
+  METAEMU_WATCH=addr[:len],..  write watchpoints (hex), logged with PC
+  METAEMU_WATCH_READ=addr      read watchpoint (hex)
+  METAEMU_WATCH_WRITE=1        log watched writes
+  METAEMU_TRACE_PC=<pc>        log memory writes done by instruction at <pc> (hex)
+  METAEMU_STOP_ROM=<vec>       stop before a ROM API vector (hex)
+  METAEMU_PROFILE=1            per-PC execution counts (report at exit)
+ metaemu-cli only
+  METAEMU_USB_HOST=1           USB host simulator (DFU transfers); needs image A
+  METAEMU_USB_FIRMWARE=<file>  DFU download (host -> radio)
+  METAEMU_USB_UPLOAD=1         DFU upload (radio -> host)
+  METAEMU_USB_UPLOAD_OUTPUT=<file>  upload destination (.sap.bin = ISU->SAP transform)
+  METAEMU_DUMP_MEM=addr:len:file[,..]  dump memory at exit (hex)
+  METAEMU_PROFILE_N=<n>        rows in the profile report (default 25)
+  METAEMU_ROM_TRACE=1          ROM vector call report
+
+EXAMPLES
+  metaemu-ui "backup 580.bin"                 normal boot, skin auto (0286)
+  metaemu-ui --dfu "backup 580.bin"           USB DFU recovery via key combination
+  METAEMU_SPEED=0 metaemu-ui dump.bin 3       unthrottled, zoom 3
+"#);
 }

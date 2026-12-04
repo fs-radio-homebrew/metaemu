@@ -68,6 +68,13 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     println!("=== FULL LLE flash boot: {} (image {}) ===", flash_path, if image_a { "A/DFU" } else { "B" });
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
+    // Keys held at power-on (released on the next soft reset).
+    crate::peripherals::set_dfu_model_from_flash(&flash.data);
+    if crate::peripherals::boot_keys_dfu_from_env() {
+        let (c1, c2) = crate::peripherals::dfu_keys();
+        println!("[BOOT] holding DFU key combination (ADC ch1={}, ch2={})", c1, c2);
+        crate::peripherals::hold_dfu_keys(true);
+    }
 
     // Physical memory: on-chip ROM + RAM banks, all zero (the ROM fills them).
     const BANKS: [(u32, u32, &str); 5] = [

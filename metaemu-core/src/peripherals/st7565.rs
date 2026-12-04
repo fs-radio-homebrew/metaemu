@@ -1,5 +1,13 @@
-//! ST7565-class 128x64 monochrome panel on the SPIM bus (imageA display_oled:
-//! "ST7565-class" init sequence E2 A2 A0 C8 25 81 24 F8 00 2F AF A4 40 B0 00 10 A6).
+//! ST7565-class / SSD1309 128x64 monochrome panel on the SPIM bus.
+//! 0037 (Roberts) imageA drives an ST7565-class controller; 0286 (TechniSat
+//! DigitRadio 580) an SSD1309 with the same wiring and page/column commands.
+//! The SSD1309 dialect is detected from its first SSD-only command (FD/D5/
+//! A8/D3/DA/D9/DB/8D) and adds multi-byte commands (args) and memory
+//! addressing modes (20 mode, 21 col range, 22 page range). 0286 init:
+//! FD 12 AE D5 A0 A8 3F D3 00 40 D8 04 20 02 A0 C0 DA 12 81 FF D9 82 DB 34
+//! A4 A6 21 00 7F A1 C8 21 00 7F AF.
+//! 0037 imageA display_oled
+//! ST7565 init: E2 A2 A0 C8 25 81 24 F8 00 2F AF A4 40 B0 00 10 A6.
 //! Wiring observed in imageA:
 //!   CS  = GPIO bank1 pin7 (0x02051004, active low)
 //!   D/C = GPIO bank8 pin10 (0x02058004): 0 = command, 1 = data
@@ -25,17 +33,37 @@ pub struct St7565 {
     pub start_line: u8,
     expect_arg: bool, // next command byte is an argument (0x81 contrast, 0xF8 booster)
     pub frames: u64,
+    /// SSD1309 command dialect detected.
+    pub ssd: bool,
+    /// SSD1309: pending command and its remaining argument bytes.
+    ssd_cmd: u8,
+    ssd_args: u8,
+    ssd_arg0: u8,
+    /// SSD1309 addressing: 0 horizontal, 1 vertical, 2 page (default).
+    addr_mode: u8,
+    col_range: (usize, usize),
+    page_range: (usize, usize),
 }
 
 impl Default for St7565 {
     fn default() -> Self {
-        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0 }
+        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0, ssd: false, ssd_cmd: 0, ssd_args: 0, ssd_arg0: 0, addr_mode: 2, col_range: (0, LCD_W - 1), page_range: (0, LCD_PAGES - 1) }
     }
 }
 
 impl St7565 {
     pub fn command(&mut self, c: u8) {
+        if std::env::var_os("METAEMU_TRACE_LCD").is_some() { eprintln!("[LCD] cmd {:02x}", c); }
         if self.expect_arg { self.expect_arg = false; return; }
+        if self.ssd_args > 0 { self.ssd_arg(c); return; }
+        if !self.ssd && matches!(c, 0xFD | 0xD5 | 0xA8 | 0xD3 | 0xDA | 0xD9 | 0xDB | 0x8D) { self.ssd = true; }
+        if self.ssd {
+            // Commands with arguments (SSD1309 datasheet).
+            let n = match c { 0x21 | 0x22 => 2, 0x20 | 0x81 | 0x8D | 0xA8 | 0xD3 | 0xD5 | 0xD8 | 0xD9 | 0xDA | 0xDB | 0xFD => 1, _ => 0 };
+            if n > 0 { self.ssd_cmd = c; self.ssd_args = n; return; }
+            // 0x26..0x2F scroll/0xE3 NOP: no visible state here.
+            if matches!(c, 0x23..=0x3F) || c == 0xE3 { return; }
+        }
         match c {
             0xAE => self.on = false,
             0xAF => self.on = true,
@@ -52,10 +80,45 @@ impl St7565 {
             _ => {} // bias/ADC/COM dir/power/regulator: no visible state
         }
     }
+    fn ssd_arg(&mut self, a: u8) {
+        self.ssd_args -= 1;
+        let last = self.ssd_args == 0;
+        match (self.ssd_cmd, last) {
+            (0x20, _) => self.addr_mode = a & 3,
+            (0x21, false) | (0x22, false) => self.ssd_arg0 = a,
+            (0x21, true) => {
+                self.col_range = ((self.ssd_arg0 as usize) % LCD_W, (a as usize) % LCD_W);
+                self.col = self.col_range.0;
+            }
+            (0x22, true) => {
+                self.page_range = ((self.ssd_arg0 as usize) % LCD_PAGES, (a as usize) % LCD_PAGES);
+                self.page = self.page_range.0;
+            }
+            _ => {} // contrast, mux ratio, offsets, clocks, precharge, VCOMH...
+        }
+    }
     pub fn data(&mut self, d: u8) {
         if self.col < LCD_W { self.fb[self.page * LCD_W + self.col] = d; }
-        self.col += 1;
         self.frames += 1;
+        if !self.ssd { self.col += 1; return; }
+        match self.addr_mode {
+            // Horizontal: column wraps inside the range and advances the page.
+            0 => {
+                if self.col >= self.col_range.1 {
+                    self.col = self.col_range.0;
+                    self.page = if self.page >= self.page_range.1 { self.page_range.0 } else { self.page + 1 };
+                } else { self.col += 1; }
+            }
+            // Vertical: page advances first.
+            1 => {
+                if self.page >= self.page_range.1 {
+                    self.page = self.page_range.0;
+                    self.col = if self.col >= self.col_range.1 { self.col_range.0 } else { self.col + 1 };
+                } else { self.page += 1; }
+            }
+            // Page mode: column increments, wraps to the range start.
+            _ => { self.col = if self.col >= self.col_range.1 { self.col_range.0 } else { self.col + 1 }; }
+        }
     }
 }
 
@@ -68,7 +131,7 @@ impl Peripheral for LcdPanel {
         Ok(match addr - LCD_PANEL_BASE { 0 => l.on as u32 | (l.inverted as u32) << 1, 4 => l.frames as u32, _ => 0 })
     }
     fn write32(&mut self, _addr: u32, _val: u32) -> Result<(), String> { Ok(()) }
-    fn name(&self) -> &str { "LCD panel (ST7565)" }
+    fn name(&self) -> &str { "LCD panel (ST7565/SSD1309)" }
     fn base_addr(&self) -> u32 { LCD_PANEL_BASE }
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }

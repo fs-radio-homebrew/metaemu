@@ -60,8 +60,11 @@ pub fn at45_header_len(op: u8) -> usize {
 impl Spi1Bus {
     /// SPIM interrupt status (+0x30): stored event bits (0x40 DMA done) plus
     /// the FIFO-derived bit 0x10 (RX data available).
+    /// Bit 0x01 = TX FIFO empty: always true, the emulated shifter drains
+    /// instantly (0286 imageA interrupt-driven PIO: the ISR refills +0x60
+    /// on bit 0x01, then waits for bit 0x40 = shift complete).
     pub fn status(&self) -> u32 {
-        self.spim_status | if self.rx.is_empty() { 0 } else { 0x10 }
+        self.spim_status | 0x01 | if self.rx.is_empty() { 0 } else { 0x10 }
     }
     /// Raise the SPIM interrupt while an enabled status bit is set (level).
     pub fn update_irq(&mut self) {
@@ -224,6 +227,10 @@ impl Peripheral for Spi1Master {
             } else {
                 let rx = b.pio_xfer(val as u8);
                 b.rx.push_back(rx);
+                // Interrupt-driven PIO (IE bit0 = TX empty): every byte is
+                // shifted out immediately -> shift-complete event (bit 0x40,
+                // cleared by reading +0x48).
+                if b.spim_ie & 0x01 != 0 { b.spim_status |= 0x40; }
                 b.count_bytes(1);
             }
         }

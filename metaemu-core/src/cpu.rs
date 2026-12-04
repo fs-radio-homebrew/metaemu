@@ -586,6 +586,12 @@ impl MetaCpu {
             // sample never yields a bit and hangs boot. A real ADC always has
             // LSB noise -> mid-scale + deterministic 2-bit jitter.
             0x0204_704c => {
+                // Channel selected by the last 0x02047048 write ((ch<<3)|0xC002).
+                let ch = ((self.mmio_regs.get(&0x0204_7048).copied().unwrap_or(0) >> 3) & 7) as usize;
+                if let Some(k) = crate::peripherals::adc_key(ch) {
+                    let j = (self.instruction_count as u32 >> 4) & 1; // 1 LSB of noise
+                    return (((k as u32 + j) & 0x3FF) << 1) | 1;
+                }
                 let mut x = self.instruction_count ^ 0x9E37_79B9_7F4A_7C15;
                 x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33;
                 let sample = 0x200 + (x as u32 & 3);
@@ -784,6 +790,7 @@ impl MetaCpu {
 
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
+        if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
         self.schedule();
         self.tick_irq_sources();
         self.deliver_irqs();
@@ -1608,6 +1615,26 @@ impl MetaCpu {
         self.last_fault = None;
         self.boot_stage = BootStage::Init;
         self.boot_log.clear();
+    }
+
+    /// SoC soft reset (sysctl +0x04 strobe): every thread back to the ROM
+    /// reset entry with the new boot flags on the emulator strap. Memory and
+    /// peripheral state are kept (the ROM and the firmware re-initialise
+    /// them); keys held at power-on are released.
+    pub fn soft_reset(&mut self, boot_flags: u32) {
+        eprintln!("[RESET] SoC soft reset, boot flags {:#x}", boot_flags);
+        if let Some(p) = self.memory.get_peripheral(crate::peripherals::EMU_STRAP_BASE) {
+            if let Some(s) = p.lock().unwrap().as_any_mut().downcast_mut::<crate::peripherals::EmuStrap>() { s.flags = boot_flags; }
+        }
+        crate::peripherals::hold_dfu_keys(false);
+        for t in &mut self.threads { *t = ThreadContext::default(); t.running = false; t.halted = true; }
+        self.threads[0].running = true;
+        self.threads[0].halted = false;
+        self.threads[0].regs.pc = 0x8000_5000;
+        self.threads[0].regs.ct[0] = (0xC << 12) | 1;
+        self.active_thread = 0;
+        self.stop_reason = StopReason::None;
+        self.set_boot_stage(BootStage::Init);
     }
 
     pub fn set_boot_stage(&mut self, stage: BootStage) {

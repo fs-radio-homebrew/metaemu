@@ -113,7 +113,8 @@ metaemu/
 The emulator supports numerous environment variables for debugging, tracing, and controlling behavior:
 
 ### Boot Control
-- `METAEMU_BOOT_IMAGE=A` - Force boot from image A (USB DFU recovery). Optional: the default is the normal image B boot
+- `METAEMU_BOOT_KEYS=dfu` (UI: `--dfu`) - Power on holding the USB-DFU key combination. imageB reads the front-panel key ladder on AUX ADC ch1/ch2 (0286: ch1 450..488 / ch2 219..257; 0037: both 219..257), stores boot mode `0x10` in sysctl `0x02000008`, pulses the reset strobe `0x02000004`, and the ROM restarts with boot flags `0x100000` -> stage2 -> image A
+- `METAEMU_BOOT_IMAGE=A` (UI: `--dfu-strap`) - Force boot from image A directly via the emulator boot straps. Optional: the default is the normal image B boot
 - `METAEMU_USB_HOST=1` - Enable USB host simulator (for DFU operations)
 - `METAEMU_USB_FIRMWARE=<path>` - Path to firmware file for DFU download (host→device)
 - `METAEMU_USB_UPLOAD=1` - Enable DFU upload mode (device→host)
@@ -160,6 +161,12 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_MMIO_ALL=1` - Log all MMIO accesses
 
 ## USB DFU (Device Firmware Upgrade)
+
+Entering DFU like on the real radio: `metaemu-ui --dfu <dump>` (or
+`METAEMU_BOOT_KEYS=dfu`). Works for 0037 (Roberts) and 0286 (DigitRadio 580);
+the 0286 front panel is an SSD1309 OLED (same CS/D-C wiring as 0037's ST7565),
+modelled in `peripherals/st7565.rs`. See `metaemu-ui --help` for all options
+and environment variables.
 
 The emulator supports USB DFU (Device Firmware Upgrade) for firmware download/upload between the emulator and a host PC.
 

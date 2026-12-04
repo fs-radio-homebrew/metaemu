@@ -17,7 +17,17 @@ impl Peripheral for SysCtrl {
     }
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         if trace_mmio() { eprintln!("[SYSCTL] W {:#x} <- {:#x}", addr, val); }
-        self.regs[((addr - self.base) / 4) as usize & 0x3F] = val;
+        let idx = ((addr - self.base) / 4) as usize & 0x3F;
+        // +0x04 bit0 = SoC reset strobe. imageB's abort/reset loop (0x264)
+        // pulses it after storing the boot mode in +0x08 (0x10 = USB DFU).
+        // With no boot mode set the loop is the panic blink: no reset.
+        if idx == 1 && val & 1 != 0 && self.regs[2] != 0 {
+            let flags = self.regs[2] << 16;
+            eprintln!("[SYSCTL] soft reset requested, boot mode {:#x} -> flags {:#x}", self.regs[2], flags);
+            self.regs[2] = 0;
+            crate::peripherals::request_soft_reset(flags);
+        }
+        self.regs[idx] = val;
         Ok(())
     }
     fn name(&self) -> &str { "System control" }
