@@ -36,6 +36,9 @@ pub const NUM_HW_THREADS: usize = 4;
 
 const TRACE_LEN: usize = 4096;
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
+/// Zeroed ROM area used as the ITC route word ([ROUTE+16] == 0).
+const ITC_ROUTE: u32 = 0x8000_F000;
+
 pub struct TraceRing { buf: Box<[(u8, u32, u32)]>, head: usize, len: usize }
 impl Default for TraceRing {
     fn default() -> Self { Self { buf: vec![(0, 0, 0); TRACE_LEN].into_boxed_slice(), head: 0, len: 0 } }
@@ -235,6 +238,8 @@ pub struct MetaCpu {
     pub uxx_dt: u32,
     /// Last ROM API slot branch taken per thread / (slot, caller) already logged.
     pub last_rom_slot: [u32; NUM_HW_THREADS],
+    /// ITC opens waiting for the target's receive handle (opener thread, args).
+    itc_pending: Vec<(u8, [u32; 5])>,
     pub rom_unimpl_seen: HashSet<(u32, u32)>,
     /// Hardware thread forced to run during a nested guest call (HLE).
     pub pinned: Option<u8>,
@@ -416,6 +421,7 @@ impl MetaCpu {
 
             uxx_dt: 0,
             last_rom_slot: [0; NUM_HW_THREADS],
+            itc_pending: Vec::new(),
             rom_unimpl_seen: HashSet::new(),
             pinned: None,
             call_pending: Vec::new(),
@@ -929,6 +935,7 @@ impl MetaCpu {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
         }
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
+        if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
         // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
         // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
@@ -1348,34 +1355,14 @@ impl MetaCpu {
         if tt < 0 || tt as usize >= NUM_HW_THREADS || !self.threads[tt as usize].running { return Ok((0, 0xFFFF_FFFF)); }
         let t = tt as usize;
         let gbp_t = self.threads[t].regs.a1[0];
-        const ROUTE: u32 = 0x8000_F000; // zeroed ROM area: [ROUTE+16] == 0
         if op == 4 {
-            let key = a[2];
-            let (pool, n) = (self.rd32(gbp_t.wrapping_sub(64)), self.rd32(gbp_t.wrapping_sub(60)) as i32);
-            let mut hr = 0;
-            for i in 0..=n.max(0) as u32 {
-                let h = pool + i * 0x28;
-                if self.rd32(h + 12) == key && self.rd32(h + 36) != 0 { hr = h; break; }
+            if !self.itc_try_open(s, a)? {
+                // Receiver not created yet: keep the open pending (the opener
+                // waits for the op-5 reply) and bind it once the handle exists.
+                if trace { eprintln!("[ITC]   open: no receive handle with key {:08x} on T{} (pending)", a[2], t); }
+                self.itc_pending.push((s as u8, a));
             }
-            if hr == 0 {
-                if trace { eprintln!("[ITC]   open: no receive handle with key {:08x} on T{}", key, t); }
-                return Ok((0, 0xFFFF_FFFF));
-            }
-            let back = ((s as u32) << 26) | 0x0100_0100;
-            self.wr32(hr + 8, back);
-            self.wr32(hr + 24, a[1]);
-            self.wr32(hr + 20, ROUTE);
-            self.wr32(hr + 4, (-3i32) as u32);
-            let rtok = self.rd32(hr + 16);
-            // Open reply (op 5) to the opener's fnSigs[1].
-            let gbp_s = self.threads[s].regs.a1[0];
-            let ptbi = self.rd32(gbp_s.wrapping_sub(324));
-            let hfn = self.rd32(ptbi + 20);
-            let id5 = ((s as u32) << 26) | 0x0100_0100 | (5 << 10) | 1;
-            if trace { eprintln!("[ITC]   open: bound T{} handle {:08x} (tok {:08x}); reply op5 via {:08x}", t, hr, rtok, hfn); }
-            if hfn != 0 { self.guest_call(s, hfn, [rtok, a[1], a[1], id5, ROUTE])?; } // reply handler looks up D0Ar2
-            self.itc_notify(s);
-            return Ok((ROUTE + 0x20, 0));
+            return Ok((ITC_ROUTE + 0x20, 0));
         }
         let ptbi = self.rd32(gbp_t.wrapping_sub(324));
         let idx = op.wrapping_sub(4);
@@ -1389,6 +1376,58 @@ impl MetaCpu {
         if trace { eprintln!("[ITC]   T{} handler {:08x} -> {:08x} {:08x}", t, hfn, res.0, res.1); }
         self.itc_notify(t);
         Ok(res)
+    }
+
+    /// Bind an op-4 open from thread `s` (args `a`) to the target's receive
+    /// handle with the same key and send the op-5 reply. False if the target
+    /// has no such handle yet.
+    fn itc_try_open(&mut self, s: usize, a: [u32; 5]) -> Result<bool> {
+        let trace = env_on!("METAEMU_ITC_TRACE");
+        let t = ((a[3] as i32) >> 26) as usize;
+        let gbp_t = self.threads[t].regs.a1[0];
+        let key = a[2];
+        // Receive-handle pool / count: [GbP-64]/[GbP-60] on 0037, shifted by
+        // one word on 0286 ([GbP-68]/[GbP-64], kernel 0x80023B3C/0x80023B30).
+        let (mut pool, mut n) = (self.rd32(gbp_t.wrapping_sub(64)), self.rd32(gbp_t.wrapping_sub(60)) as i32);
+        if !(0..=256).contains(&n) || pool < 0x8000_0000 {
+            pool = self.rd32(gbp_t.wrapping_sub(68)); n = self.rd32(gbp_t.wrapping_sub(64)) as i32;
+        }
+        let mut hr = 0;
+        for i in 0..=n.max(0) as u32 {
+            let h = pool + i * 0x28;
+            if self.rd32(h + 12) == key && self.rd32(h + 36) != 0 { hr = h; break; }
+        }
+        if hr == 0 {
+            if trace && self.instruction_count > 100_000_000 && self.instruction_count % 50_000_000 < 4096 {
+                eprintln!("[ITC]   retry key {:08x} T{}: gbp {:08x} pool {:08x} n {}", key, t, gbp_t, pool, n);
+            }
+            return Ok(false);
+        }
+        let back = ((s as u32) << 26) | 0x0100_0100;
+        self.wr32(hr + 8, back);
+        self.wr32(hr + 24, a[1]);
+        self.wr32(hr + 20, ITC_ROUTE);
+        self.wr32(hr + 4, (-3i32) as u32);
+        let rtok = self.rd32(hr + 16);
+        // Open reply (op 5) to the opener's fnSigs[1].
+        let gbp_s = self.threads[s].regs.a1[0];
+        let ptbi = self.rd32(gbp_s.wrapping_sub(324));
+        let hfn = self.rd32(ptbi + 20);
+        let id5 = ((s as u32) << 26) | 0x0100_0100 | (5 << 10) | 1;
+        if trace { eprintln!("[ITC]   open: bound T{} handle {:08x} key {:08x} (tok {:08x}); reply op5 via {:08x} insn={}", t, hr, key, rtok, hfn, self.instruction_count); }
+        if hfn != 0 { self.guest_call(s, hfn, [rtok, a[1], a[1], id5, ITC_ROUTE])?; } // reply handler looks up D0Ar2
+        self.itc_notify(s);
+        Ok(true)
+    }
+
+    /// Retry pending channel opens (called periodically from step()).
+    fn itc_retry_pending(&mut self) -> Result<()> {
+        if self.itc_pending.is_empty() { return Ok(()); }
+        let pending = std::mem::take(&mut self.itc_pending);
+        for (s, a) in pending {
+            if !self.itc_try_open(s as usize, a)? { self.itc_pending.push((s, a)); }
+        }
+        Ok(())
     }
 
     /// Wake hardware thread `t` so its kernel drains the channel ready list:
