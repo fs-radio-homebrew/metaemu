@@ -931,7 +931,8 @@ impl MetaCpu {
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
         // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
-        // release (back to the idle level). Front-panel key test hook.
+        // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
+        // index `val`; ch 100/101 = `val` detents on encoder 0/1.
         {
             static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
             let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
@@ -940,7 +941,9 @@ impl MetaCpu {
             }).collect()).unwrap_or_default());
             for &(n, ch, v) in ks.iter() {
                 if self.instruction_count == n {
-                    crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) });
+                    if ch >= 100 { crate::peripherals::panel_encoder(ch - 100, v); }
+                    else if ch >= 10 { crate::peripherals::panel_ladder(ch - 10, if v < 0 { None } else { Some(v) }); }
+                    else { crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) }); }
                     eprintln!("[KEYS] insn {} ADC ch{} = {}", n, ch, v);
                 }
             }

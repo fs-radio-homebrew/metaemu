@@ -715,7 +715,7 @@ KEYBOARD -> FRONT PANEL
   PgUp/PgDn or +/-                      volume up/down (encoder 1)
   Enter = Select   Tab = Mode   Backspace = Menu
   Raw ladder keys: 1..9 = ch1 index 0..8 (1 Mode, 2 Menu, 4 Select),
-                   Z X C V B N M , . = ch2 index 0..8 (not mapped yet)
+                   Z X C V B N M , . = ch2 index 0..8 (V Alarm; others not mapped yet)
 
 ENVIRONMENT VARIABLES
  Boot / hardware
@@ -791,7 +791,7 @@ fn panel_key(k: Keycode) -> Option<(PanelKey, usize, i32)> {
     if let Some(i) = ch1b.iter().position(|&x| x == k).or_else(|| ch1.iter().position(|&x| x == k)) { return Some((PanelKey::Ladder, 1, i as i32)); }
     if let Some(i) = ch2.iter().position(|&x| x == k) { return Some((PanelKey::Ladder, 2, i as i32)); }
     // Verified on 0037: encoder 0 +1 = up, -1 = down; encoder 1 +1 = volume
-    // down, -1 = volume up; ch1 index 0 = Mode, 1 = Menu, 3 = Select.
+    // down, -1 = volume up; ch1 index 0 = Mode, 1 = Menu, 3 = Select; ch2 index 3 = Alarm.
     match k {
         Right | Up => Some((PanelKey::Encoder, 0, 1)),
         Left | Down => Some((PanelKey::Encoder, 0, -1)),
