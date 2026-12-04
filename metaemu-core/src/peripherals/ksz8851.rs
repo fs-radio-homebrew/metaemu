@@ -28,6 +28,8 @@ const MBIR: usize = 0x24;
 const GRR: usize = 0x26;
 const TXMIR: usize = 0x78;
 const ISR: usize = 0x92;
+const TXCR: usize = 0x70;
+const RXCR: usize = 0x74;
 const CIDER: usize = 0xC0;
 
 impl Default for Ksz8851 {
@@ -88,6 +90,11 @@ impl Ksz8851 {
             }
         }
         if soft_reset { self.reset(); }
+        // Disabling the TX/RX engine (TXCR/RXCR bit0 = 0) stops the process at
+        // once: ISR bit9 TXPSIS / bit8 RXPSIS. The driver's stop path
+        // (0xB05D0630) busy-polls ISR for 0x300 on T2.
+        if Self::lanes(be, base).any(|r| r == TXCR) && self.regs[TXCR] & 1 == 0 { self.regs[ISR + 1] |= 0x02; }
+        if Self::lanes(be, base).any(|r| r == RXCR) && self.regs[RXCR] & 1 == 0 { self.regs[ISR + 1] |= 0x01; }
     }
 
     /// Full-duplex byte: shift `b` out to the chip, return the byte it drives.
@@ -159,5 +166,13 @@ mod tests {
         k.xfer((c >> 8) as u8); k.xfer(c as u8); k.xfer(0x34); k.xfer(0x12);
         k.cs(false);
         assert_eq!(rd(&mut k, 0x10), 0x1234);
+        // Stop TX and RX -> ISR TXPSIS|RXPSIS.
+        for reg in [TXCR, RXCR] {
+            k.cs(true);
+            let c: u16 = 0x4000 | (0x3 << 10) | (((reg as u16) << 2) & 0x3F0);
+            k.xfer((c >> 8) as u8); k.xfer(c as u8); k.xfer(0); k.xfer(0);
+            k.cs(false);
+        }
+        assert_eq!(rd(&mut k, ISR) & 0x300, 0x300);
     }
 }
