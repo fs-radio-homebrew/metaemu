@@ -622,6 +622,16 @@ fn dump_mem_env(cpu: &MetaCpu) {
     }
     if let Some(r) = cpu.probe_report() { eprint!("{}", r); }
     if let Some(r) = cpu.callwatch_report() { eprint!("{}", r); }
+    // METAEMU_LCD_DUMP=file.pgm: save the front-panel framebuffer (128x64) at exit.
+    if let Ok(path) = std::env::var("METAEMU_LCD_DUMP") {
+        if let Some(fb) = cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
+            .and_then(|p| p.lock().unwrap().framebuffer_copy())
+        {
+            let mut img = format!("P5\n128 64\n255\n").into_bytes();
+            for y in 0..64 { for x in 0..128 { img.push(if fb[(y / 8) * 128 + x] >> (y % 8) & 1 != 0 { 255 } else { 0 }); } }
+            if std::fs::write(&path, img).is_ok() { println!("[LCD] framebuffer -> {}", path); }
+        }
+    }
     // METAEMU_DUMP_MEM=addr:len:file[,addr:len:file...] (hex addr/len): dump memory at exit.
     if let Ok(spec) = std::env::var("METAEMU_DUMP_MEM") {
         for e in spec.split(',') {
