@@ -9,8 +9,9 @@
 	.extern _rom_block_check
 	.extern _rom_delay_unit
 	.extern _rom_crc16
-	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr
+	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr, _rom_cache_range
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
+	.extern _rom_strcmp, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
 	.extern _rom_boot_trampoline
@@ -77,9 +78,9 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x0a4 */
 	B	_rom_memset	/* slot 0x0a8 */
 	B	_rom_api_unimpl	/* slot 0x0ac */
-	B	_rom_api_unimpl	/* slot 0x0b0 */
+	B	_rom_strcmp	/* slot 0x0b0 */
 	B	_rom_api_unimpl	/* slot 0x0b4 */
-	B	_rom_api_unimpl	/* slot 0x0b8 */
+	B	_rom_strcpy	/* slot 0x0b8 */
 	B	_rom_api_unimpl	/* slot 0x0bc */
 	B	_rom_api_unimpl	/* slot 0x0c0 */
 	B	_rom_api_unimpl	/* slot 0x0c4 */
@@ -103,16 +104,16 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x10c */
 	B	_rom_api_unimpl	/* slot 0x110 */
 	B	_rom_api_unimpl	/* slot 0x114 */
-	B	_rom_api_unimpl	/* slot 0x118 */
+	B	_rom_memcmp	/* slot 0x118 */
 	B	_rom_api_unimpl	/* slot 0x11c */
 	B	_rom_api_unimpl	/* slot 0x120 */
 	B	_rom_api_unimpl	/* slot 0x124 */
 	B	_rom_api_unimpl	/* slot 0x128 */
 	B	_rom_strlen	/* slot 0x12c */
 	B	_rom_api_unimpl	/* slot 0x130 */
-	B	_rom_api_unimpl	/* slot 0x134 */
+	B	_rom_strlcpy	/* slot 0x134 (hyp: bounded string copy) */
 	B	_rom_api_unimpl	/* slot 0x138 */
-	B	_rom_api_unimpl	/* slot 0x13c */
+	B	_rom_strncmp	/* slot 0x13c */
 	B	_rom_strncpy	/* slot 0x140 */
 	B	_rom_api_unimpl	/* slot 0x144 */
 	B	_rom_api_unimpl	/* slot 0x148 */
@@ -129,15 +130,15 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x174 */
 	B	_rom_snprintf	/* slot 0x178 */
 	B	_rom_api_unimpl	/* slot 0x17c */
-	B	_rom_api_unimpl	/* slot 0x180 */
+	B	_rom_sprintf	/* slot 0x180 */
 	B	_rom_vsnprintf	/* slot 0x184 */
 	B	_rom_api_unimpl	/* slot 0x188 */
 	B	_rom_api_unimpl	/* slot 0x18c */
 	B	_rom_api_unimpl	/* slot 0x190 */
-	B	_rom_api_unimpl	/* slot 0x194 */
-	B	_rom_api_unimpl	/* slot 0x198 */
-	B	_rom_api_unimpl	/* slot 0x19c */
-	B	_rom_api_unimpl	/* slot 0x1a0 */
+	B	_rom_get_be16	/* slot 0x194 */
+	B	_rom_get_be32	/* slot 0x198 */
+	B	_rom_put_be16	/* slot 0x19c (hyp) */
+	B	_rom_put_be32	/* slot 0x1a0 */
 	B	_rom_api_unimpl	/* slot 0x1a4 */
 	B	_rom_api_unimpl	/* slot 0x1a8 */
 	B	_rom_api_unimpl	/* slot 0x1ac */
@@ -188,7 +189,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x260 */
 	B	_rom_api_unimpl	/* slot 0x264 */
 	B	_rom_bus_addr	/* slot 0x268 (hyp: virt->bus addr) */
-	B	_rom_api_unimpl	/* slot 0x26c */
+	B	_rom_cache_range	/* slot 0x26c (hyp: cache flush/invalidate (ptr,len) around DMA) */
 	B	_rom_divsi3	/* slot 0x270 */
 	B	_rom_udivsi3	/* slot 0x274 */
 	B	_rom_modsi3	/* slot 0x278 */
@@ -216,7 +217,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x2d0 */
 	B	_rom_api_unimpl	/* slot 0x2d4 */
 	B	_rom_api_unimpl	/* slot 0x2d8 */
-	B	_rom_api_unimpl	/* slot 0x2dc */
+	B	_rom_bitmap_op	/* slot 0x2dc (hyp: bitmap test/write) */
 	B	_rom_api_unimpl	/* slot 0x2e0 */
 	B	_rom_api_unimpl	/* slot 0x2e4 */
 	B	_rom_api_unimpl	/* slot 0x2e8 */

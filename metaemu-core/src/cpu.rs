@@ -597,6 +597,18 @@ impl MetaCpu {
     /// Unmodelled MMIO read: last written value plus identified status bits.
     fn mmio_read(&self, a: u32) -> u32 {
         let v = self.mmio_regs.get(&a).copied().unwrap_or(0);
+        // META MMU linear table window 0x05000000..0x05FFFFFF: one 32-bit PTE
+        // per 4 KiB page; local tables at thread*0x200000, global table at
+        // +0x800000 (VA bit 31). The kernel's software walk (0x8002322C) and
+        // virt->phys (0x80031254, used by drivers to choose DMA vs bounce
+        // buffer) read PTEs here; bit 0 = valid. The emulator has no MMU, so
+        // an unwritten PTE reports an identity mapping for any backed page.
+        if (0x0500_0000..0x0600_0000).contains(&a) && !self.mmio_regs.contains_key(&a) {
+            let off = a - 0x0500_0000;
+            let va = if off >= 0x80_0000 { 0x8000_0000 | ((off - 0x80_0000) & 0x1F_FFFC) << 10 }
+                     else { (off & 0x1F_FFFC) << 10 };
+            return if self.memory.find_region(va).is_some() { va | 1 } else { 0 };
+        }
         match a {
             // 0x02047000 block: after setting enable bit 0x100 in +0x40 the driver
             // (0x8003A478) polls +0x44 bit 0. ASSUME: bit 0 = ready/done.

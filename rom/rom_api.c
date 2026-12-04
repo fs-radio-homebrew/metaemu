@@ -169,3 +169,116 @@ u32 rom_bus_addr(const void *p)
 {
 	return (u32)p;
 }
+
+/* Slot 0x26C - HYPOTHESIS: data-cache maintenance on [p, p+len) around a DMA
+ * transfer. Callers: SPIM driver after an RX transfer (0xB04CDDE0/0xB04CDE00,
+ * args = request buffer/length), inter-thread RPC 0x80034228/0x8003414C
+ * (message buffer, size). The emulator has no data cache: no-op. */
+void rom_cache_range(const void *p, u32 len)
+{
+	(void)p; (void)len;
+}
+
+/* ---- libc / helper slots identified from 0037 core call sites ---- */
+
+/* 0x0B0 strcmp. Caller 0xB050A564 compares a name against a global; 0 = match. */
+int rom_strcmp(const char *a, const char *b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+/* 0x0B8 strcpy(dst, src) -> dst. Caller 0xB04E096C (stack buffer, string). */
+char *rom_strcpy(char *dst, const char *src)
+{
+	char *d = dst;
+	while ((*d++ = *src++) != 0) ;
+	return dst;
+}
+
+/* 0x118 memcmp(a, b, n). Caller 0xB0375F54: 6-byte MAC address vs zero. */
+int rom_memcmp(const void *a, const void *b, u32 n)
+{
+	const unsigned char *p = a, *q = b;
+	for (; n; n--, p++, q++)
+		if (*p != *q) return (int)*p - (int)*q;
+	return 0;
+}
+
+/* 0x13C strncmp(a, b, n). Caller 0xB04E0BF0 table lookup by name (n = 16). */
+int rom_strncmp(const char *a, const char *b, u32 n)
+{
+	for (; n; n--, a++, b++) {
+		if (*a != *b) return (int)(unsigned char)*a - (int)(unsigned char)*b;
+		if (!*a) break;
+	}
+	return 0;
+}
+
+/* 0x180 sprintf(buf, fmt, ...). Caller 0xB050C4D0 with fmt "%hu". */
+int rom_sprintf(char *buf, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+	va_start(ap, fmt);
+	r = rom_vsnprintf(buf, 0x7fffffff, fmt, (u32 *)ap);
+	va_end(ap);
+	return r;
+}
+
+/* 0x198 p = get_be32(p, &out). HYPOTHESIS (byte order): caller 0xB04C4690
+ * unpacks an 8-byte record into two words with chained calls (record
+ * 00 00 00 00 00 00 00 01 -> 0, 1 reads naturally as big-endian). */
+const unsigned char *rom_get_be32(const unsigned char *p, u32 *out)
+{
+	*out = (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+	return p + 4;
+}
+
+/* 0x1A0 p = put_be32(p, v): writer counterpart of 0x198 (caller 0xB04C44A8). */
+unsigned char *rom_put_be32(unsigned char *p, u32 v)
+{
+	p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
+	return p + 4;
+}
+
+/* 0x2DC bit = bitmap_op(map, bit, op, val). HYPOTHESIS: op 1 = test bit
+ * (callers 0xB04C88E8/0xB04C6BB8 count/check set bits), op 0 = write bit to
+ * `val` (0xB04C6104/0xB04C6738). Used by the AT45 page store (528-byte pages).
+ * Bit order within a byte assumed LSB-first. Returns the bit's (old) value. */
+u32 rom_bitmap_op(unsigned char *map, u32 bit, u32 op, u32 val)
+{
+	unsigned char m = 1u << (bit & 7);
+	u32 old = (map[bit >> 3] & m) != 0;
+	if (op == 0) {
+		if (val) map[bit >> 3] |= m; else map[bit >> 3] &= ~m;
+	}
+	return old;
+}
+
+/* 0x194 p = get_be16(p, &out16): 16-bit sibling of 0x198 (caller 0xB04C5DB0,
+ * chained calls with u16 destinations 2 bytes apart). */
+const unsigned char *rom_get_be16(const unsigned char *p, unsigned short *out)
+{
+	*out = (unsigned short)(p[0] << 8 | p[1]);
+	return p + 2;
+}
+
+/* 0x19C p = put_be16(p, v): HYPOTHESIS by symmetry with 0x198/0x1A0. */
+unsigned char *rom_put_be16(unsigned char *p, u32 v)
+{
+	p[0] = v >> 8; p[1] = v;
+	return p + 2;
+}
+
+/* 0x134 copy string (dst, src, size) -> dst. HYPOTHESIS: bounded copy that
+ * always terminates (caller 0xB04C6A3C copies a 0x31-byte snprintf result).
+ * Never writes more than `size` bytes. */
+char *rom_strlcpy(char *dst, const char *src, u32 size)
+{
+	u32 i = 0;
+	if (!size) return dst;
+	for (; i + 1 < size && src[i]; i++) dst[i] = src[i];
+	dst[i] = 0;
+	return dst;
+}
