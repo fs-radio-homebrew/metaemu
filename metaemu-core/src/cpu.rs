@@ -441,6 +441,21 @@ impl MetaCpu {
     }
     /// Returns Some(new_pc) when the write targets the PC.
     pub fn wr(&mut self, unit: u32, no: u32, v: u32) -> Result<Option<u32>, String> {
+        // TXENABLE (CT.0) bit 0: start a hardware thread. Reached through
+        // T<n>UCTREG0 (0x0480n000) or the TXUXXRX port with the target thread
+        // selected as active. Only the 0 -> 1 edge on a stopped thread is
+        // modelled (stage3 starts T2 at the core entry this way).
+        if unit == U_CT && no & 31 == 0 {
+            let t = self.active_thread as usize;
+            let was = self.threads[t].running;
+            if env_on!("METAEMU_TRACE_MMIO") || env_on!("METAEMU_PROBE") {
+                eprintln!("[TXENABLE] T{} <- {:#x} (running={} pc={:#010x}) insn={}", t, v, was, self.threads[t].regs.pc, self.instruction_count);
+            }
+            if v & 1 != 0 && !was {
+                self.threads[t].running = true;
+                self.threads[t].halted = false;
+            }
+        }
         let n = (no & 31) as usize;
         let t = self.active_thread;
         let ic = self.instruction_count;

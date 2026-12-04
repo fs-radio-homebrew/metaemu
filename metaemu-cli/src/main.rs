@@ -528,6 +528,13 @@ fn print_regs(cpu: &MetaCpu) {    let r = cpu.active_regs_ref();
         let r = &t.regs;
         println!("  [T{}] pc={:08X} pcx={:08X} istat={} TXSTAT={:08X} TXMASK={:08X} TXSTATI={:08X} TXMASKI={:08X} TXTIMER={:08X} TXTIMERI={:08X} TXDIVTIME={:08X}",
             i, r.pc, r.pcx, r.istat as u8, r.tr[0], r.tr[1], r.tr[2], r.tr[3], r.ct[4], r.ct[13], r.ct[28]);
+        if i as u8 != cpu.active_thread {
+            for (name, u) in [("D0", &r.d0), ("D1", &r.d1), ("A0", &r.a0), ("A1", &r.a1)] {
+                print!("       {}:", name);
+                for k in 0..8 { print!(" {:08X}", u[k]); }
+                println!();
+            }
+        }
     }
     if let Some(f) = &cpu.last_fault {
         println!("  STOP at {:08X}: insn {:08X} - {}", f.pc, f.insn, f.what);
