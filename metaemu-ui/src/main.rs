@@ -486,54 +486,19 @@ fn main() -> anyhow::Result<()> {
     //   2. <exe_dir>/skin/   (next to the executable)
     //   3. <cwd>/skin/       (current working directory)
     let mut skin_id: Option<String> = None;
+    let mut no_skin = false;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         if a == "--skin" {
             skin_id = it.next().cloned();
+        } else if a == "--no-skin" {
+            no_skin = true;
         } else {
             positional.push(a.clone());
         }
     }
     let args: Vec<String> = std::iter::once(String::new()).chain(positional).collect();
-
-    // Resolve the skin id to its <id>.json metadata path.
-    let skin_path: Option<String> = match skin_id {
-        None => None,
-        Some(id) => {
-            let id = id.trim().replace('\\', "").replace('/', "");
-            // Candidate skin directories, in priority order.
-            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-            if let Ok(dir) = std::env::var("METAEMU_SKIN_DIR") {
-                dirs.push(std::path::PathBuf::from(dir));
-            }
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    dirs.push(parent.join("skin"));
-                }
-            }
-            if let Ok(cwd) = std::env::current_dir() {
-                dirs.push(cwd.join("skin"));
-            }
-
-            let mut found: Option<String> = None;
-            for dir in &dirs {
-                let json = dir.join(format!("{id}.json"));
-                if json.exists() {
-                    found = Some(json.to_string_lossy().into_owned());
-                    break;
-                }
-            }
-            if found.is_none() {
-                eprintln!(
-                    "Skin '{id}' not found. Searched for {id}.json in: {}",
-                    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
-                );
-                std::process::exit(1);
-            }
-            found
-        }
-    };
 
     // Determine boot mode from arguments
     let (boot_mode, path, scale) = if args.len() > 1 {
@@ -556,6 +521,16 @@ fn main() -> anyhow::Result<()> {
             (BootMode::RamImage, PathBuf::from("/home/eddi/Technisat DigitRadio 580/unpack/ram_0037/map.json"), 4)
         }
     };
+
+    // No --skin: auto-detect the customisation id from the firmware name
+    // stored in the flash dump (e.g. "ir-mmi-FS2026-0500-0037_V2.10.13...").
+    let (skin_id, skin_explicit) = match skin_id {
+        Some(id) => (Some(id), true),
+        None if boot_mode == BootMode::FlashDump && !no_skin => (detect_skin_id(&path), false),
+        None => (None, false),
+    };
+    let skin_path = resolve_skin(skin_id, skin_explicit);
+    let skin_path = if no_skin { None } else { skin_path };
 
     println!("metaemu-ui starting...");
     println!("  Mode: {:?}", boot_mode);
@@ -583,7 +558,8 @@ fn main() -> anyhow::Result<()> {
     println!("  Insert     - Encoder Press");
     println!("  Mouse wheel- Encoder");
     println!("  Mouse drag - Encoder");
-    println!("\nSkin mode:  --skin <image.png>   (overlay OLED on the reference photo)");
+    println!("\nSkin mode:  auto from firmware name @0x10800 (e.g. ...-0500-0037_... -> skin/0037.json)");
+    println!("            --skin <id>  force a skin    --no-skin  plain UI");
     println!("            METAEMU_SKIN_RECT=x0,y0,x1,y1  (display fractions 0..1)");
 
     let mut app = match boot_mode {
@@ -605,4 +581,70 @@ fn main() -> anyhow::Result<()> {
     println!("Final: {} instructions, {} cycles", st.cpu.instruction_count, st.cpu.cycle_count);
     if let Some(r) = st.cpu.probe_report() { eprint!("{}", r); }
     Ok(())
+}
+
+/// Flash offset of the firmware image name (".isu.bin" file name, NUL-terminated).
+const FW_NAME_OFFSET: u64 = 0x10800;
+
+/// Read the firmware name from the flash dump and extract the customisation
+/// id: "ir-mmi-FS2026-0500-0037_V2.10.13.EX65638-1A11.bin" -> "0037".
+fn detect_skin_id(flash: &std::path::Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(flash).ok()?;
+    f.seek(SeekFrom::Start(FW_NAME_OFFSET)).ok()?;
+    let mut buf = [0u8; 128];
+    let n = f.read(&mut buf).ok()?;
+    let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
+    let name = std::str::from_utf8(&buf[..end]).ok()?;
+    if !name.starts_with("ir-mmi-") { return None; }
+    // ir-mmi-<module>-<variant>-<custom>_V<version>
+    let head = name.split('_').next()?;
+    let id = head.rsplit('-').next()?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) { return None; }
+    println!("  Firmware: {name} -> skin '{id}'");
+    Some(id.to_string())
+}
+
+/// Resolve a skin id to its <id>.json metadata path. An explicitly requested
+/// skin that is missing is fatal; an auto-detected one just falls back to the
+/// plain UI.
+fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<String> {
+    // Resolve the skin id to its <id>.json metadata path.
+    match skin_id {
+        None => None,
+        Some(id) => {
+            let id = id.trim().replace('\\', "").replace('/', "");
+            // Candidate skin directories, in priority order.
+            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(dir) = std::env::var("METAEMU_SKIN_DIR") {
+                dirs.push(std::path::PathBuf::from(dir));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    dirs.push(parent.join("skin"));
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                dirs.push(cwd.join("skin"));
+            }
+
+            let mut found: Option<String> = None;
+            for dir in &dirs {
+                let json = dir.join(format!("{id}.json"));
+                if json.exists() {
+                    found = Some(json.to_string_lossy().into_owned());
+                    break;
+                }
+            }
+            if found.is_none() {
+                let searched = dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+                if explicit {
+                    eprintln!("Skin '{id}' not found. Searched for {id}.json in: {searched}");
+                    std::process::exit(1);
+                }
+                println!("  No skin for '{id}' ({id}.json not in: {searched}); plain UI");
+            }
+            found
+        }
+    }
 }

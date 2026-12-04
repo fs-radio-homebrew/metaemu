@@ -59,6 +59,11 @@ metaemu-ui.exe ../unpack/ram_0037/map.json 4
 metaemu-ui.exe "../dump/flash.bin" 4
 ```
 
+Skin selection (flash mode): the skin is auto-detected from the firmware name
+stored at flash offset `0x10800` (e.g. `ir-mmi-FS2026-0500-0037_V2.10.13...bin`
+-> `skin/0037.json`). If no matching skin exists the plain UI is used.
+`--skin <nnnn>` forces a skin, `--no-skin` disables it.
+
 ## GUI controls
 
 | Key | Action |
