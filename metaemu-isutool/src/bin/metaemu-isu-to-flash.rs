@@ -1,4 +1,4 @@
-//! isu_to_flash — synthesize a bootable AT45 (528-byte page) flash image from a
+//! metaemu-isu-to-flash — synthesize a bootable AT45 (528-byte page) flash image from a
 //! Frontier Silicon `.isu.bin` plus a *donor* flash dump that provides the
 //! bootloader (page 0 stub + stage2 / image A / image B block chain).
 //!
@@ -11,8 +11,8 @@
 //!   last 128 pages       FSMD (NVRAM)  — app region max 0x1CD6 pages (DFU limit)
 //! AT45 address = page << 10 | byte.
 //!
-//! Build: rustc -O isu_to_flash.rs
-//! Usage: isu_to_flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]
+//! Build: cargo build --release -p metaemu-isutool (or build_linux.sh / build_windows.sh)
+//! Usage: metaemu-isu-to-flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]
 use std::{env, fs, process::exit};
 
 const PAGE: usize = 528;
@@ -128,7 +128,7 @@ fn main() {
         i += 1;
     }
     if pos.len() != 2 || !["auto", "keep", "erase"].contains(&nvram.as_str()) {
-        eprintln!("Usage: isu_to_flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]");
+        eprintln!("Usage: metaemu-isu-to-flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]");
         exit(1);
     }
 
@@ -139,8 +139,11 @@ fn main() {
 
     // --- donor (step 1) ---
     let donor_path = donor.unwrap_or_else(|| {
-        let here = std::path::Path::new(&args[0]).parent().unwrap_or(std::path::Path::new(".")).join(DEFAULT_DONOR);
-        if here.exists() { here.to_string_lossy().into() } else { DEFAULT_DONOR.into() }
+        // search: cwd, ./dump, ./metaemu-isutool, ../dump, next to the executable
+        let exe_dir = std::path::Path::new(&args[0]).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+        [".", "dump", "metaemu-isutool", "../dump"].iter().map(std::path::PathBuf::from).chain([exe_dir])
+            .map(|d| d.join(DEFAULT_DONOR)).find(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| DEFAULT_DONOR.into())
     });
     let dn = fs::read(&donor_path).unwrap_or_else(|e| die(format!("donor {}: {} (use --donor)", donor_path, e)));
     let dn_pages = dn.len() / PAGE;

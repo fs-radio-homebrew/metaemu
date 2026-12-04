@@ -59,7 +59,7 @@ impl FsfsController {
     fn parse_fsh1(&mut self) {
         // The FSH1 filesystem follows the core on the next 0x4000-aligned flash
         // offset (0x234000 on the 0037 dump, 0x230000 for its .isu): take the
-        // last aligned "FSH1" so synthesized flashes (isu_to_flash) work too.
+        // last aligned "FSH1" so synthesized flashes (metaemu-isu-to-flash) work too.
         let fsh1_phys = (0x60000..self.flash_data.len().saturating_sub(4)).step_by(0x4000)
             .filter(|&o| &self.flash_data[o..o + 4] == b"FSH1").last().unwrap_or(0x234000);
         let data = &self.flash_data[fsh1_phys.min(self.flash_data.len())..];

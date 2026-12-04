@@ -168,6 +168,10 @@ echo ""
 echo "Building metaemu-skinmap..."
 cargo build --target "$TARGET" $BUILD_FLAG -p metaemu-skinmap 2>&1 | tail -30
 
+echo ""
+echo "Building metaemu-isutool (metaemu-isu-to-flash, metaemu-isu-to-sap,)..."
+cargo build --target "$TARGET" $BUILD_FLAG -p metaemu-isutool 2>&1 | tail -30
+
 BUILD_DIR="$PROJECT_DIR/target/$TARGET"
 if [[ "$MODE" == "release" ]]; then
     BUILD_DIR="$BUILD_DIR/release"
@@ -192,6 +196,9 @@ mkdir -p "$DIST_DIR"
 cp "$BUILD_DIR"/metaemu-cli.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$BUILD_DIR"/metaemu-ui.exe "$DIST_DIR"/ 2>/dev/null || true
 cp "$BUILD_DIR"/metaemu-skinmap.exe "$DIST_DIR"/ 2>/dev/null || true
+for _t in metaemu-isu-to-flash metaemu-isu-to-sap; do
+    cp "$BUILD_DIR/$_t.exe" "$DIST_DIR"/ 2>/dev/null || true
+done
 cp "$SDL3_DIR/lib/SDL3.dll" "$DIST_DIR"/ 2>/dev/null || true
 # Copy SDL3_image.dll if exists
 cp "$SDL3_IMAGE_DIR/bin/SDL3_image.dll" "$DIST_DIR"/ 2>/dev/null || true

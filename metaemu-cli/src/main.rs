@@ -301,7 +301,7 @@ fn run_flash(
                         let flat = de_page_at45(&fs::read(flash_path).unwrap_or_default());
                         // A *.sap.bin output requests the ISU -> SAP transform
                         // (strip the 0x7C-byte ISU header, append the stored MD5),
-                        // i.e. exactly what metaemu-isutool/isu_to_sap produces.
+                        // i.e. exactly what metaemu-isu-to-sap produces.
                         let sap = upload_output.as_ref()
                             .map(|p| p.to_string_lossy().to_lowercase().ends_with("sap.bin"))
                             .unwrap_or(false);
@@ -540,7 +540,7 @@ fn print_regs(cpu: &MetaCpu) {    let r = cpu.active_regs_ref();
 /// Convert a raw AT45DB 528-byte-page dump into a flat firmware image by
 /// stripping the 8-byte block trailer (next pointer + flags + CRC16) that
 /// follows every 120 data bytes. This is the layout imageA exposes for a DFU
-/// upload, and matches the flat binary produced by `metaemu-isutool/isu_to_sap`.
+/// upload, and matches the flat binary produced by `metaemu-isu-to-sap`.
 fn de_page_at45(raw: &[u8]) -> Vec<u8> {
     const PAGE: usize = 528;
     const DATA: usize = 120;
@@ -551,7 +551,7 @@ fn de_page_at45(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// ISU -> SAP transform (same as metaemu-isutool/isu_to_sap): drop the 0x7C-byte
+/// ISU -> SAP transform (same as metaemu-isu-to-sap): drop the 0x7C-byte
 /// ISU header and append the 4-byte MD5 stored at 0x6C.
 fn isu_to_sap(isu: &[u8]) -> Vec<u8> {
     if isu.len() < 124 { return isu.to_vec(); }

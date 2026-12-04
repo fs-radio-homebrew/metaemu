@@ -1,4 +1,4 @@
-//! isu_to_sap — convert a Frontier Silicon `.isu.bin` into the `.sap.bin`
+//! metaemu-isu-to-sap — convert a Frontier Silicon `.isu.bin` into the `.sap.bin`
 //! image accepted by the DFU bootloader / web upload.
 //!
 //! `.isu.bin` layout (FS2026, verified on 0037 V2.10.13):
@@ -9,7 +9,7 @@
 //!   H..end     `.sap.bin` (starts with 05 00 10 00 ...)
 //!
 //! So `sap = isu[H..]` and MD5(sap) must equal isu[H-16..H].
-//! Build: rustc -O isu_to_sap.rs   Usage: isu_to_sap in.isu.bin out.sap.bin
+//! Build: cargo build -p metaemu-isutool   Usage: metaemu-isu-to-sap in.isu.bin out.sap.bin
 use std::{env, fs, process::exit};
 
 /// `.sap.bin` signature: first record header of the application image.
@@ -51,7 +51,7 @@ fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{:02x}", x)).collect() }
 
 fn main() {
     let a: Vec<String> = env::args().collect();
-    if a.len() != 3 { eprintln!("Usage: isu_to_sap input.isu.bin output.sap.bin"); exit(1); }
+    if a.len() != 3 { eprintln!("Usage: metaemu-isu-to-sap input.isu.bin output.sap.bin"); exit(1); }
     let d = fs::read(&a[1]).unwrap_or_else(|e| { eprintln!("read {}: {}", a[1], e); exit(1) });
     if d.len() < 8 { eprintln!("input too small"); exit(1); }
     let h = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;

@@ -119,7 +119,7 @@ pub fn check_sap(img: &[u8]) -> Result<()> {
     if img.len() >= 8 {
         let h = u32::from_le_bytes([img[4], img[5], img[6], img[7]]) as usize;
         if (24..0x400).contains(&h) && h + 4 <= img.len() && img[h..h + 4] == SAP_MAGIC {
-            bail!("this is an .isu.bin (header {:#x} bytes): convert it first with metaemu-isutool/isu_to_sap", h);
+            bail!("this is an .isu.bin (header {:#x} bytes): convert it first with metaemu-isu-to-sap", h);
         }
     }
     if img.len() < 4 || img[..4] != SAP_MAGIC {

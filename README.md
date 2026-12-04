@@ -212,7 +212,7 @@ The emulator will:
 The uploaded image is the flat firmware as imageA would expose it. If the output
 file name ends in `sap.bin`, the ISU -> SAP transform is applied (strip the
 0x7C-byte ISU header, append the stored MD5) — the same output as
-`metaemu-isutool/isu_to_sap`. Use a plain `.bin` name for the raw de-paged image.
+`metaemu-isu-to-sap`. Use a plain `.bin` name for the raw de-paged image.
 
 ### DFU Protocol Note
 **Important**: the DFU naming is counterintuitive — it is from the host's

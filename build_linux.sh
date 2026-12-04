@@ -1,5 +1,5 @@
 #!/bin/bash
-# Native Linux release build of metaemu (core, cli, ui, skinmap).
+# Native Linux release build of metaemu (core, cli, ui, skinmap, isutool).
 # Usage: ./build_linux.sh [clean|release|debug]
 
 set -e
@@ -47,7 +47,7 @@ fi
 
 # --- build ------------------------------------------------------------------
 cd "$PROJECT_DIR"
-for pkg in metaemu-core metaemu-cli metaemu-ui metaemu-skinmap; do
+for pkg in metaemu-core metaemu-cli metaemu-ui metaemu-skinmap metaemu-isutool; do
     echo ""
     echo "Building $pkg..."
     cargo build $BUILD_FLAG -p "$pkg" 2>&1 | tail -20
@@ -62,7 +62,7 @@ fi
 
 DIST_DIR="$PROJECT_DIR/dist/linux-$MODE"
 mkdir -p "$DIST_DIR"
-for bin in metaemu-cli metaemu-ui metaemu-skinmap; do
+for bin in metaemu-cli metaemu-ui metaemu-skinmap metaemu-isu-to-flash metaemu-isu-to-sap; do
     cp "$BUILD_DIR/$bin" "$DIST_DIR"/ 2>/dev/null || true
 done
 

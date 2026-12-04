@@ -1,0 +1,13 @@
+[package]
+name = "metaemu-isutool"
+version = "0.1.0"
+edition = "2021"
+description = "ISU/SAP/flash conversion tools for metaemu (no dependencies)"
+
+[[bin]]
+name = "metaemu-isu-to-flash"
+path = "src/bin/metaemu-isu-to-flash.rs"
+
+[[bin]]
+name = "metaemu-isu-to-sap"
+path = "src/bin/metaemu-isu-to-sap.rs"

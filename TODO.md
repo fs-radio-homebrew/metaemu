@@ -125,7 +125,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       `/tmp/metaemu_usb_dfu/firmware.dfu` (~1.1 MB).
 - [x] Upload (radio→host): legge la flash de-pagata (record AT45 528 B =
       120 dati + 8 trailer); output `.sap.bin` con trasformazione ISU→SAP
-      (come `metaemu-isutool/isu_to_sap`).
+      (come `metaemu-isu-to-sap`).
 - [x] ROM: stub `rom_kapi_*` per i thunk `0x8001xxxx` chiamati da imageA
       (vettori in SRAM, non ROM: la tabella `0x80010xxx` non è mai installata).
 - [ ] Completare il manifest DFU (il firmware imageA va in fault sul `RTH` a 0
@@ -145,7 +145,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 # extra
 
 - [x] crare tool per convertire un immagine isu in dump flash (`metaemu-isutool`)
-- [x] `isu_to_flash` generico: donor bootloader, base app dall'ISU (patch page 0 + CRC), nome a 0x10800, NVRAM auto/keep/erase, raddoppio a 16384 pagine, validazione CRC boot script. 0286 da ISU → core EXEC + MEOS. `fsfs.rs` cerca FSH1 su confini 0x4000, `at45_slave` indirizza 14 bit di pagina.
+- [x] `metaemu-isu-to-flash` generico: donor bootloader, base app dall'ISU (patch page 0 + CRC), nome a 0x10800, NVRAM auto/keep/erase, raddoppio a 16384 pagine, validazione CRC boot script. 0286 da ISU → core EXEC + MEOS. `fsfs.rs` cerca FSH1 su confini 0x4000, `at45_slave` indirizza 14 bit di pagina.
 - [ ] emulate networking to host (wifi)
 - [ ] emulate enetworking to host (eth)
 

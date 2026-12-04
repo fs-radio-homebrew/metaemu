@@ -1,8 +1,11 @@
 # metaemu-isutool
 
-## isu_to_flash — flash AT45 sintetica da `.isu.bin` (radio senza dump completo)
+Compilati da `build_linux.sh` / `build_windows.sh` (o `cargo build --release -p metaemu-isutool`):
+`metaemu-isu-to-flash`, `metaemu-isu-to-sap`.
 
-    isu_to_flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]
+## metaemu-isu-to-flash — flash AT45 sintetica da `.isu.bin` (radio senza dump completo)
+
+    metaemu-isu-to-flash <in.isu.bin> <out.bin> [--donor dump.bin] [--nvram auto|keep|erase] [--pages N]
 
 1. **Donor**: dal dump donatore copia page 0 (header 16 B, CRC residuo 0x1D0F) e le
    pagine della block chain da AT45 0x60000 (stage2 + imageA + imageB). Usare un
@@ -25,4 +28,4 @@ Testato: tutti i 145 `.isu` FS2026-0500 in `frontier-silicon-firmwares` (0289 �
 16384 pagine). FS2026-0200 / FS2028 / FS2340 vengono rifiutati (altro layout).
 0286 V2.11.12 avviato in metaemu fino a core EXEC + MEOS.
 
-## isu_to_sap — `.isu.bin` → `.sap.bin` (DFU/web upload)
+## metaemu-isu-to-sap — `.isu.bin` → `.sap.bin` (DFU/web upload)

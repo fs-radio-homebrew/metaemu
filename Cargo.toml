@@ -5,6 +5,7 @@ members = [
     "metaemu-ui",
     "metaemu-cli",
     "metaemu-skinmap",
+    "metaemu-isutool",
     "xtask",
 ]
 
