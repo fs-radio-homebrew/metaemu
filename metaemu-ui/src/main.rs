@@ -710,9 +710,12 @@ CONTROLS
   F9 audio test tone (440 Hz)   F10 audio mute
 
 KEYBOARD -> FRONT PANEL
-  F1-F5 presets 1-5   M menu   I info   Backspace back   Arrows navigate
-  Enter/Space select   +/- volume   PgUp/PgDn encoder CW/CCW   Insert encoder press
-  Mouse wheel / drag: encoder
+  0037 Roberts (kernel key scanner, sdk/docs/INPUT_SEARCH.md):
+  Up/Down (or Right/Left, mouse wheel)  tuning encoder (encoder 0)
+  PgUp/PgDn or +/-                      volume up/down (encoder 1)
+  Enter = Select   Tab = Mode   Backspace = Menu
+  Raw ladder keys: 1..9 = ch1 index 0..8 (1 Mode, 2 Menu, 4 Select),
+                   Z X C V B N M , . = ch2 index 0..8 (not mapped yet)
 
 ENVIRONMENT VARIABLES
  Boot / hardware
@@ -778,8 +781,8 @@ enum PanelKey { Ladder, Encoder }
 
 /// Raw front-panel mapping (0037 kernel scanner, see
 /// sdk/docs/INPUT_SEARCH.md): 1..9 = ladder ch1 index 0..8, Z X C V B N M , .
-/// = ladder ch2 index 0..8, Left/Right = encoder 0, PageDown/PageUp =
-/// encoder 1, mouse wheel = encoder 0. Returns (kind, channel/encoder, index/step).
+/// = ladder ch2 index 0..8, arrows / mouse wheel = encoder 0 (tuning),
+/// PgUp/PgDn/+/- = encoder 1 (volume), Enter/Tab/Backspace = Select/Mode/Menu. Returns (kind, channel/encoder, index/step).
 fn panel_key(k: Keycode) -> Option<(PanelKey, usize, i32)> {
     use Keycode::*;
     let ch1 = [Kp1, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8, Kp9];
@@ -787,11 +790,16 @@ fn panel_key(k: Keycode) -> Option<(PanelKey, usize, i32)> {
     let ch2 = [Z, X, C, V, B, N, M, Comma, Period];
     if let Some(i) = ch1b.iter().position(|&x| x == k).or_else(|| ch1.iter().position(|&x| x == k)) { return Some((PanelKey::Ladder, 1, i as i32)); }
     if let Some(i) = ch2.iter().position(|&x| x == k) { return Some((PanelKey::Ladder, 2, i as i32)); }
+    // Verified on 0037: encoder 0 +1 = up, -1 = down; encoder 1 +1 = volume
+    // down, -1 = volume up; ch1 index 0 = Mode, 1 = Menu, 3 = Select.
     match k {
-        Right => Some((PanelKey::Encoder, 0, 1)),
-        Left => Some((PanelKey::Encoder, 0, -1)),
-        PageUp => Some((PanelKey::Encoder, 1, 1)),
-        PageDown => Some((PanelKey::Encoder, 1, -1)),
+        Right | Up => Some((PanelKey::Encoder, 0, 1)),
+        Left | Down => Some((PanelKey::Encoder, 0, -1)),
+        PageUp | Plus | Equals | KpPlus => Some((PanelKey::Encoder, 1, -1)),
+        PageDown | Minus | KpMinus => Some((PanelKey::Encoder, 1, 1)),
+        Return | KpEnter => Some((PanelKey::Ladder, 1, 3)),
+        Tab => Some((PanelKey::Ladder, 1, 0)),
+        Backspace => Some((PanelKey::Ladder, 1, 1)),
         _ => None,
     }
 }
