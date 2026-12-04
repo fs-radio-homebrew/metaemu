@@ -125,7 +125,7 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_DUMP_MEM=<addr>:<len>:<file>[,...]` - Dump memory to files at exit (hex addr/len), e.g. code written to core memory `0x8001xxxx` or the core in DDR
 - `METAEMU_TRACE_INSN=1` - Trace every instruction with disassembly
 - `METAEMU_TRACE_FROM=<n>` - Trace instructions only from instruction count n
-- `METAEMU_CALLWATCH=<hex>[,<hex>...]` - Log every entry to these PCs with caller (D1RtP) and first arguments
+- `METAEMU_CALLWATCH=<hex>[,<hex>...]` - Log entries (`[CALL]`) and returns (`[RET]`) of these functions with caller, arguments and return value; at exit list the calls that never returned (blocked waits). `METAEMU_CALLWATCH_QUIET=1` keeps only the final report
 - `METAEMU_TRACE_SCB=1`, `METAEMU_TRACE_BLK02062=1` - Log accesses to the SCB/I2C port 0 and DesignWare MMC models
 - `METAEMU_WAKEUP_HLE=1` - Re-enable the legacy kernel-call completion shortcut on writes to 0x04000100 (off by default)
 - `METAEMU_TRACE_PREEMPT=1` - Log timer preemption thread switches (`[PREEMPT]`)

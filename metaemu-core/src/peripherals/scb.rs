@@ -11,8 +11,8 @@
 //!                0,1,3,5,6,7,8,9,10,11 (modelled as clear-on-read)
 //!   +0x6C bit0 start / flush, +0x70 bit0 busy, +0x78 RX FIFO level
 //! Model: a 0->1 edge of +0x6C bit0 completes the transfer at once (slave ACK,
-//! no data) and raises status bit 0x80 (handler path 0x8003AEF0 = transfer
-//! done). Writing +0x6C = 0 (end of a flush) clears the status.
+//! no data) and raises status bit 0x200 (handler -> 0x8003AF90 -> completion
+//! callback). Writing +0x6C = 0 (end of a flush) clears the status.
 //! Semantics are a hypothesis; METAEMU_TRACE_SCB=1 logs every access.
 
 use std::collections::VecDeque;
@@ -23,8 +23,11 @@ pub const SCB0_BASE: u32 = 0x0204_5400;
 /// System IRQ controller line (HW line = logical IRQ + 4; logical 5 -> line 9).
 pub const SCB0_IRQ: u32 = 9;
 
-/// Status bit raised when a transfer completes (handler -> 0x8003AEF0).
-const ST_DONE: u32 = 0x80;
+/// Status bit raised when a transfer completes. The master transfer path
+/// (0x8003B784) enables 0x58 | 0x200; handler bit 0x200 -> 0x8003AF90(0x200)
+/// -> completion callback ctx+12 / ctx+20 (upper layer 0xB00BDB44 posts the
+/// waiting semaphore). Bit 0x80 (-> 0x8003AEF0) is a different event.
+const ST_DONE: u32 = 0x200;
 
 pub struct Scb {
     base: u32,
@@ -76,6 +79,16 @@ impl Peripheral for Scb {
         if let Some(r) = self.regs.get_mut(off as usize / 4) { *r = val; }
         match off {
             0x2C => self.status &= !val, // assume write-1-to-clear
+            // The driver chains transfers without toggling +0x6C (it stays 1):
+            // it programs count/address and re-enables 0x200 in the mask.
+            // Treat a 0 -> 1 edge of mask bit 0x200 as the next transfer start.
+            0x30 if old & ST_DONE == 0 && val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 => {
+                self.status |= ST_DONE;
+                if self.trace {
+                    eprintln!("[SCB] start (mask): count={} addr={:#x} -> done",
+                        (self.regs[0x38 / 4] & 0xFF) + 1, self.regs[0x3C / 4] & 0xFF);
+                }
+            }
             0x6C => {
                 if old & 1 == 0 && val & 1 != 0 {
                     // Start: complete immediately (ACK, no data).

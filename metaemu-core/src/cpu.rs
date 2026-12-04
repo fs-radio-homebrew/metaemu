@@ -158,6 +158,10 @@ pub enum ExceptionKind { IllegalInstruction, MemoryFault, DivideByZero, Debug }
 #[derive(Debug, Clone, Default)]
 pub struct Fault { pub pc: u32, pub insn: u32, pub what: String }
 
+/// A METAEMU_CALLWATCH entry that has not returned yet.
+#[derive(Debug, Clone)]
+pub struct PendingCall { pub thread: u8, pub func: u32, pub ret: u32, pub sp: u32, pub args: [u32; 5], pub insn: u64 }
+
 /// Per-address statistics collected by METAEMU_PROBE.
 #[derive(Debug, Clone, Default)]
 pub struct ProbeStat {
@@ -229,6 +233,8 @@ pub struct MetaCpu {
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
     /// TXUXXRXDT (0x0480FFF0) / TXUXXRXRQ (0x0480FFF8): any-thread register port.
     pub uxx_dt: u32,
+    /// METAEMU_CALLWATCH: entries still waiting for their return.
+    pub call_pending: Vec<PendingCall>,
     pub uxx_rq: u32,
 }
 
@@ -404,6 +410,7 @@ impl MetaCpu {
             rom_trace: Vec::new(),
 
             uxx_dt: 0,
+            call_pending: Vec::new(),
             uxx_rq: 0x8000_0000,
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
@@ -554,6 +561,16 @@ impl MetaCpu {
         }
     }
     fn is_io(addr: u32) -> bool { addr < 0x8000_0000 }
+    /// METAEMU_CALLWATCH report: calls that never returned (blocked waiters).
+    pub fn callwatch_report(&self) -> Option<String> {
+        if std::env::var_os("METAEMU_CALLWATCH").is_none() { return None; }
+        let mut out = format!("=== CALLWATCH: {} calls not returned ===\n", self.call_pending.len());
+        for c in &self.call_pending {
+            out += &format!("  T{} {:08x} from {:08x} sp={:08x} args {:08x} {:08x} {:08x} {:08x} {:08x}  since insn {}\n",
+                c.thread, c.func, c.ret, c.sp, c.args[0], c.args[1], c.args[2], c.args[3], c.args[4], c.insn);
+        }
+        Some(out)
+    }
     /// METAEMU_PROBE report: unmodelled I/O grouped by 4 KiB block, hottest first.
     pub fn probe_report(&self) -> Option<String> {
         let p = self.probe.as_ref()?;
@@ -851,9 +868,25 @@ impl MetaCpu {
             static CW: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
             let cw = CW.get_or_init(|| std::env::var("METAEMU_CALLWATCH").ok().map(|v| v.split(',')
                 .filter_map(|x| u32::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default());
+            if !self.call_pending.is_empty() {
+                let sp = self.active_regs_ref().a0[0];
+                if let Some(i) = self.call_pending.iter().position(|c| c.thread == t as u8 && c.ret == pc && c.sp == sp) {
+                    let c = self.call_pending.swap_remove(i);
+                    let r = self.active_regs_ref();
+                    if !env_on!("METAEMU_CALLWATCH_QUIET") {
+                        eprintln!("[RET]  T{} {:08x} -> {:08x} (obj {:08x}, {} insns) insn={}", t, c.func, r.d0[0], c.args[0], self.instruction_count - c.insn, self.instruction_count);
+                    }
+                }
+            }
             if !cw.is_empty() && cw.contains(&pc) {
                 let r = self.active_regs_ref();
-                eprintln!("[CALL] T{} {:08x} from {:08x} args {:08x} {:08x} {:08x} insn={}", t, pc, r.d1[4], r.d1[1], r.d0[2], r.d1[3], self.instruction_count);
+                // ABI: D1Ar1=D1.3, D0Ar2=D0.3, D1Ar3=D1.2, D0Ar4=D0.2, D1Ar5=D1.1
+                let args = [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1]];
+                let (ret, sp) = (r.d1[4], r.a0[0]);
+                if !env_on!("METAEMU_CALLWATCH_QUIET") {
+                    eprintln!("[CALL] T{} {:08x} from {:08x} args {:08x} {:08x} {:08x} {:08x} {:08x} sp={:08x} insn={}", t, pc, ret, args[0], args[1], args[2], args[3], args[4], sp, self.instruction_count);
+                }
+                self.call_pending.push(PendingCall { thread: t as u8, func: pc, ret, sp, args, insn: self.instruction_count });
             }
         }
         let trace_from = {

@@ -19,7 +19,8 @@ prima si chiamava `ImageA`).
 | 61.34M | driver SCB/I2C porta 0 (`0x02045400`) configurato come slave (indirizzo 2) | modellato (`scb.rs`), non bloccante |
 | 61.48M | task applicativi su T2 (mailbox con timeout 1 s, polling ADC) | |
 | 61.62M | init host SD **DesignWare MMC** `0x02062000` | modellato (`blk02062.rs`); poi in attesa |
-| >61.7M | nessun hardware nuovo; tempo simulato > 500 s | **blocco attuale**, causa da trovare |
+| 61.34M | task su T0 avvia trasferimenti I2C (master, maschera `0x258`) e aspetta il semaforo | sbloccato: fine trasferimento = bit di stato `0x200` |
+| >61.6M | T0 → `thread_create` → slot ROM `0x280` non implementato | **blocco attuale** |
 
 Dopo 61.5M non vengono più toccati indirizzi hardware nuovi (`METAEMU_PROBE`):
 i thread restano nell'idle TBI (`0x80022808`) in attesa di eventi.
@@ -121,3 +122,39 @@ sembra un lock hardware), `0x02028000..28` (stage3, solo scritture: clock?),
 Strumento aggiunto: `METAEMU_CALLWATCH=addr[,addr]` logga gli ingressi a quegli
 indirizzi con chiamante e argomenti (utile per le primitive di attesa MEOS:
 0037 `0x80020D68` = attesa su coda/mailbox).
+
+## Attese MEOS (METAEMU_CALLWATCH con ritorni)
+
+Primitive bloccanti del kernel 0037 (tutte con il controllo `TXMASKI & 0xFFFB`
+"non in ISR" e il timer di timeout `0x80021BB4`, callback `0x80021B38`):
+`0x8001FD78`, `0x8001FF04` (pausa/hibernate, timeout in tick), `0x80020D68` e
+`0x8002100C` (attesa su coda/mailbox: obj, timeout), `0x80021358`,
+`0x80021768` (semaforo: obj, n, timeout).
+
+```
+METAEMU_CALLWATCH_QUIET=1 \
+METAEMU_CALLWATCH=8001fd78,8001ff04,80020d68,8002100c,80021358,80021768 \
+  metaemu-cli run-flash-rom -f <dump> -m 300000000
+```
+A fine run `=== CALLWATCH: N calls not returned ===` elenca le attese aperte
+(thread, chiamante, stack, argomenti, da quale istruzione). Il ritorno è
+riconosciuto quando il thread torna all'indirizzo di ritorno con lo stesso
+stack pointer (distingue i task software sullo stesso thread hardware).
+
+Risultato che ha individuato il blocco I2C: `T0 0x80021768 from 0xB00BDFFC
+args 0xB0277BD0 1 -1` = il driver I2C di livello superiore (`0xB00BDE8C`)
+aspetta il semaforo di fine trasferimento. Nel modello SCB il completamento è
+il bit `0x200` (handler → `0x8003AF90(0x200)` → callback `ctx+12/+20` →
+`0xB00BDB44` sblocca il semaforo); i trasferimenti concatenati non riscrivono
+`+0x6C` ma riabilitano `0x200` nella maschera `+0x30`.
+
+## Prossimo: slot ROM `0x280` (creazione contesto thread)
+
+Chiamato da `0x80024700` (← `0x800344DC`, che nel 0286 corrisponde a
+`thread_create + 0x724`) e da altri 9 punti in `0x80023xxx..0x80024xxx`.
+Argomenti: `D1Ar1 = 0`, `D0Ar2 = [ctx+16]`, `D1Ar3 = [ctx+12]`,
+`D0Ar4 = (x & 0xFD000100) + 0x1201` (`0x1201` = TBICTX XEXT|XAXX|CRIT), `D1Ar5 = 0`,
+più 4 word sullo stack. Ritorna un puntatore `r` (0 = errore); il chiamante
+salva `r-0x20` oppure `r-0x90` in `ctx+20`. Ruolo probabile simile a
+`__TBISwitchInit` (contesto iniziale di un soft thread), firma da ricostruire.
+Altri slot ROM già vicini: `0x284` `__TBICtxRestore`, `0x288` `__TBICtxSave`.
