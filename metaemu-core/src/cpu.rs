@@ -425,6 +425,9 @@ impl MetaCpu {
             U_D0 => r.d0[n], U_D1 => r.d1[n],
             U_A0 => if n == 16 { r.pc } else { r.a0[n] },
             U_A1 => if n == 16 { r.pc } else { r.a1[n] },
+            // TXENABLE bits 10:8 = hardware thread number (read-only). MEOS derives
+            // each thread's own T<n>KICKI address from it (0x80022458).
+            U_CT if n == 0 => (r.ct[0] & !0x700) | ((self.active_thread as u32 & 7) << 8),
             U_CT if n == 2 => (r.ct[2] & !0x1_0000) | (r.istat as u32) << 16,
             U_CT => r.ct[n],
             // Reading PC yields the address of the next instruction: this is what
@@ -800,7 +803,11 @@ impl MetaCpu {
             }
         };
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
-        if env_on!("METAEMU_TRACE_INSN") {
+        let trace_from = {
+            static TF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            *TF.get_or_init(|| std::env::var("METAEMU_TRACE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX))
+        };
+        if env_on!("METAEMU_TRACE_INSN") || self.instruction_count >= trace_from {
             let tmpl = self.decode.get(insn);
             let mnemonic = tmpl.map(|t| t.name).unwrap_or("?");
             let args = tmpl.map(|t| Self::disasm_args(t, insn, pc)).unwrap_or_default();
