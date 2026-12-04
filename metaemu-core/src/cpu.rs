@@ -1978,4 +1978,23 @@ impl MetaCpu {
         debug!("Boot stage: {:?}", stage);
     }
     pub fn get_boot_log(&self) -> &[String] { &self.boot_log }
+
+    /// Current AT45 flash contents, including the firmware's writes (NVRAM, FSMD, DFU).
+    pub fn flash_contents(&self) -> Option<Vec<u8>> {
+        let p = self.memory.get_peripheral(0x0200_1000)?;
+        let fsb = p.lock().unwrap().fsb()?;
+        let data = fsb.lock().unwrap().at45_data();
+        data
+    }
+
+    /// Write the current flash to `path` if it differs from the file there.
+    /// Atomic (temp file + rename). Returns Ok(true) if the file was written.
+    pub fn save_flash(&self, path: &std::path::Path) -> anyhow::Result<bool> {
+        let Some(data) = self.flash_contents() else { return Ok(false) };
+        if std::fs::read(path).map(|old| old == data).unwrap_or(false) { return Ok(false); }
+        let tmp = path.with_extension("tmp-save");
+        std::fs::write(&tmp, &data)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(true)
+    }
 }

@@ -91,6 +91,10 @@ enum Commands {
 
         #[arg(long)]
         dump_regs: bool,
+
+        /// Save the flash (with the firmware's writes) to FILE at exit (default: volatile)
+        #[arg(long, value_name = "FILE")]
+        save_flash: Option<PathBuf>,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -144,8 +148,8 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs } => {
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs)
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash } => {
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -404,6 +408,7 @@ fn run_flash_rom(
     step: bool,
     breakpoints: Vec<u32>,
     dump_regs: bool,
+    save_flash: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -486,6 +491,10 @@ Final state (after {} instructions):", executed);
         eprintln!("writes at {:08x}: {}", pc, log.len());
         let mut last = 0u64;
         for &(n, a, v) in log.iter().take(40) { eprintln!("  +{} insns [{:08x}] <- {:08x}", n - last, a, v); last = n; }
+    }
+
+    if let Some(out) = save_flash {
+        if cpu.save_flash(&out)? { println!("flash saved to {}", out.display()); } else { println!("flash unchanged, {} not written", out.display()); }
     }
 
     Ok(())

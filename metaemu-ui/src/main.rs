@@ -557,6 +557,8 @@ fn main() -> anyhow::Result<()> {
     //   3. <cwd>/skin/       (current working directory)
     let mut skin_id: Option<String> = None;
     let mut no_skin = false;
+    let mut volatile = false;
+    let mut save_to: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
@@ -570,6 +572,10 @@ fn main() -> anyhow::Result<()> {
         } else if a == "--dfu" {
             // Hold the model's DFU key combination at power-on (ADC ch1/ch2).
             std::env::set_var("METAEMU_BOOT_KEYS", "dfu");
+        } else if a == "--volatile" {
+            volatile = true;
+        } else if a == "--save-flash" {
+            save_to = it.next().map(PathBuf::from);
         } else if a == "--dfu-strap" {
             // Emulator shortcut: boot image A directly via the boot straps.
             std::env::set_var("METAEMU_BOOT_IMAGE", "A");
@@ -639,6 +645,19 @@ fn main() -> anyhow::Result<()> {
     println!("  Mouse drag - Encoder");
     println!("\nRun with --help for options and environment variables.");
 
+    // Flash persistence: by default the flash dump is rewritten at exit with the
+    // firmware's writes (settings/NVRAM), like a real radio. --volatile discards
+    // them, --save-flash FILE writes them to another file instead.
+    let flash_save_path = match boot_mode {
+        BootMode::FlashDump if !volatile => Some(save_to.clone().unwrap_or_else(|| path.clone())),
+        _ => None,
+    };
+    match &flash_save_path {
+        Some(p) => println!("  Flash: persistent (saved at exit to {})", p.display()),
+        None if boot_mode == BootMode::FlashDump => println!("  Flash: volatile (writes discarded at exit)"),
+        None => {}
+    }
+
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
         BootMode::FlashDump => {
@@ -653,6 +672,14 @@ fn main() -> anyhow::Result<()> {
     if let Some(h) = app.emu_thread.take() { let _ = h.join(); }
     res?;
     let st = lock_emu(&app.emu);
+
+    if let Some(p) = &flash_save_path {
+        match st.cpu.save_flash(p) {
+            Ok(true) => println!("Flash saved to {}", p.display()),
+            Ok(false) => println!("Flash unchanged, not saved"),
+            Err(e) => eprintln!("Flash save to {} failed: {}", p.display(), e),
+        }
+    }
 
     println!("\nEmulator stopped.");
     println!("Final: {} instructions, {} cycles", st.cpu.instruction_count, st.cpu.cycle_count);
@@ -750,6 +777,10 @@ OPTIONS
                 then stores boot mode 0x10, soft-resets the SoC and stage2 starts
                 image A ("Waiting for PC wizard..."). Same as METAEMU_BOOT_KEYS=dfu.
   --dfu-strap   emulator shortcut: start image A directly (METAEMU_BOOT_IMAGE=A)
+  --volatile    do not save the flash at exit (firmware writes are discarded)
+  --save-flash <file>  save the flash at exit to <file> instead of the input dump
+                Default: the flash dump is updated at exit (only if it changed),
+                so settings/wizard/NVRAM persist across runs as on the real radio.
   -h, --help    this help
 
 CONTROLS
