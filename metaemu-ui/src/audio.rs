@@ -10,6 +10,8 @@ use sdl3::audio::{AudioFormat as SdlFormat, AudioSpec, AudioStreamOwner};
 
 /// Max latency we allow to accumulate in the SDL stream before dropping input.
 const MAX_QUEUED_MS: u32 = 200;
+/// Queue level the test tone is topped up to each frame (> worst frame gap).
+const TONE_TARGET_MS: u32 = 60;
 
 pub struct AudioOut {
     subsystem: sdl3::AudioSubsystem,
@@ -19,7 +21,7 @@ pub struct AudioOut {
     generation: u64,
     muted: bool,
     /// Test tone phase (F9), to check the host path without firmware audio.
-    tone: Option<f32>,
+    tone: Option<f64>,
 }
 
 impl AudioOut {
@@ -84,19 +86,27 @@ impl AudioOut {
             }
         }
 
-        if let Some(phase) = self.tone.as_mut() {
-            // 440 Hz sine at -12 dBFS, generated into the bus like a peripheral would.
+        let bytes_per_frame = self.format.channels.max(1) as u32 * 2;
+        if let (Some(phase), Some(stream)) = (self.tone.as_mut(), &self.stream) {
+            // 440 Hz sine at -12 dBFS. Generated to keep the SDL queue at a
+            // fixed level (not per nominal frame time): UI frame jitter would
+            // otherwise underrun the device and click.
             let ch = self.format.channels.max(1) as usize;
-            let frames = (self.format.sample_rate as f32 * frame_secs) as usize;
+            let queued_frames = stream.queued_bytes().unwrap_or(0).max(0) as u32 / bytes_per_frame;
+            let target = self.format.sample_rate * TONE_TARGET_MS / 1000;
+            let frames = target.saturating_sub(queued_frames) as usize;
             let mut buf = Vec::with_capacity(frames * ch);
-            let step = 440.0 * std::f32::consts::TAU / self.format.sample_rate as f32;
+            let step = 440.0 * std::f64::consts::TAU / self.format.sample_rate as f64;
             for _ in 0..frames {
                 let v = (phase.sin() * 8192.0) as i16;
-                *phase = (*phase + step) % std::f32::consts::TAU;
+                *phase = (*phase + step) % std::f64::consts::TAU;
                 buf.extend(std::iter::repeat(v).take(ch));
             }
-            self.bus.push(&buf);
+            if !self.muted && !buf.is_empty() {
+                let _ = stream.put_data_i16(&buf);
+            }
         }
+        let _ = frame_secs;
 
         let samples = self.bus.drain(usize::MAX);
         let Some(stream) = &self.stream else { return };
