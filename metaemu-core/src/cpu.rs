@@ -923,7 +923,7 @@ impl MetaCpu {
                 if (r.tr[2] & r.tr[3] & 1) != 0 && t != self.active_thread as usize {
                     // Timer interrupt on non-active thread: force context switch
                     self.active_thread = t as u8;
-                    eprintln!("[PREEMPT] Timer interrupt on T{} -> switch to T{}", t, t);
+                    if env_on!("METAEMU_TRACE_PREEMPT") { eprintln!("[PREEMPT] timer interrupt on T{} -> switch to T{}", t, t); }
                     return;
                 }
             }
