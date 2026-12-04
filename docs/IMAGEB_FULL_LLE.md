@@ -189,3 +189,29 @@ Dopo il fix `0x80033F44` su T2 ritorna e T2 prosegue (vivo fino a 150M istr.).
 Nuova attesa aperta da indagare: `T2 0x80021768 from 0xB04CDBA0`, semaforo
 `0xB05BF2F4` (dall'insn ~61.73M).
 Strumento: `examples/kickwait.rs` (traccia PC di T2 dopo `0x80034084`).
+
+## Attesa T2 `0xB04CDBA0` (SPIM) → MMU virt->phys; slot ROM mancanti
+
+- `T2 0x80021768 from 0xB04CDBA0` (sem `0xB05BF2F4` = ctx+0x14): driver SPIM
+  (`0xB04CD8E0`, porta `0x02043300`, CS su GPIO `0x02051000` bit 6) attende la
+  callback di fine DMA `0xB04CD854`. Il DMA non partiva: `0xB04CEC38` esce
+  subito se il buffer è in core memory (`(addr & 0x82000000) == 0x82000000`).
+  Il buffer era il bounce buffer statico `0x8200BFBC`, scelto dal chiamante
+  `0xB04C3E44` perché `0x80031254` (virt->phys) restituiva 0 per il buffer
+  utente in DDR.
+- `0x80031254` → `0x80023464` → walk software `0x8002322C`: PTE letta dalla
+  **finestra tabelle MMU META** `0x05000000 + (global ? 0x800000 :
+  thread*0x200000) + ((va & 0x7FFFFFFF) >> 12) * 4`, bit 0 = valido. Nessuno
+  scrive le PTE (le prepara il boot reale), l'emulatore restituiva 0.
+  Fix: `mmio_read` sintetizza PTE identità (`va | 1`) per pagine mappate
+  (scritture esplicite hanno precedenza).
+- Slot ROM aggiunti (`rom/rom_api.c`): `0x0B0` strcmp, `0x0B8` strcpy, `0x118`
+  memcmp, `0x134` copia stringa limitata (ipotesi), `0x13C` strncmp, `0x180`
+  sprintf, `0x194`/`0x198` get_be16/get_be32 (`p = f(p, &out)`), `0x19C`/`0x1A0`
+  put_be16/put_be32, `0x26C` manutenzione cache (no-op), `0x2DC` bitmap
+  test/scrittura (ipotesi, ordine bit LSB-first).
+- Con `METAEMU_ROM_UNIMPL_RET0=1` non resta nessuno slot mancante fino a 150M.
+  A 150M ci sono ~29 task MEOS vivi; T2 passa molto tempo in `_rom_udivmod`
+  (divisione bit a bit, chiamata da `0xB0411008`), non un blocco.
+  Display/UI non ancora pilotati. Strumenti: `examples/pcregs.rs` (registri
+  al primo passaggio su un PC), `examples/pchist.rs` (istogramma PC).
