@@ -32,6 +32,8 @@ mod emu_strap;
 pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
+pub mod scb;
+pub mod blk02062;
 pub use sysctl::SysCtrl;
 pub use usb_ci::UsbCi;
 pub mod gpio_bank;
@@ -203,6 +205,8 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         Arc::new(Mutex::new(ChipId::new(0x0483_0000, 0x20103, 0x20103))), // Chorus 3
         Arc::new(Mutex::new(CoreMemPort::new(0x0483_0300))),      // core-memory port
         irq_share.clone(),                                        // 0x04820000 IRQ
+        Arc::new(Mutex::new(scb::Scb::new(scb::SCB0_BASE, irq.clone(), scb::SCB0_IRQ))), // SCB/I2C port 0 (core, logical IRQ 5 = line 9)
+        Arc::new(Mutex::new(blk02062::Blk02062::new(blk02062::BLK02062_BASE))), // 0x02062000 DesignWare MMC/SD host (self-clearing reset bits)
     ];
 
     if profile == PeripheralProfile::All {

@@ -686,8 +686,11 @@ impl MetaCpu {
                 eprintln!("WATCH_WRITE 04000100 v={:08x} by T{} pc={:08x} insn={}", v, self.active_thread, self.threads[self.active_thread as usize].regs.pc, self.instruction_count);
             }
             self.mmio_regs.insert(a, v);
-            // Read by the TBI restore path as "wakeup": set once a switch completed.
-            if v == 0 {
+            // Legacy shortcut (HLE): set the caller's kernel-call completion flag
+            // immediately. Not needed since TXENABLE reports the real thread id
+            // (each thread now kicks its own interrupt level and the MEOS ISR
+            // sets the flag itself). Kept only behind METAEMU_WAKEUP_HLE=1.
+            if v == 0 && env_on!("METAEMU_WAKEUP_HLE") {
                 if let Some(s) = self.memory.read32(self.active_regs_ref().gbp() - 108).ok().and_then(|p| self.memory.read32(p).ok()) {
                     let _ = self.memory.write32(s + 0xC, 1);
                 }
@@ -803,6 +806,17 @@ impl MetaCpu {
             }
         };
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
+        // METAEMU_CALLWATCH=addr[,addr...] (hex): log entries to these PCs with
+        // caller (D1RtP) and the first three arguments.
+        {
+            static CW: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+            let cw = CW.get_or_init(|| std::env::var("METAEMU_CALLWATCH").ok().map(|v| v.split(',')
+                .filter_map(|x| u32::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default());
+            if !cw.is_empty() && cw.contains(&pc) {
+                let r = self.active_regs_ref();
+                eprintln!("[CALL] T{} {:08x} from {:08x} args {:08x} {:08x} {:08x} insn={}", t, pc, r.d1[4], r.d1[1], r.d0[2], r.d1[3], self.instruction_count);
+            }
+        }
         let trace_from = {
             static TF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             *TF.get_or_init(|| std::env::var("METAEMU_TRACE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX))

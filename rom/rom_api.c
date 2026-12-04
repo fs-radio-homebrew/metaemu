@@ -36,6 +36,17 @@ u32 rom_strlen(const char *s)
 	return n;
 }
 
+/* 0x140 strncpy(dst, src, n) -> dst (C semantics: stops at NUL, pads with 0).
+ * Caller (0037 kernel 0x8003EE9C): n = min(strlen(src), 0x80), then writes
+ * dst[n] = 0 itself, so only the copy/return contract is relied upon. */
+char *rom_strncpy(char *dst, const char *src, u32 n)
+{
+	u32 i = 0;
+	for (; i < n && src[i]; i++) dst[i] = src[i];
+	for (; i < n; i++) dst[i] = 0;
+	return dst;
+}
+
 /* Unsigned division by restoring shift-subtract. *rem gets the remainder. */
 static u32 rom_udivmod(u32 n, u32 d, u32 *rem)
 {
@@ -131,3 +142,30 @@ int rom_vsnprintf(char *buf, u32 size, const char *fmt, u32 *ap)
  * register sequence is not reconstructed yet: accept and ignore (TODO). */
 int rom_gpio_pin_mode(void *ctx, u32 pin) { (void)ctx; (void)pin; return 0; }
 int rom_gpio_pin_write(void *ctx, u32 pin, u32 val) { (void)ctx; (void)pin; (void)val; return 0; }
+
+/* 0x178 snprintf(buf, size, fmt, ...) -> length (as vsnprintf).
+ * Caller (0037 kernel 0x8003E4EC): n = snprintf(buf, size, fmt, ...), then
+ * snprintf(buf + n, size - n, fmt2, ...). The metag gcc va_list is the
+ * pre-decrementing argument pointer rom_vsnprintf expects (same as imageA's
+ * j_snprintf wrapper). */
+#include <stdarg.h>
+int rom_snprintf(char *buf, u32 size, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+	va_start(ap, fmt);
+	r = rom_vsnprintf(buf, size, fmt, (u32 *)ap);
+	va_end(ap);
+	return r;
+}
+
+/* 0x268 addr(obj) -> u32. HYPOTHESIS: virtual -> bus/physical address of a
+ * buffer for a peripheral DMA. Caller (0037 core 0xB04CF6EC) passes a DDR
+ * object (A1GbP+0x1FD740 = 0xB07B4DE8) and writes the result to the
+ * unidentified block's register 0x02062088, followed by +0x8C = -1,
+ * +0x90 = 0x337. metaemu DMA engines use virtual addresses, so identity is
+ * consistent with the rest of the model. */
+u32 rom_bus_addr(const void *p)
+{
+	return (u32)p;
+}

@@ -16,7 +16,10 @@ prima si chiamava `ImageA`).
 | 12–61M | stage3: script di caricamento del core (LOAD/ZERO via porta core-memory) | lento: una word per volta via MMIO |
 | 61.29M | EXEC del core: T2 `A0StP=0xB085F000 PC=0xB0375000` via TXUXXRX + `TXENABLE[2]=1`; T0 → crt0 del core | |
 | 61.3M→ | MEOS gira su T0 e T2 (kick/scheduler); init driver | |
-| 61.34M | driver SCB/I2C porta 0 (`0x02045400`) avvia un trasferimento | **blocco attuale**: nessun IRQ 5 (HW line 9) |
+| 61.34M | driver SCB/I2C porta 0 (`0x02045400`) configurato come slave (indirizzo 2) | modellato (`scb.rs`), non bloccante |
+| 61.48M | task applicativi su T2 (mailbox con timeout 1 s, polling ADC) | |
+| 61.62M | init host SD **DesignWare MMC** `0x02062000` | modellato (`blk02062.rs`); poi in attesa |
+| >61.7M | nessun hardware nuovo; tempo simulato > 500 s | **blocco attuale**, causa da trovare |
 
 Dopo 61.5M non vengono più toccati indirizzi hardware nuovi (`METAEMU_PROBE`):
 i thread restano nell'idle TBI (`0x80022808`) in attesa di eventi.
@@ -95,3 +98,26 @@ imposti lo stato in `+0x2C` e alzi la linea HW 9.
 (pinmux, solo stage3), `0x0603B898/8A1/8B8/8DC` (kernel `0x8003187C`, R poi W 1:
 sembra un lock hardware), `0x02028000..28` (stage3, solo scritture: clock?),
 `0x03000000..18` (stage3, `0x33FF`), `0x02002000` (ROM).
+
+## Aggiornamento: oltre MEOS (2026-12-04, sessione 2)
+
+7. **Scorciatoia `0x04000100` rimossa** (ora solo con `METAEMU_WAKEUP_HLE=1`):
+   impostava subito il flag di completamento delle chiamate kernel. Con
+   `TXENABLE[10:8]` corretto non serve più e falsava lo scheduling (i task con
+   timeout non venivano mai risvegliati). Image A invariato.
+8. **Linee IRQ**: nel controller di sistema `0x04820000` la linea hardware è
+   **IRQ logico + 4** (logico 5 = linea 9, 33 = 37, 34 = 38, 77 = 81). Linee
+   abilitate dal core 0037: 9, 12, 36, 37, 38, 73, 78, 81, 88, 91, 92.
+9. **SCB/I2C porta 0** (`scb.rs`, linea 9): il driver lo configura come
+   **slave** (`+0x3C` = indirizzo proprio 2, `ctrl` 0x63, maschera IRQ 0x258):
+   aspetta un master esterno, non blocca il boot.
+10. **ROM API**: slot `0x140` = `strncpy`, `0x178` = `snprintf` (wrapper di
+    `vsnprintf`), `0x268` = indirizzo bus di un buffer (ipotesi; identità).
+11. **`0x02062000` = host SD DesignWare MMC** (`dw_mmc`), non il display:
+    CTRL/PWREN/TMOUT/CTYPE/BLKSIZ/BYTCNT/INTMASK/RINTSTS/FIFOTH/DEBNCE/BMOD/
+    DBADDR/IDSTS/IDINTEN agli offset standard. I bit di reset di CTRL (1, 2) e
+    BMOD.SWR (0) sono modellati come auto-azzeranti.
+
+Strumento aggiunto: `METAEMU_CALLWATCH=addr[,addr]` logga gli ingressi a quegli
+indirizzi con chiamante e argomenti (utile per le primitive di attesa MEOS:
+0037 `0x80020D68` = attesa su coda/mailbox).

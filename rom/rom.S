@@ -9,6 +9,7 @@
 	.extern _rom_block_check
 	.extern _rom_delay_unit
 	.extern _rom_crc16
+	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
@@ -112,7 +113,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x134 */
 	B	_rom_api_unimpl	/* slot 0x138 */
 	B	_rom_api_unimpl	/* slot 0x13c */
-	B	_rom_api_unimpl	/* slot 0x140 */
+	B	_rom_strncpy	/* slot 0x140 */
 	B	_rom_api_unimpl	/* slot 0x144 */
 	B	_rom_api_unimpl	/* slot 0x148 */
 	B	_rom_api_unimpl	/* slot 0x14c */
@@ -126,7 +127,7 @@ _rom_start:
 	B	_rom_memcpy	/* slot 0x16c */
 	B	_rom_api_unimpl	/* slot 0x170 */
 	B	_rom_api_unimpl	/* slot 0x174 */
-	B	_rom_api_unimpl	/* slot 0x178 */
+	B	_rom_snprintf	/* slot 0x178 */
 	B	_rom_api_unimpl	/* slot 0x17c */
 	B	_rom_api_unimpl	/* slot 0x180 */
 	B	_rom_vsnprintf	/* slot 0x184 */
@@ -186,7 +187,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x25c */
 	B	_rom_api_unimpl	/* slot 0x260 */
 	B	_rom_api_unimpl	/* slot 0x264 */
-	B	_rom_api_unimpl	/* slot 0x268 */
+	B	_rom_bus_addr	/* slot 0x268 (hyp: virt->bus addr) */
 	B	_rom_api_unimpl	/* slot 0x26c */
 	B	_rom_divsi3	/* slot 0x270 */
 	B	_rom_udivsi3	/* slot 0x274 */
