@@ -4,12 +4,15 @@ use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;
 use sdl3::rect::Rect;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod oled;
 mod input;
 mod debug;
 mod skin;
+mod audio;
 
 use oled::{OledDisplay, SharedOled, OLED_WIDTH, OLED_HEIGHT};
 use input::{InputHandler, SharedInput};
@@ -25,20 +28,111 @@ enum BootMode {
     FlashDump,
 }
 
+/// Emulator state owned by the emulation thread, shared with the UI.
+pub struct EmuState {
+    pub cpu: MetaCpu,
+    pub paused: bool,
+}
+
+/// Shared between UI thread and emulation thread.
+pub struct EmuShared {
+    state: Mutex<EmuState>,
+    quit: AtomicBool,
+    /// Set by the UI while it waits for the lock, so the emu thread yields.
+    ui_waiting: AtomicBool,
+}
+
+/// Lock the emulator state from the UI thread (signals the emu thread to yield).
+fn lock_emu(sh: &EmuShared) -> MutexGuard<'_, EmuState> {
+    sh.ui_waiting.store(true, Ordering::Release);
+    let g = sh.state.lock().unwrap_or_else(|e| e.into_inner());
+    sh.ui_waiting.store(false, Ordering::Release);
+    g
+}
+
+/// Emulation thread: runs the CPU paced against the host clock using
+/// *emulated time* (cycles at cpu_mhz + idle-skipped time), so when the
+/// firmware idles the host thread sleeps instead of spinning.
+///
+/// METAEMU_SPEED=<f>  : speed factor (1.0 = real time, 0 = unthrottled).
+fn emu_loop(sh: Arc<EmuShared>) {
+    const CHUNK: u64 = 50_000; // max instructions per lock hold
+    const MAX_LAG_US: u64 = 200_000; // host too slow: drop backlog beyond this
+    let speed: f64 = std::env::var("METAEMU_SPEED").ok()
+        .and_then(|v| v.parse().ok()).filter(|v: &f64| *v >= 0.0).unwrap_or(1.0);
+    let mut base_wall = Instant::now();
+    let mut base_emu: Option<u64> = None;
+
+    while !sh.quit.load(Ordering::Acquire) {
+        let mut ahead_us = 0u64;
+        let paused;
+        {
+            let mut st = sh.state.lock().unwrap_or_else(|e| e.into_inner());
+            paused = st.paused;
+            if paused {
+                base_emu = None;
+            } else {
+                let now_emu = st.cpu.emulated_us();
+                let b = *base_emu.get_or_insert_with(|| { base_wall = Instant::now(); now_emu });
+                let target = if speed > 0.0 {
+                    b + (base_wall.elapsed().as_micros() as f64 * speed) as u64
+                } else { u64::MAX };
+
+                let mut n = 0u64;
+                let mut emu_now = now_emu;
+                while n < CHUNK && emu_now < target {
+                    match st.cpu.step() {
+                        Ok(StopReason::None) => {}
+                        Ok(r) => {
+                            st.paused = true;
+                            let pc = st.cpu.active_regs_ref().pc;
+                            match r {
+                                StopReason::Breakpoint => println!("Breakpoint at {:08X}", pc),
+                                StopReason::Halt => println!("CPU halted"),
+                                StopReason::Exception(e) => println!("Exception: {:?}", e),
+                                StopReason::InvalidInstruction(i) => println!("Invalid instruction {:08X} at {:08X}", i, pc),
+                                _ => {}
+                            }
+                            break;
+                        }
+                        Err(e) => { st.paused = true; println!("CPU error: {}", e); break; }
+                    }
+                    n += 1;
+                    if n & 0xFF == 0 { emu_now = st.cpu.emulated_us(); }
+                }
+                emu_now = st.cpu.emulated_us();
+                if speed > 0.0 {
+                    if emu_now >= target {
+                        ahead_us = ((emu_now - target) as f64 / speed) as u64;
+                    } else if target - emu_now > MAX_LAG_US {
+                        // Host cannot keep up: rebase instead of piling up debt.
+                        base_wall = Instant::now();
+                        base_emu = Some(emu_now);
+                    }
+                }
+            }
+        }
+        while sh.ui_waiting.load(Ordering::Acquire) { std::thread::yield_now(); }
+        if paused {
+            std::thread::sleep(Duration::from_millis(10));
+        } else if ahead_us > 0 {
+            std::thread::sleep(Duration::from_micros(ahead_us.min(5_000)));
+        }
+    }
+}
+
 /// Main emulator application with SDL3 UI
 pub struct EmulatorApp {
-    cpu: MetaCpu,
+    emu: Arc<EmuShared>,
+    emu_thread: Option<std::thread::JoinHandle<()>>,
     oled_display: OledDisplay,
     shared_oled: SharedOled,
     shared_input: SharedInput,
     input_handler: InputHandler,
     debug_overlay: DebugOverlay,
     running: bool,
-    paused: bool,
-    target_ips: u64,
     frame_time: Duration,
     last_frame: Instant,
-    instruction_budget: u64,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
     start: Instant,
@@ -46,6 +140,8 @@ pub struct EmulatorApp {
     skin: Option<Skin>,
     /// Per-skin-LED runtime state (parallel to `skin.leds`).
     leds: Vec<LedState>,
+    /// Host sound output (None if no audio device / --no-audio).
+    audio: Option<audio::AudioOut>,
 }
 
 /// Runtime state of a skin LED bound to a memory write watcher.
@@ -105,6 +201,15 @@ impl EmulatorApp {
 
         let canvas = window.into_canvas();
 
+        let audio = if std::env::var_os("METAEMU_NO_AUDIO").is_some() {
+            None
+        } else {
+            match audio::AudioOut::new(&sdl, cpu.memory.audio.clone()) {
+                Ok(a) => Some(a),
+                Err(e) => { eprintln!("audio: disabled ({e})"); None }
+            }
+        };
+
         // Load the skin after the canvas exists. `skin_path` is the `<id>.json`
         // metadata file; the background image comes from its `source_file`.
         let skin = match skin_path {
@@ -131,35 +236,42 @@ impl EmulatorApp {
         // Debug overlay
         let debug_overlay = DebugOverlay::new();
 
-        // Target ~166 MHz / 10 = ~16 MIPS (adjustable)
-        let target_ips = 16_000_000;
         let frame_time = Duration::from_millis(16); // ~60 FPS
 
         let initial_threads = cpu.threads.clone();
         Ok(Self {
             initial_threads,
             start: Instant::now(),
-            cpu,
+            emu: Arc::new(EmuShared {
+                state: Mutex::new(EmuState { cpu, paused: false }),
+                quit: AtomicBool::new(false),
+                ui_waiting: AtomicBool::new(false),
+            }),
+            emu_thread: None,
             oled_display,
             shared_oled,
             shared_input,
             input_handler,
             debug_overlay,
             running: true,
-            paused: false,
-            target_ips,
             frame_time,
             last_frame: Instant::now(),
-            instruction_budget: 0,
             canvas,
             skin,
             leds,
+            audio,
         })
     }
 
     pub fn run(&mut self) -> anyhow::Result<()> {
         let sdl = sdl3::init()?;
         let mut event_pump = sdl.event_pump()?;
+        if self.emu_thread.is_none() {
+            let sh = self.emu.clone();
+            self.emu_thread = Some(std::thread::Builder::new()
+                .name("metaemu-cpu".into())
+                .spawn(move || emu_loop(sh))?);
+        }
 
         while self.running {
             let frame_start = Instant::now();
@@ -172,11 +284,10 @@ impl EmulatorApp {
             // Update input state
             self.input_handler.frame_end();
 
-            // Run CPU for time slice
-            if !self.paused {
-                self.run_cpu_slice();
-            }
-
+            let emu = self.emu.clone();
+            {
+            let st = lock_emu(&emu);
+            let cpu = &st.cpu;
             // Sync OLED from shared state
             if self.shared_oled.is_dirty() {
                 self.shared_oled.copy_to_display(&mut self.oled_display);
@@ -185,24 +296,27 @@ impl EmulatorApp {
 
             // Sync from the emulated front-panel LCD (ST7565 on the SPIM bus),
             // else from the legacy DisplayController (0x02062000).
-            if let Some(fb) = self.cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
+            if let Some(fb) = cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
                 .and_then(|p| p.lock().unwrap().framebuffer_copy())
             {
                 self.oled_display.framebuffer_mut().copy_from_slice(&fb);
-            } else if let Some(disp_periph) = self.cpu.memory.get_peripheral(0x0206_2000) {
+            } else if let Some(disp_periph) = cpu.memory.get_peripheral(0x0206_2000) {
                 let mut guard = disp_periph.lock().unwrap();
                 if let Some(fb) = guard.framebuffer() {
                     self.oled_display.framebuffer_mut().copy_from_slice(fb);
                 }
             }
 
-            self.update_leds();
+            self.update_leds(cpu);
+            self.debug_overlay.update_pc(cpu.active_regs_ref().pc);
+            }
+
+            if let Some(a) = self.audio.as_mut() {
+                a.pump(self.frame_time.as_secs_f32());
+            }
 
             // Render
             self.render()?;
-
-            // Update debug overlay PC
-            self.debug_overlay.update_pc(self.cpu.active_regs_ref().pc);
 
             // Frame timing
             let elapsed = frame_start.elapsed();
@@ -224,10 +338,16 @@ impl EmulatorApp {
             KeyDown { keycode: Some(key), repeat: false, .. } => {
                 match key {
                     Keycode::Escape => self.running = false,
-                    Keycode::Space => self.paused = !self.paused,
+                    Keycode::Space => { let mut st = lock_emu(&self.emu); st.paused = !st.paused; }
                     Keycode::F12 => self.debug_overlay.toggle(),
                     Keycode::R => self.reset(),
                     Keycode::S => self.step_once(),
+                    Keycode::F9 => if let Some(a) = self.audio.as_mut() {
+                        println!("audio: test tone {}", if a.toggle_test_tone() { "on" } else { "off" });
+                    },
+                    Keycode::F10 => if let Some(a) = self.audio.as_mut() {
+                        println!("audio: {}", if a.toggle_mute() { "muted" } else { "unmuted" });
+                    },
                     _ => {
                         self.input_handler.handle_event(event);
                         self.debug_overlay.handle_key(*key);
@@ -244,61 +364,16 @@ impl EmulatorApp {
         }
     }
 
-    fn run_cpu_slice(&mut self) {
-        let frame_cycles = self.target_ips / 60;
-        self.instruction_budget += frame_cycles;
-
-        let max_per_frame = frame_cycles * 2;
-        let mut executed = 0u64;
-
-        while self.instruction_budget > 0 && executed < max_per_frame {
-            match self.cpu.step() {
-                Ok(StopReason::None) => {}
-                Ok(StopReason::Breakpoint) => {
-                    self.paused = true;
-                    println!("Breakpoint at {:08X}", self.cpu.active_regs_ref().pc);
-                    break;
-                }
-                Ok(StopReason::SingleStep) => {
-                    self.paused = true;
-                    break;
-                }
-                Ok(StopReason::Halt) => {
-                    self.paused = true;
-                    println!("CPU halted");
-                    break;
-                }
-                Ok(StopReason::Exception(e)) => {
-                    self.paused = true;
-                    println!("Exception: {:?}", e);
-                    break;
-                }
-                Ok(StopReason::InvalidInstruction(instr)) => {
-                    self.paused = true;
-                    println!("Invalid instruction {:08X} at {:08X}", instr, self.cpu.active_regs_ref().pc);
-                    break;
-                }
-                Err(e) => {
-                    self.paused = true;
-                    println!("CPU error: {}", e);
-                    break;
-                }
-            }
-            self.instruction_budget = self.instruction_budget.saturating_sub(1);
-            executed += 1;
-        }
-    }
-
     /// Sample the LED write watchers once per frame. If the firmware toggled
     /// the line more than once during the frame (e.g. panic_blink_loop, which
     /// toggles 0x02000004 millions of times per second), a visible blink at
     /// the LED's `blink_hz` is synthesized; otherwise the real level is shown.
-    fn update_leds(&mut self) {
+    fn update_leds(&mut self, cpu: &MetaCpu) {
         let Some(skin) = &self.skin else { return };
         let now = Instant::now();
         let t = now.duration_since(self.start).as_secs_f32();
         for (st, def) in self.leds.iter_mut().zip(&skin.leds) {
-            let w = &self.cpu.memory.led_watches[st.watch];
+            let w = &cpu.memory.led_watches[st.watch];
             let delta = w.toggles - st.last_toggles;
             st.last_toggles = w.toggles;
             if delta >= 2 {
@@ -314,9 +389,10 @@ impl EmulatorApp {
     }
 
     fn step_once(&mut self) {
-        if let Ok(reason) = self.cpu.step() {
+        let mut st = lock_emu(&self.emu);
+        if let Ok(reason) = st.cpu.step() {
             match reason {
-                StopReason::Breakpoint => println!("Breakpoint at {:08X}", self.cpu.active_regs_ref().pc),
+                StopReason::Breakpoint => println!("Breakpoint at {:08X}", st.cpu.active_regs_ref().pc),
                 StopReason::SingleStep => {}
                 StopReason::Halt => println!("CPU halted"),
                 StopReason::Exception(e) => println!("Exception: {:?}", e),
@@ -328,14 +404,16 @@ impl EmulatorApp {
 
     fn reset(&mut self) {
         // Restart from the reset state captured after loading
-        self.cpu.threads = self.initial_threads.clone();
-        self.cpu.active_thread = 0;
-        self.cpu.stop_reason = metaemu_core::StopReason::None;
-        self.cpu.last_fault = None;
+        {
+            let mut st = lock_emu(&self.emu);
+            st.cpu.threads = self.initial_threads.clone();
+            st.cpu.active_thread = 0;
+            st.cpu.stop_reason = metaemu_core::StopReason::None;
+            st.cpu.last_fault = None;
+        }
         self.oled_display.clear();
         self.shared_oled = SharedOled::new();
         self.shared_input = SharedInput::new();
-        self.instruction_budget = 0;
         for st in &mut self.leds {
             st.fast_until = None;
             st.lit = false;
@@ -358,7 +436,10 @@ impl EmulatorApp {
         self.oled_display.render(&mut self.canvas, 10, 10)?;
 
         // Render debug overlay (right side)
-        self.debug_overlay.render(&mut self.canvas, &self.cpu)?;
+        if self.debug_overlay.is_visible() {
+            let st = lock_emu(&self.emu);
+            self.debug_overlay.render(&mut self.canvas, &st.cpu)?;
+        }
 
         // Status bar at bottom
         let (win_w, win_h) = self.canvas.output_size()?;
@@ -384,7 +465,8 @@ impl EmulatorApp {
         self.skin.as_ref().unwrap().draw_leds(&mut self.canvas, bg, &lit)?;
 
         if self.debug_overlay.is_visible() {
-            self.debug_overlay.render(&mut self.canvas, &self.cpu)?;
+            let st = lock_emu(&self.emu);
+            self.debug_overlay.render(&mut self.canvas, &st.cpu)?;
         }
 
         self.canvas.present();
@@ -486,6 +568,8 @@ fn main() -> anyhow::Result<()> {
     println!("  F12        - Toggle debug overlay");
     println!("  F1-F4      - Toggle debug panels");
     println!("  PgUp/PgDn  - Scroll disasm/memory");
+    println!("  F9         - Audio test tone (440 Hz)");
+    println!("  F10        - Audio mute");
     println!("  ESC        - Quit");
     println!("\nKeyboard mapping:");
     println!("  F1-F5      - Preset 1-5");
@@ -511,10 +595,14 @@ fn main() -> anyhow::Result<()> {
             }
         }
     };
-    app.run()?;
+    let res = app.run();
+    app.emu.quit.store(true, Ordering::Release);
+    if let Some(h) = app.emu_thread.take() { let _ = h.join(); }
+    res?;
+    let st = lock_emu(&app.emu);
 
     println!("\nEmulator stopped.");
-    println!("Final: {} instructions, {} cycles", app.cpu.instruction_count, app.cpu.cycle_count);
-    if let Some(r) = app.cpu.probe_report() { eprint!("{}", r); }
+    println!("Final: {} instructions, {} cycles", st.cpu.instruction_count, st.cpu.cycle_count);
+    if let Some(r) = st.cpu.probe_report() { eprint!("{}", r); }
     Ok(())
 }

@@ -1558,6 +1558,13 @@ impl MetaCpu {
     pub fn enable_single_step(&mut self) { self.single_step = true; }
     pub fn stop_reason(&self) -> StopReason { self.stop_reason }
 
+    /// Emulated wall time in microseconds: executed core cycles at `cpu_mhz`
+    /// plus the time skipped while all threads were idle. Used by front-ends
+    /// to pace emulation against the host clock.
+    pub fn emulated_us(&self) -> u64 {
+        self.cycle_count / self.cpu_mhz.max(1) as u64 + self.idle_us
+    }
+
     /// Resets thread state (memory is left as loaded).
     pub fn reset(&mut self) {
         for t in &mut self.threads { *t = ThreadContext::default(); }
