@@ -388,16 +388,6 @@ Executed: {} instructions", executed);
     let simulated_us = cpu.instruction_count / cycles_per_us + cpu.idle_us;
     println!("Simulated time: {:.3} s ({} us skipped while idle)",
         simulated_us as f64 / 1e6, cpu.idle_us);
-    if let Some(p) = &cpu.profile {
-        let mut v: Vec<_> = p.iter().collect();
-        v.sort_by(|a, b| b.1.cmp(a.1));
-        println!("Hottest PCs:");
-        for ((t, pc), n) in v.iter().take(std::env::var("METAEMU_PROFILE_N").ok().and_then(|s| s.parse().ok()).unwrap_or(25)) {
-            let w = cpu.memory.read32(*pc).unwrap_or(0);
-            let name = metaemu_core::isa::lookup(w).map(|t| t.name).unwrap_or("?");
-            println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
-        }
-    }
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
     if let Some((pc, log)) = &cpu.pc_write_log {
         eprintln!("writes at {:08x}: {}", pc, log.len());
@@ -620,6 +610,16 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
 }
 
 fn dump_mem_env(cpu: &MetaCpu) {
+    if let Some(p) = &cpu.profile {
+        let mut v: Vec<_> = p.iter().collect();
+        v.sort_by(|a, b| b.1.cmp(a.1));
+        println!("Hottest PCs:");
+        for ((t, pc), n) in v.iter().take(std::env::var("METAEMU_PROFILE_N").ok().and_then(|s| s.parse().ok()).unwrap_or(25)) {
+            let w = cpu.memory.read32(*pc).unwrap_or(0);
+            let name = metaemu_core::isa::lookup(w).map(|t| t.name).unwrap_or("?");
+            println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
+        }
+    }
     if let Some(r) = cpu.probe_report() { eprint!("{}", r); }
     // METAEMU_DUMP_MEM=addr:len:file[,addr:len:file...] (hex addr/len): dump memory at exit.
     if let Ok(spec) = std::env::var("METAEMU_DUMP_MEM") {
