@@ -158,3 +158,34 @@ più 4 word sullo stack. Ritorna un puntatore `r` (0 = errore); il chiamante
 salva `r-0x20` oppure `r-0x90` in `ctx+20`. Ruolo probabile simile a
 `__TBISwitchInit` (contesto iniziale di un soft thread), firma da ricostruire.
 Altri slot ROM già vicini: `0x284` `__TBICtxRestore`, `0x288` `__TBICtxSave`.
+
+## Attesa T0 a `0x8003440C` = server RPC inter-thread (non è il blocco)
+
+`0x8003440C` è il ritorno di `0x80021768(obj+4, 1, -1)` dentro `0x800343E8`
+= **receive su mailbox inter-thread** (attende il semaforo `obj+4`, poi copia
+il messaggio `[h+32]/[h+36]` con `0x8002D2F4` e riarma con `0x80023EE4`).
+Infrastruttura (kernel 0037):
+- `0x80033F44(ctx, …)` setup canali: per ogni peer crea un blocco di 0x90 byte
+  (`[ctx+8] + i*0x90`; byte `+28` = thread peer): `+0x20`/`+0x34` mailbox di
+  ricezione (`0x800344F8`, chiave `self<<16 | peer<<8 | 0/1`, via `0x80023C74`),
+  `+0x48`/`+0x5C` mailbox di invio (`0x8003444C`, chiave `peer<<16 | self<<8 | 0/1`);
+  scrive `T<peer>KICK` (`0x04800800 + peer<<12`) = 1 e attende con
+  `TXMASK=2` + poll `TXSTAT` bit 1 il kick del peer (handshake).
+- `0x800340CC(peer)` = loop server: receive su `+0x20`, dispatch su handler,
+  risposta con `0x80034340` (send). `0x80034174` = RPC client (send `+0x48`,
+  receive `+0x34`).
+Il task T0 (sp `0xB0282050`, canale `0xB00CED00`, peer = T2) aspetta quindi
+**una richiesta RPC da T2**: è idle legittimo.
+
+Blocco reale: T2 entrava in `0x80033F44` e, al `CALLR 0x8003444C`
+(`0x80034084`), veniva interrotto dal kick di T0 → ISR → `0x80021E88`, e non
+avanzava più. Causa = **bug dello scheduler dell'emulatore**: l'arbitraggio
+"kick-first" sceglieva sempre T0, che aveva un kick *background* pendente
+(TXSTAT=3, TXMASK=2) ma era bloccato in una lettura `TXSTATI` a livello
+interrupt (`0x80022808`), che quel kick non sblocca → T0 rieseguiva la lettura
+all'infinito e T2 era affamato. Fix in `Cpu::schedule()`: un thread in attesa
+su `TXSTATI` (`waiting && istat`) è candidato solo con un kick interrupt-level.
+Dopo il fix `0x80033F44` su T2 ritorna e T2 prosegue (vivo fino a 150M istr.).
+Nuova attesa aperta da indagare: `T2 0x80021768 from 0xB04CDBA0`, semaforo
+`0xB05BF2F4` (dall'insn ~61.73M).
+Strumento: `examples/kickwait.rs` (traccia PC di T2 dopo `0x80034084`).

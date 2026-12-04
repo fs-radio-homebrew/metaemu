@@ -1192,7 +1192,14 @@ impl MetaCpu {
         // (kick, external triggers, TXPOLL bitmap) is still being verified.
         if let Some(n) = (0..NUM_HW_THREADS).find(|&n| {
             let t = &self.threads[n];
-            t.running && !t.halted && (t.regs.tr[0] & t.regs.tr[1] & 2 != 0 || t.regs.tr[2] & t.regs.tr[3] & 2 != 0)
+            let bg = t.regs.tr[0] & t.regs.tr[1] & 2 != 0;
+            let ik = t.regs.tr[2] & t.regs.tr[3] & 2 != 0;
+            // A thread blocked in an interrupt-level TXSTATI read (TBI wait at
+            // 0x80022808) is not woken by a pending *background* kick: picking
+            // it on that basis starves every other thread (0037: T0 hogs the
+            // core after T2's channel-setup kick, T2 never resumes).
+            let wake = if t.regs.waiting && t.regs.istat { ik } else { bg || ik };
+            t.running && !t.halted && wake
         }) { self.active_thread = n as u8; return; }
         for i in 1..=NUM_HW_THREADS {
             let n = (self.active_thread as usize + i) % NUM_HW_THREADS;
