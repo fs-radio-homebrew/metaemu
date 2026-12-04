@@ -606,7 +606,13 @@ impl MetaCpu {
         // virt->phys (0x80031254, used by drivers to choose DMA vs bounce
         // buffer) read PTEs here; bit 0 = valid. The emulator has no MMU, so
         // an unwritten PTE reports an identity mapping for any backed page.
-        if (0x0500_0000..0x0600_0000).contains(&a) && !self.mmio_regs.contains_key(&a) {
+        if (0x0500_0000..0x0600_0000).contains(&a) && !self.mmio_regs.contains_key(&a) && !env_on!("METAEMU_NO_MMU_PTE")
+            // Only for the single-level linear walk, selected by the kernel when
+            // TXENABLE[7:4] <= 2 (0x80023238 -> 0x800233D4, as on 0037). The
+            // other walk (0x800232F4.., taken by 0286) reads first-level
+            // entries through the same window: synthetic PTEs would be taken
+            // as table pointers (0286 then jumped to 0xB0581FFF).
+            && (self.threads[self.active_thread as usize].regs.ct[0] & 0xF0) <= 0x2F {
             let off = a - 0x0500_0000;
             let va = if off >= 0x80_0000 { 0x8000_0000 | ((off - 0x80_0000) & 0x1F_FFFC) << 10 }
                      else { (off & 0x1F_FFFC) << 10 };
@@ -711,7 +717,7 @@ impl MetaCpu {
     fn watch_hit(&self, a: u32, v: u32, size: u32) {
         if self.watch.iter().any(|&(s, e)| a < e && a.wrapping_add(size) > s) {
             let r = self.active_regs_ref();
-            eprintln!("WATCH T{} pc={:08x} [{:08x}]<-{:08x} (size {}) D1RtP={:08x}", self.active_thread, r.pc, a, v, size, r.d1[4]);
+            eprintln!("WATCH T{} pc={:08x} [{:08x}]<-{:08x} (size {}) D1RtP={:08x} insn={}", self.active_thread, r.pc, a, v, size, r.d1[4], self.instruction_count);
         }
     }
     fn st8(&mut self, a: u32, v: u32) -> Result<(), String> {
@@ -917,6 +923,21 @@ impl MetaCpu {
         // slot a thread took so a hit on _rom_api_unimpl (0x80002314) names it.
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
+        }
+        // METAEMU_DUMP_AT=insn:addr:len (hex addr/len): hex-dump memory once.
+        {
+            static DA: std::sync::OnceLock<Option<(u64, u32, u32)>> = std::sync::OnceLock::new();
+            if let Some((n, a, l)) = *DA.get_or_init(|| std::env::var("METAEMU_DUMP_AT").ok().and_then(|v| {
+                let p: Vec<&str> = v.split(':').collect();
+                Some((p.first()?.parse().ok()?, u32::from_str_radix(p.get(1)?, 16).ok()?, u32::from_str_radix(p.get(2)?, 16).ok()?))
+            })) {
+                if self.instruction_count == n {
+                    for o in (0..l).step_by(16) {
+                        let w: Vec<String> = (0..4).map(|k| format!("{:08x}", self.rd32(a + o + 4 * k))).collect();
+                        eprintln!("[DUMP] {:08x}: {}", a + o, w.join(" "));
+                    }
+                }
+            }
         }
         // ROM API slot 0x280: inter-thread channel transport (see itc_request).
         if pc == 0x8000_227C && !env_on!("METAEMU_NO_ITC") {
