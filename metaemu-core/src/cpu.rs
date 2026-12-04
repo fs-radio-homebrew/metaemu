@@ -233,6 +233,9 @@ pub struct MetaCpu {
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
     /// TXUXXRXDT (0x0480FFF0) / TXUXXRXRQ (0x0480FFF8): any-thread register port.
     pub uxx_dt: u32,
+    /// Last ROM API slot branch taken per thread / (slot, caller) already logged.
+    pub last_rom_slot: [u32; NUM_HW_THREADS],
+    pub rom_unimpl_seen: HashSet<(u32, u32)>,
     /// METAEMU_CALLWATCH: entries still waiting for their return.
     pub call_pending: Vec<PendingCall>,
     pub uxx_rq: u32,
@@ -410,6 +413,8 @@ impl MetaCpu {
             rom_trace: Vec::new(),
 
             uxx_dt: 0,
+            last_rom_slot: [0; NUM_HW_THREADS],
+            rom_unimpl_seen: HashSet::new(),
             call_pending: Vec::new(),
             uxx_rq: 0x8000_0000,
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
@@ -888,6 +893,27 @@ impl MetaCpu {
                 }
                 self.call_pending.push(PendingCall { thread: t as u8, func: pc, ret, sp, args, insn: self.instruction_count });
             }
+        }
+        // Clean-room ROM API slot branches live at 0x80001FFC + slot. Record the
+        // slot a thread took so a hit on _rom_api_unimpl (0x80002314) names it.
+        if (0x8000_1FFC..0x8000_2314).contains(&pc) {
+            self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
+        }
+        // METAEMU_ROM_UNIMPL_RET0=1 (diagnostic, opt-in): an unimplemented ROM
+        // API slot returns 0 instead of spinning, logging slot/caller/args once
+        // per (slot, caller), so one run lists every missing slot.
+        if pc == 0x8000_2314 && env_on!("METAEMU_ROM_UNIMPL_RET0") {
+            let slot = self.last_rom_slot[t as usize];
+            let r = self.active_regs_ref();
+            let (ret, args) = (r.d1[4], [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1]]);
+            if self.rom_unimpl_seen.insert((slot, ret)) {
+                eprintln!("[ROMAPI] unimplemented slot {:#05x} T{} from {:08x} args {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} insn={}",
+                    slot, t, ret, args[0], args[1], args[2], args[3], args[4], args[5], self.instruction_count);
+            }
+            let r = self.active_regs();
+            r.d0[0] = 0; r.d1[0] = 0;
+            r.pc = ret;
+            return Ok(StopReason::None);
         }
         let trace_from = {
             static TF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
