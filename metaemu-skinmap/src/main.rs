@@ -680,7 +680,7 @@ impl App {
 
     fn render(&mut self) -> Result<()> {
         self.update_cursor();
-        let (ww, wh) = self.canvas.output_size()?;;
+        let (ww, wh) = self.canvas.output_size()?;
         let view_w = ww.saturating_sub(PANEL_W);
         let view_h = wh.saturating_sub(STATUS_H);
         let scale = self.view_scale(view_w, view_h);
