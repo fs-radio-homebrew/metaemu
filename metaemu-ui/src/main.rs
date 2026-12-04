@@ -515,5 +515,6 @@ fn main() -> anyhow::Result<()> {
 
     println!("\nEmulator stopped.");
     println!("Final: {} instructions, {} cycles", app.cpu.instruction_count, app.cpu.cycle_count);
+    if let Some(r) = app.cpu.probe_report() { eprint!("{}", r); }
     Ok(())
 }

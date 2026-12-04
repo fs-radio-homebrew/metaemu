@@ -133,6 +133,17 @@ pub enum ExceptionKind { IllegalInstruction, MemoryFault, DivideByZero, Debug }
 #[derive(Debug, Clone, Default)]
 pub struct Fault { pub pc: u32, pub insn: u32, pub what: String }
 
+/// Per-address statistics collected by METAEMU_PROBE.
+#[derive(Debug, Clone, Default)]
+pub struct ProbeStat {
+    pub reads: u64,
+    pub writes: u64,
+    pub last_val: u32,
+    pub first_pc: u32,
+    pub first_insn: u64,
+    pub last_pc: u32,
+}
+
 pub struct MetaCpu {
     pub threads: [ThreadContext; NUM_HW_THREADS],
     pub active_thread: u8,
@@ -154,6 +165,8 @@ pub struct MetaCpu {
     pub last_fault: Option<Fault>,
     /// Unmodelled MMIO addresses already reported once.
     pub mmio_seen: HashSet<u32>,
+    /// METAEMU_PROBE=1: statistics of accesses to unmodelled I/O addresses.
+    pub probe: Option<std::collections::BTreeMap<u32, ProbeStat>>,
     /// Ring buffer of the last executed (thread, pc, insn) for post-mortem.
     pub trace: std::collections::VecDeque<(u8, u32, u32)>,
     /// Write watchpoints [start, end) (METAEMU_WATCH=addr[:len],...): logged with PC.
@@ -339,7 +352,7 @@ impl MetaCpu {
             threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
             boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
-            decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(),
+            decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
             trace: std::collections::VecDeque::with_capacity(4096),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
@@ -463,6 +476,20 @@ impl MetaCpu {
 
     // ---------------- memory with unmodelled-MMIO tolerance ----------------
     fn mmio_note(&mut self, addr: u32, w: Option<u32>) {
+        if self.probe.is_some() {
+            let (t, pc, ic) = (self.active_thread, self.active_regs_ref().pc, self.instruction_count);
+            let p = self.probe.as_mut().unwrap();
+            let new = !p.contains_key(&addr);
+            let e = p.entry(addr).or_insert(ProbeStat { first_pc: pc, first_insn: ic, ..Default::default() });
+            if let Some(v) = w { e.writes += 1; e.last_val = v; } else { e.reads += 1; }
+            e.last_pc = pc;
+            if new {
+                match w {
+                    Some(v) => eprintln!("[PROBE] new W [{:#010x}] = {:#010x}  T{} pc={:#010x} insn={}", addr, v, t, pc, ic),
+                    None => eprintln!("[PROBE] new R [{:#010x}]               T{} pc={:#010x} insn={}", addr, t, pc, ic),
+                }
+            }
+        }
         if env_on!("METAEMU_TRACE_MMIO") {
             match w {
                 Some(v) => eprintln!("MMIO W [{:#010x}] = {:#010x} pc={:#010x} insn={}", addr, v, self.active_regs_ref().pc, self.instruction_count),
@@ -477,6 +504,24 @@ impl MetaCpu {
         }
     }
     fn is_io(addr: u32) -> bool { addr < 0x8000_0000 }
+    /// METAEMU_PROBE report: unmodelled I/O grouped by 4 KiB block, hottest first.
+    pub fn probe_report(&self) -> Option<String> {
+        let p = self.probe.as_ref()?;
+        let mut blocks: std::collections::BTreeMap<u32, Vec<(&u32, &ProbeStat)>> = Default::default();
+        for (a, st) in p { blocks.entry(a & !0xFFF).or_default().push((a, st)); }
+        let mut order: Vec<_> = blocks.into_iter().collect();
+        order.sort_by_key(|(_, v)| std::cmp::Reverse(v.iter().map(|(_, s)| s.reads + s.writes).sum::<u64>()));
+        let mut out = format!("=== PROBE: {} unmodelled I/O addresses in {} blocks ===\n", p.len(), order.len());
+        for (b, v) in order {
+            let tot: u64 = v.iter().map(|(_, s)| s.reads + s.writes).sum();
+            out += &format!("block {:#010x}: {} accesses\n", b, tot);
+            for (a, s) in v {
+                out += &format!("  {:#010x}  R {:>9}  W {:>9}  last={:#010x}  first pc={:#010x} @{}  last pc={:#010x}\n",
+                    a, s.reads, s.writes, s.last_val, s.first_pc, s.first_insn, s.last_pc);
+            }
+        }
+        Some(out)
+    }
     /// Unmodelled MMIO read: last written value plus identified status bits.
     fn mmio_read(&self, a: u32) -> u32 {
         let v = self.mmio_regs.get(&a).copied().unwrap_or(0);

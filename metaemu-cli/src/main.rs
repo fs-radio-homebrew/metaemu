@@ -613,6 +613,7 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
 }
 
 fn dump_mem_env(cpu: &MetaCpu) {
+    if let Some(r) = cpu.probe_report() { eprint!("{}", r); }
     // METAEMU_DUMP_MEM=addr:len:file[,addr:len:file...] (hex addr/len): dump memory at exit.
     if let Ok(spec) = std::env::var("METAEMU_DUMP_MEM") {
         for e in spec.split(',') {
