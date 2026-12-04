@@ -291,7 +291,12 @@ impl Peripheral for FsbEngine {
             // paired RX channel only drains `len` bytes. Drop the leftovers so the
             // next command's response starts at a page boundary instead of being
             // offset by the previous transfer's tail.
-            bus.rx.clear();
+            // Exception: the RX DMA only moves the 8-byte-aligned part of the
+            // programmed SPI count (master +0x04 + 1); the firmware drains the
+            // remaining tail bytes from the FIFO by PIO (+0x24 level, +0x60 data).
+            // E.g. image B record read: count 526, DMA len 520, 6 bytes by PIO.
+            let tail = (bus.xfer_left as usize).saturating_sub(job.len as usize);
+            bus.rx.truncate(tail);
             bus.rx_page_left = 0;
         }
         // The AT45 continuous read is a two-channel transfer: the firmware first

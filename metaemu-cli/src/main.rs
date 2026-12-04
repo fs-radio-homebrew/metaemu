@@ -382,6 +382,7 @@ Executed: {} instructions", executed);
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    dump_mem_env(&cpu);
     // Simulated time calculation (CPI=1 means 1 instruction per cycle, 166MHz = 166 cycles/us)
     let cycles_per_us = 166; // 166 MHz / 1e6
     let simulated_us = cpu.instruction_count / cycles_per_us + cpu.idle_us;
@@ -489,6 +490,7 @@ Executed: {} instructions", executed);
 Final state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    dump_mem_env(&cpu);
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
     if let Some((pc, log)) = &cpu.pc_write_log {
         eprintln!("writes at {:08x}: {}", pc, log.len());
@@ -608,4 +610,17 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
     }
     println!("{} instructions, {:.1}s", cpu.instruction_count, t0.elapsed().as_secs_f32());
     result
+}
+
+fn dump_mem_env(cpu: &MetaCpu) {
+    // METAEMU_DUMP_MEM=addr:len:file[,addr:len:file...] (hex addr/len): dump memory at exit.
+    if let Ok(spec) = std::env::var("METAEMU_DUMP_MEM") {
+        for e in spec.split(',') {
+            let p: Vec<&str> = e.split(':').collect();
+            if p.len() != 3 { continue; }
+            let (Ok(a), Ok(l)) = (u32::from_str_radix(p[0].trim_start_matches("0x"), 16), u32::from_str_radix(p[1].trim_start_matches("0x"), 16)) else { continue };
+            let buf: Vec<u8> = (0..l).map(|i| cpu.memory.read8(a.wrapping_add(i)).unwrap_or(0)).collect();
+            if std::fs::write(p[2], &buf).is_ok() { println!("[DUMP] {:08x}+{:x} -> {}", a, l, p[2]); }
+        }
+    }
 }

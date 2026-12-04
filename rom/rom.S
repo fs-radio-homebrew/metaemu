@@ -21,7 +21,7 @@ _rom_start:
 	.org 0x0014
 	B	_rom_delay_unit		/* script op 0: one delay unit */
 	.org 0x003c
-	B	rom_unimpl_003c
+	B	_rom_delay_unit	/* image B script op 0 callback (same contract as 0x14) */
 	.org 0x1034
 	B	rom_unimpl_1034
 	.org 0x1038

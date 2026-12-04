@@ -155,9 +155,10 @@ impl Peripheral for IrqShare {
 /// uses are mapped. `METAEMU_PERIPHERALS=all` restores the full legacy set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeripheralProfile {
-    /// ROM + stage2 + image A: FSB/SPI1 (AT45), USB, chip id, core-memory
-    /// port, IRQ controller, debug UART, boot straps.
-    ImageA,
+    /// Validated boot set (ROM + stage2 + image A or image B): FSB/SPI1 (AT45),
+    /// USB, chip id, core-memory port, IRQ controller, debug UART, boot straps.
+    /// Independent of `METAEMU_BOOT_IMAGE` (default image B, `A`/`DFU` = image A).
+    Boot,
     /// Legacy full set (contains known address collisions).
     All,
 }
@@ -166,7 +167,7 @@ impl PeripheralProfile {
     pub fn from_env() -> Self {
         match std::env::var("METAEMU_PERIPHERALS") {
             Ok(v) if v.eq_ignore_ascii_case("all") => Self::All,
-            _ => Self::ImageA,
+            _ => Self::Boot,
         }
     }
 }
