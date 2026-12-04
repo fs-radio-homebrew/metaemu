@@ -16,9 +16,11 @@ Compilati da `build_linux.sh` / `build_windows.sh` (o `cargo build --release -p 
    CRC vengono ripatchati. Nessuno shift dell'FSH1: l'FS sta già sul confine
    0x4000 successivo al core (0x230000 per l'ISU 0037, 0x234000 nel dump reale
    perché il core del dump è più lungo).
-3. **Config**: pagina 128 (0x10800) = `<module>_V<version>.bin`; NVRAM (pagine
-   < app non usate dal bootloader + ultime 128 pagine FSMD) tenuta dal donor solo
-   se la customisation coincide (`auto`), altrimenti 0xFF.
+3. **Config**: pagina 128 (0x10800) = `<module>_V<version>.bin`; NVRAM utente (pagine
+   < app non usate dal bootloader) tenuta dal donor solo se la customisation coincide
+   (`auto`), altrimenti 0xFF. La **FSMD** (ultime 128 pagine, magic `FSMD`: dati di
+   fabbrica/calibrazione del modulo, mai presenti nell'ISU) è **sempre** copiata dal
+   donor: senza, il core 0286 va in overflow dello stack (loop di interrupt) a ~99M istr.
 4. **Geometria**: 528 B × 8192 pagine; se la sap non entra (app + sap + 128 FSMD)
    le pagine raddoppiano (16384, l'emulatore riporta allora AT45DB642: status 0xBC).
 5. **Validazione**: catena boot script fino a EXEC con CRC di record e payload,

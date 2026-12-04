@@ -8,7 +8,7 @@
 //!   page 128 (0x10800)   firmware name "<module>_V<version>.bin" (zero padded page)
 //!   other pages < app    NVRAM / settings / presets (customisation specific)
 //!   page app (682)..     `.sap` body written linearly (boot script, stage3, FSH1 core, FSH1 fs)
-//!   last 128 pages       FSMD (NVRAM)  — app region max 0x1CD6 pages (DFU limit)
+//!   last 128 pages       FSMD factory module data (always copied from donor) — app region max 0x1CD6 pages (DFU limit)
 //! AT45 address = page << 10 | byte.
 //!
 //! Build: cargo build --release -p metaemu-isutool (or build_linux.sh / build_windows.sh)
@@ -186,11 +186,21 @@ fn main() {
             fl[p * PAGE..(p + 1) * PAGE].copy_from_slice(&dn[p * PAGE..(p + 1) * PAGE]);
         }
     }
-    if keep && dn_pages >= TAIL_PAGES {
+    // FSMD (factory module data / calibration, magic "FSMD") in the tail area: never in
+    // the ISU and never written by updates, the core needs it -> always copy from donor.
+    if dn_pages >= TAIL_PAGES {
         let (s, d) = ((dn_pages - TAIL_PAGES) * PAGE, (pages - TAIL_PAGES) * PAGE);
-        fl[d..d + TAIL_PAGES * PAGE].copy_from_slice(&dn[s..s + TAIL_PAGES * PAGE]);
+        let tail = &dn[s..s + TAIL_PAGES * PAGE];
+        let fsmd = (0..TAIL_PAGES).find(|p| &tail[p * PAGE..p * PAGE + 4] == b"FSMD");
+        match fsmd {
+            Some(p) => println!("FSMD: copied from donor (page {})", dn_pages - TAIL_PAGES + p),
+            None => eprintln!("warning: donor has no FSMD block in its last {} pages; the core may fail to boot", TAIL_PAGES),
+        }
+        if keep || fsmd.is_some() {
+            fl[d..d + TAIL_PAGES * PAGE].copy_from_slice(tail);
+        }
     }
-    println!("NVRAM: {}", if keep { "kept from donor" } else { "erased (0xFF)" });
+    println!("NVRAM: {}", if keep { "kept from donor" } else { "erased (0xFF), FSMD preserved" });
     // page 0 header: 16 bytes, CRC-16 residue 0x1D0F; u32@8 = boot-script AT45 address
     if crc16(&fl[..16]) != 0x1D0F { die("donor page 0 header CRC invalid".into()); }
     if script != donor_script {
