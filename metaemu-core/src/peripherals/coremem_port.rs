@@ -46,7 +46,8 @@ impl CoreMemPort {
         match bank {
             0x11 => Some(0x8001_0000 + (word_addr << 2)),           // SRAM bank 1
             0x10 => Some(0x8000_0000 + (word_addr << 2)),           // SRAM bank 0 (se usato)
-            0x04 | 0x14 => Some(0x0400_0000 + (word_addr << 2)),    // Coremem region (0x0400_0000 / 0xE000_0000)
+            0x04 => Some(0x0400_0000 + (word_addr << 2)),           // Coremem region (0x0400_0000 / 0xE000_0000)
+            0x12..=0x14 => Some(0x8000_0000 + ((bank - 0x10) << 16) + (word_addr << 2)), // SRAM 0x80020000..0x8004FFFF (0067 loads code up to 0x80041324)
             0xB0..=0xBF => Some(0xB000_0000 + ((bank - 0xB0) << 16) + (word_addr << 2)), // DDR banks
             _ => {
                 // Fallback: formula generica 0x8000_0000 + (bank-0x10)*64KB

@@ -79,7 +79,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
     // Physical memory: on-chip ROM + RAM banks, all zero (the ROM fills them).
     const BANKS: [(u32, u32, &str); 6] = [
         (0x0400_0000, 0x0100_0000, "coremem_04000000"),
-        (0x8001_0000, 0x0003_0000, "sram_80010000"),
+        (0x8001_0000, 0x0004_0000, "sram_80010000"), // to 0x80050000: 0067 loads code up to 0x80041324
         (0x8200_0000, 0x0001_0000, "sram_82000000"),
         // Audio/DSP shared RAM window used by the core (0x60004358..0x600043C0
         // descriptor block). Writes used to fall into unmodelled I/O registers
@@ -116,7 +116,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         let mut pl = p.lock().unwrap();
         if let Some(core_mem) = pl.as_any_mut().downcast_mut::<crate::peripherals::coremem_port::CoreMemPort>() {
             if let Some(sram) = &sram_bank {
-                core_mem.add_ram(Arc::new(Mutex::new(sram.clone())), 0x8001_0000, 0x0003_0000);
+                core_mem.add_ram(Arc::new(Mutex::new(sram.clone())), 0x8001_0000, 0x0004_0000);
             }
             if let Some(ddr) = &ddr_bank {
                 core_mem.add_ram(Arc::new(Mutex::new(ddr.clone())), 0xB000_0000, 0x0200_0000);
