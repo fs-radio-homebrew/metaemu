@@ -187,6 +187,9 @@ pub struct MetaCpu {
     pub stop_rom: Option<u32>,
     /// Write log for a PC (METAEMU_TRACE_PC=hex): "pc: addr <- value".
     pub pc_write_log: Option<(u32, Vec<(u64,u32,u32)>)>,
+    /// TXUXXRXDT (0x0480FFF0) / TXUXXRXRQ (0x0480FFF8): any-thread register port.
+    pub uxx_dt: u32,
+    pub uxx_rq: u32,
 }
 
 /// Line buffer for METAEMU_TRACE_STRINGS serial byte capture.
@@ -359,6 +362,8 @@ impl MetaCpu {
             bootfn_last: 0,
             rom_trace: Vec::new(),
 
+            uxx_dt: 0,
+            uxx_rq: 0x8000_0000,
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
@@ -511,6 +516,32 @@ impl MetaCpu {
     fn ld8(&mut self, a: u32) -> Result<u32, String> {
         match self.memory.read8(a) { Ok(v) => Ok(v as u32), Err(MemError::Unmapped { .. }) if Self::is_io(a) => { self.mmio_note(a, None); Ok(0) } Err(e) => Err(e.to_string()) }
     }
+    /// TXUXXRXRQ request: DREADY(31) RDnWR(16) thread(13:12) reg(8:4) unit(3:0).
+    /// Transfers between TXUXXRXDT and another thread's register, completing
+    /// immediately (DREADY set). Used by stage3 to set up a thread's context.
+    fn uxx_request(&mut self, rq: u32) {
+        let t = ((rq >> 12) & 3) as usize;
+        let reg = (rq >> 4) & 0x1F;
+        let unit = rq & 0xF;
+        let read = rq & 0x1_0000 != 0;
+        if env_on!("METAEMU_TRACE_MMIO") { eprintln!("[UXXRX] {} T{} unit {} reg {} data {:#x}", if read {"RD"} else {"WR"}, t, unit, reg, self.uxx_dt); }
+        if t < NUM_HW_THREADS {
+            let saved = self.active_thread;
+            self.active_thread = t as u8;
+            if read {
+                self.uxx_dt = self.rd(unit, reg).unwrap_or(0);
+            } else if unit == U_PC {
+                let v = self.uxx_dt;
+                let r = self.active_regs();
+                if reg == 0 { r.pc = v; } else { r.pcx = v; }
+            } else {
+                let v = self.uxx_dt;
+                let _ = self.wr(unit, reg, v);
+            }
+            self.active_thread = saved;
+        }
+        self.uxx_rq = rq | 0x8000_0000;
+    }
     /// T<n>UCTREG<r> (0x04800000 + n*0x1000 + r*8): memory-mapped CT registers.
     fn uct_reg(a: u32) -> Option<(usize, u32)> {
         if a & 0xFFFF_0F07 == 0x0480_0000 && a & 0xFF < 0x100 && ((a >> 12) & 0xF) < NUM_HW_THREADS as u32 {
@@ -518,6 +549,8 @@ impl MetaCpu {
         } else { None }
     }
     fn ld32(&mut self, a: u32) -> Result<u32, String> {
+        if a == 0x0480_FFF0 { return Ok(self.uxx_dt); }
+        if a == 0x0480_FFF8 { return Ok(self.uxx_rq); }
         if let Some((t, r)) = Self::uct_reg(a) {
             let saved = self.active_thread;
             self.active_thread = t as u8;
@@ -598,6 +631,8 @@ impl MetaCpu {
             }
             return Ok(());
         }
+        if a == 0x0480_FFF0 { self.uxx_dt = v; return Ok(()); }
+        if a == 0x0480_FFF8 { self.uxx_request(v); return Ok(()); }
         if let Some((t, r)) = Self::uct_reg(a) {
             let saved = self.active_thread;
             self.active_thread = t as u8;
@@ -837,8 +872,15 @@ impl MetaCpu {
     fn advance_timers(&mut self, us: u32) {
         for t in self.threads.iter_mut().filter(|t| t.running) {
             let r = &mut t.regs;
-            // TXTIMER: free-running 1 MHz clock.
+            // TXTIMER: free-running 1 MHz clock. Background timer trigger
+            // (TXSTAT bit 0) on the crossing from negative to >= 0, same rule
+            // as TXTIMERI/TXSTATI (stage3 delay: TXTIMER=-8192, TXMASK|=1,
+            // then a blocking MOV from TXSTAT).
+            let old4 = r.ct[4] as i32;
             r.ct[4] = r.ct[4].wrapping_add(us);
+            if old4 < 0 && (r.ct[4] as i32) >= 0 {
+                r.tr[0] |= 1;
+            }
             // TXTIMERI: counts up with the same clock; interrupt-level timer
             // trigger (TXSTATI bit 0) on the crossing from negative to >= 0.
             let old = r.ct[13] as i32;
@@ -878,6 +920,10 @@ impl MetaCpu {
             // Armed interrupt timer: TXTIMERI < 0 fires after -TXTIMERI us.
             if r.tr[3] & 1 != 0 && (r.ct[13] as i32) < 0 {
                 v.push((r.ct[13] as i32).unsigned_abs() as u64);
+            }
+            // Armed background timer: TXTIMER < 0 with TXMASK bit 0.
+            if r.tr[1] & 1 != 0 && (r.ct[4] as i32) < 0 {
+                v.push((r.ct[4] as i32).unsigned_abs() as u64);
             }
             v
         }).min();
