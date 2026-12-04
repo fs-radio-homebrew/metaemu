@@ -20,11 +20,28 @@ pub struct SystemIrqController {
     global_enable: u32,
     /// RAM backing for unmodelled registers in the IRQ window.
     scratch: std::collections::HashMap<u32, u32>,
+    /// Lock-free summary for the CPU hot path (see `IRQ_ST_*`), refreshed on
+    /// every state change so the CPU only takes the mutex when needed.
+    status: Arc<std::sync::atomic::AtomicU8>,
 }
+
+/// Some enabled IRQ is active (pending or asserted level-sensitive).
+pub const IRQ_ST_ACTIVE: u8 = 1;
+/// IRQ 33 is enabled and routed (self-test precondition).
+pub const IRQ_ST_SELFTEST: u8 = 2;
 
 impl SystemIrqController {
     pub fn new() -> Self {
         Self { vector: vec![0; 128], ..Default::default() }
+    }
+
+    /// Shared handle to the lock-free status summary.
+    pub fn status_handle(&self) -> Arc<std::sync::atomic::AtomicU8> { self.status.clone() }
+    fn sync(&self) {
+        let mut st = 0;
+        if (self.pending | (self.level & self.level_sense)) & self.enabled != 0 { st |= IRQ_ST_ACTIVE; }
+        if self.selftest_ready() { st |= IRQ_ST_SELFTEST; }
+        self.status.store(st, std::sync::atomic::Ordering::Release);
     }
 
     /// Assert an external IRQ from a device. `level` holds the source active
@@ -40,6 +57,7 @@ impl SystemIrqController {
             self.pending |= 1u128 << irq;
         }
         self.level = (self.level & !(1u128 << irq)) | ((active as u128) << irq);
+        self.sync();
     }
     fn bank_mask(&self, bank: usize) -> u32 {
         let lo = (bank * 32) as u128;
@@ -50,6 +68,7 @@ impl SystemIrqController {
         let mask = (v as u128) << lo;
         if is_pending { self.pending &= !mask; } // write-1-to-clear
         else { self.level = (self.level & !mask) | mask; }
+        self.sync();
     }
 
     pub fn selftest_ready(&self) -> bool {
@@ -65,9 +84,11 @@ impl SystemIrqController {
     /// Deliver enabled, pending triggers to their META threads.
     pub fn deliver(&self, threads: &mut [crate::ThreadContext]) -> usize {
         let mut delivered = 0;
-        for irq in 0..128u32 {
-            let active = (self.pending | (self.level & self.level_sense)) & (1u128 << irq) != 0;
-            if !active || self.enabled & (1u128 << irq) == 0 { continue; }
+        // Called every instruction: only visit enabled, active IRQ bits.
+        let mut mask = (self.pending | (self.level & self.level_sense)) & self.enabled;
+        while mask != 0 {
+            let irq = mask.trailing_zeros();
+            mask &= mask - 1;
             let trig = self.vector[irq as usize] & 0xF;
             if !(4..8).contains(&trig) { continue; }
             let thread = (trig - 4) as usize;
@@ -117,6 +138,7 @@ impl Peripheral for SystemIrqController {
             }
             a => { self.scratch.insert(a, val); }
         }
+        self.sync();
         Ok(())
     }
     fn name(&self) -> &str { "System interrupt controller" }

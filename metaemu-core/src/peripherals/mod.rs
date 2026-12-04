@@ -9,7 +9,7 @@ mod spi1;
 mod fsb;
 mod fsb_msg;
 mod at45_slave;
-mod system_irq;
+pub(crate) mod system_irq;
 mod irq;
 mod irq_share;
 mod irq_selftest;

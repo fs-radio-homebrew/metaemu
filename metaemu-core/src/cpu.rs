@@ -34,6 +34,31 @@ macro_rules! env_val { ($n:literal) => {{
 
 pub const NUM_HW_THREADS: usize = 4;
 
+const TRACE_LEN: usize = 4096;
+/// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
+pub struct TraceRing { buf: Box<[(u8, u32, u32)]>, head: usize, len: usize }
+impl Default for TraceRing {
+    fn default() -> Self { Self { buf: vec![(0, 0, 0); TRACE_LEN].into_boxed_slice(), head: 0, len: 0 } }
+}
+impl Clone for TraceRing {
+    fn clone(&self) -> Self { Self { buf: self.buf.clone(), head: self.head, len: self.len } }
+}
+impl TraceRing {
+    #[inline]
+    pub fn push(&mut self, e: (u8, u32, u32)) {
+        self.buf[self.head] = e;
+        self.head = (self.head + 1) & (TRACE_LEN - 1);
+        if self.len < TRACE_LEN { self.len += 1; }
+    }
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    /// Entries oldest -> newest.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &(u8, u32, u32)> + '_ {
+        let start = (self.head + TRACE_LEN - self.len) & (TRACE_LEN - 1);
+        (0..self.len).map(move |i| &self.buf[(start + i) & (TRACE_LEN - 1)])
+    }
+}
+
 // Unit numbers (enum metag_unit)
 pub const U_CT: u32 = 0;
 pub const U_D0: u32 = 1;
@@ -149,6 +174,8 @@ pub struct MetaCpu {
     pub active_thread: u8,
     pub memory: Memory,
     pub irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>,
+    /// Lock-free IRQ controller summary (avoids a mutex per instruction).
+    irq_status: Arc<std::sync::atomic::AtomicU8>,
     /// Shared handle to the FSB channel/message engine (for device injection).
     pub fsb: Option<Arc<Mutex<crate::peripherals::FsbEngine>>>,
     pub cycle_count: u64,
@@ -168,7 +195,7 @@ pub struct MetaCpu {
     /// METAEMU_PROBE=1: statistics of accesses to unmodelled I/O addresses.
     pub probe: Option<std::collections::BTreeMap<u32, ProbeStat>>,
     /// Ring buffer of the last executed (thread, pc, insn) for post-mortem.
-    pub trace: std::collections::VecDeque<(u8, u32, u32)>,
+    pub trace: TraceRing,
     /// Write watchpoints [start, end) (METAEMU_WATCH=addr[:len],...): logged with PC.
     pub watch: Vec<(u32, u32)>,
     /// Per-PC execution counts (enabled with METAEMU_PROFILE=1).
@@ -346,14 +373,15 @@ impl MetaCpu {
     }
 
     pub fn new(memory: Memory, irq_controller: Arc<Mutex<crate::peripherals::SystemIrqController>>) -> Self {
+        let irq_status = irq_controller.lock().unwrap().status_handle();
         let mut threads: [ThreadContext; NUM_HW_THREADS] = Default::default();
         threads[0].running = true;
         Self {
-            threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
+            irq_status, threads, active_thread: 0, memory, irq_controller, fsb: None, cycle_count: 0, instruction_count: 0,
             breakpoints: HashMap::new(), single_step: false, stop_reason: StopReason::None,
             boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
-            trace: std::collections::VecDeque::with_capacity(4096),
+            trace: TraceRing::default(),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
                 let a = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
@@ -393,6 +421,8 @@ impl MetaCpu {
     }
     /// Deliver device IRQs to the META trigger registers of their target threads.
     pub fn deliver_irqs(&mut self) -> usize {
+        use crate::peripherals::system_irq::IRQ_ST_ACTIVE;
+        if self.irq_status.load(std::sync::atomic::Ordering::Acquire) & IRQ_ST_ACTIVE == 0 { return 0; }
         let irq = self.irq_controller.lock().unwrap();
         let n = irq.deliver(&mut self.threads);
         if n != 0 { debug!("delivered {} external IRQ triggers", n); }
@@ -402,6 +432,8 @@ impl MetaCpu {
     /// MCP controller has enabled and routed its interrupt.
     pub fn tick_irq_sources(&mut self) {
         if self.irq_selftest_done { return; }
+        use crate::peripherals::system_irq::IRQ_ST_SELFTEST;
+        if self.irq_status.load(std::sync::atomic::Ordering::Acquire) & IRQ_ST_SELFTEST == 0 { return; }
         let ready = self.irq_controller.lock().unwrap().selftest_ready();
         if ready {
             self.irq_controller.lock().unwrap().trigger(33);
@@ -829,8 +861,7 @@ impl MetaCpu {
         }
         trace!("T{} {:08x}: {:08x}", t, pc, insn);
         if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; }
-        if self.trace.len() == 4096 { self.trace.pop_front(); }
-        self.trace.push_back((t as u8, pc, insn));
+        self.trace.push((t as u8, pc, insn));
 
         // Strada 1: when every running thread is spinning in kernel/ROM code (or
         // blocked) with no pending trigger, jump the timebase to the next timer
@@ -1114,7 +1145,8 @@ impl MetaCpu {
             }
             return Ok(Flow::Next);
         }
-        match tp.name {
+        // Cheap prefilter: the special-cased names all start with R/L/N.
+        if matches!(tp.name.as_bytes().first(), Some(b'R' | b'L' | b'N')) { match tp.name {
             // RTH: switch execution level, continue with the next instruction.
             "RTH" => { let r = self.active_regs(); r.istat = !r.istat; return Ok(Flow::Next); }
             // RTI: return to background at PCX; PCX = where the next trigger enters.
@@ -1136,7 +1168,7 @@ impl MetaCpu {
             // NOP (0xA0FFFFFE, exact match in the binutils table): no operation.
             "NOP" => return Ok(Flow::Next),
             _ => {}
-        }
+        } }
         let r = match tp.enc {
             Enc::Branch => {
                 // META PC-relative branch: 19-bit signed word offset in bits 23-5

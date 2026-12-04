@@ -31,12 +31,27 @@ pub fn lookup(insn: u32) -> Option<&'static Template> {
     OPTAB.iter().find(|t| insn & t.mask == t.opc)
 }
 
-/// Memoising decoder (instruction word -> template index).
-#[derive(Default)]
-pub struct DecodeCache(std::collections::HashMap<u32, Option<u16>>);
+const DC_BITS: u32 = 16;
+const DC_NONE: u16 = u16::MAX;
+
+/// Memoising decoder (instruction word -> template index), direct-mapped:
+/// 64K slots of (insn, template index). A miss just re-runs the linear lookup.
+pub struct DecodeCache(Vec<(u32, u16)>);
+impl Default for DecodeCache {
+    fn default() -> Self {
+        let i0 = Self::lookup_idx(0);
+        DecodeCache(vec![(0, i0); 1 << DC_BITS])
+    }
+}
 impl DecodeCache {
+    fn lookup_idx(insn: u32) -> u16 {
+        OPTAB.iter().position(|t| insn & t.mask == t.opc).map(|i| i as u16).unwrap_or(DC_NONE)
+    }
+    #[inline]
     pub fn get(&mut self, insn: u32) -> Option<&'static Template> {
-        let i = *self.0.entry(insn).or_insert_with(|| OPTAB.iter().position(|t| insn & t.mask == t.opc).map(|i| i as u16));
-        i.map(|i| &OPTAB[i as usize])
+        let slot = (insn.wrapping_mul(0x9E37_79B1) >> (32 - DC_BITS)) as usize;
+        let e = &mut self.0[slot];
+        if e.0 != insn { *e = (insn, Self::lookup_idx(insn)); }
+        (e.1 != DC_NONE).then(|| &OPTAB[e.1 as usize])
     }
 }
