@@ -1,0 +1,97 @@
+# imageB (boot normale) full-LLE — stato e note
+
+Comando: `metaemu-cli run-flash-rom -f "Roberts istream2 at45db 528 22nov24.BIN" -m 150000000`
+(`METAEMU_BOOT_IMAGE` è opzionale: default = image B; `A`/`DFU` = image A).
+Profilo periferiche: `Boot` (stesso set per image A e B, vedi `PeripheralProfile`;
+prima si chiamava `ImageA`).
+
+## Catena verificata (2026-12-04)
+
+| istruzioni (≈) | fase | note |
+|---|---|---|
+| 0 | ROM clean-room `0x80005000` → chain AT45 → stage2 `0xE0000000` | |
+| ~1.3M | imageB: interprete dei record del boot script (pagine 682..724) | DATA op 0 = ritardo (callback ROM `0x8000003C`) |
+| ~1.9M | EXEC → stage3 `0xE0002800` (codice anche a `0x80010000`) | |
+| 2–12M | stage3: scansione `"FSH1"`, lettura + CRC, poi LZO1X del core | `[BOOT] LZO decompress complete` a ~12.7M |
+| 12–61M | stage3: script di caricamento del core (LOAD/ZERO via porta core-memory) | lento: una word per volta via MMIO |
+| 61.29M | EXEC del core: T2 `A0StP=0xB085F000 PC=0xB0375000` via TXUXXRX + `TXENABLE[2]=1`; T0 → crt0 del core | |
+| 61.3M→ | MEOS gira su T0 e T2 (kick/scheduler); init driver | |
+| 61.34M | driver SCB/I2C porta 0 (`0x02045400`) avvia un trasferimento | **blocco attuale**: nessun IRQ 5 (HW line 9) |
+
+Dopo 61.5M non vengono più toccati indirizzi hardware nuovi (`METAEMU_PROBE`):
+i thread restano nell'idle TBI (`0x80022808`) in attesa di eventi.
+
+## Correzioni emulatore/ROM emerse (in ordine di incontro)
+
+1. **ROM `0x8000003C`** — callback dello "script op 0" di imageB, contratto
+   `(ctx, handle, 0, 0, 0, 4)` chiamato N=200 volte dopo le scritture PLL.
+   Stesso contratto di `0x14` ⇒ la ROM clean-room lo mappa su `rom_delay_unit`.
+   (Dedotto dal chiamante; la ROM reale non è mai stata dumpata.)
+2. **SPI1 RX DMA + coda PIO** (`fsb.rs::dma_complete`) — per un record AT45 di
+   526 B il master SPI1 è programmato per 526 byte (`+0x04 = 0x20D`), ma il canale
+   RX MDC sposta solo la parte allineata a 8 (`0x208` = 520); i 6 byte restanti
+   (ultima word dati + CRC) il firmware li legge via PIO (`+0x24` livello, `+0x60`
+   dato). Prima la FIFO veniva svuotata ⇒ ogni record perdeva l'ultima word
+   (`0x000000FF`), stage3 corrotto a `E0003C4C`. Ora restano `xfer_left - len` byte.
+3. **`_rom_crc16` reale** (`rom/rom_crc16.S`) — era uno stub che restituiva
+   sempre `0x1D0F`. È **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, MSB first,
+   no xorout). Su un record AT45 intero (CRC incluso) il residuo è `0x1D0F`
+   (verificato su tutti i 24 record del dump). Stage3 la usa (slot ROM API
+   `0x1B8`) per verificare l'archivio FSH1 ⇒ con lo stub scartava l'archivio e
+   finiva nel loop LED.
+4. **Trigger del timer di background** (`cpu.rs::advance_timers`) — `TXTIMER`
+   (CT.4) che passa da negativo a ≥0 imposta `TXSTAT` bit 0 (come
+   `TXTIMERI`→`TXSTATI`). Stage3 fa `TXTIMER=-8192; TXMASK|=1; MOV Dx,TXSTAT`
+   (lettura bloccante). L'idle-skip considera anche questo timer.
+5. **Porta TXUXXRX** (`0x0480FFF0` dato / `0x0480FFF8` richiesta) — formato
+   `DREADY(31) | RDnWR(16) | thread<<12 | reg<<4 | unit` (unit: CT 0, D0 1, D1 2,
+   A0 3, A1 4, PC 5, TR 7). Completamento immediato. Usata dall'EXEC di stage3.
+6. **`TXENABLE`** — bit 0 avvia un thread fermo; in lettura i bit 10:8 riportano
+   il numero del thread (read-only). MEOS (`KRN_threadId` `0x80022458`) ricava da
+   lì l'indirizzo del proprio `T<n>KICKI` (`0x04800808 + n<<12`): con 0 fisso T2
+   faceva il kick a T0 e restava per sempre in attesa della propria chiamata kernel.
+
+## Strumenti aggiunti
+
+- `METAEMU_PROBE=1` — riga `[PROBE] new R/W` al primo accesso a ogni indirizzo
+  I/O non modellato + report per blocco 4 KiB a fine run (CLI e UI);
+  logga anche `[TXENABLE]`.
+- `METAEMU_DUMP_MEM=addr:len:file[,...]` — dump memoria a fine run (hex).
+  Utile per il codice in core memory `0x8001xxxx` (scritto dalla porta
+  core-memory, invisibile a `METAEMU_WATCH`) e per il core in DDR.
+- `METAEMU_TRACE_FROM=<n>` — trace istruzioni solo dall'istruzione n.
+- `METAEMU_PROFILE=1` ora anche con `run-flash-rom`.
+- `METAEMU_TRACE_PREEMPT=1` — riattiva il log `[PREEMPT]` (prima sempre attivo,
+  inondava la console della UI).
+- Il dump finale stampa i registri di tutti i thread in esecuzione.
+
+## Blocco attuale: SCB/I2C porta 0 (`0x02045400`)
+
+Da `sdk/docs/IRQ_MAP.md`: IRQ logico 5 = linea HW 9, handler `0x8003B0D8`,
+descrittore `0xB00CC398 = {base 0x02045400, idx 0, rx_byte 0xB00BDAB0,
+nack 0xB00BDB18, done 0xB00BDB44}` (done = sblocco semaforo `0xB00CA8F0`).
+Registri osservati (offset da `0x02045400`):
+
+| off | uso osservato |
+|---|---|
+| `+0x00` | controllo: bit0 enable, bit1/2 modo, `|= 0x20/0x40` in setup (valori 0x40, 0x60, 0x62) |
+| `+0x04` | bit 12 / bit 3 (pulizia in `0x8003B5D8..`) |
+| `+0x14`, `+0x18` | divisori clock (`0xB8`, `0xBF`) |
+| `+0x2C` | stato interrupt (da IRQ_MAP, non ancora letto: l'IRQ non arriva mai) |
+| `+0x30` | abilitazione interrupt (16 bit; maschere `0xFE`, `0x58`, `0x5E`, `|0x200`) |
+| `+0x38` | byte basso = numero byte − 1 |
+| `+0x3C` | byte basso = indirizzo slave |
+| `+0x6C` | bit0 = start/flush |
+| `+0x70` | bit0 = busy (polling) |
+
+Sequenza osservata a 61.34M: reset `+0x6C`, maschera `+0x30`, `+0x00` 0x40→0x60,
+`+0x38=0`, `+0x3C=2`, `+0x6C=1`, poi `+0x00=0x62`, divisori, `+0x6C=1` e
+riabilitazione di IRQ 5 nel controller di sistema (`0x02000070 |= 0x20`).
+Serve un modello minimo del controller che completi il trasferimento (ACK),
+imposti lo stato in `+0x2C` e alzi la linea HW 9.
+
+## Altri indirizzi non modellati visti (METAEMU_PROBE, 150M istr.)
+`0x02047000..0x02047308` (ADC/pad, stage3+kernel), `0x02045000..0x0204504C`
+(pinmux, solo stage3), `0x0603B898/8A1/8B8/8DC` (kernel `0x8003187C`, R poi W 1:
+sembra un lock hardware), `0x02028000..28` (stage3, solo scritture: clock?),
+`0x03000000..18` (stage3, `0x33FF`), `0x02002000` (ROM).

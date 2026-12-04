@@ -1,7 +1,7 @@
 # metaemu — META CPU emulator for Frontier Silicon FS2026
 
-**Status:** Experimental boot of the 0037 firmware from a flash dump. The system IRQ controller is modelled, but complete boot and serial output remain unverified. A complete boot and serial output have not been verified.
-**Date:** 2026-11-28
+**Status:** Experimental boot of the 0037 firmware from a flash dump. The normal image B boot now runs ROM → stage2 → imageB → stage3 (FSH1 check, LZO, core load) → core EXEC → MEOS on T0 and T2 (~61.3M instructions), and stops waiting for the SCB/I2C port 0 interrupt (`0x02045400`, IRQ 5). Display and serial output not yet reached. Details: `docs/IMAGEB_FULL_LLE.md`.
+**Date:** 2026-12-04
 **Directory:** `/home/eddi/Technisat DigitRadio 580/metaemu/`
 
 ---

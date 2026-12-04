@@ -105,3 +105,13 @@ specific channel and frame layout a blocked task consumes are not yet known.
 Next RE step: determine, from the 0286 frame parser `FUN_800384fc` and the
 per-channel stream-descriptor table (ctx+0x50/+0x58/+0x5c/+0x68), the exact
 frame a waiting task accepts, and which channel each class-20/43 port opens.
+
+## SPI1 (AT45) via MDC: coda PIO dopo la DMA (2026-12-04)
+
+Per le letture AT45 di imageB il master SPI1 (`0x02043300`) è programmato con il
+numero totale di byte (`+0x04` = count−1, es. `0x20D` per un record di 526 B), ma
+il canale RX MDC (ch1) trasferisce solo la parte allineata a 8 byte
+(ctrl len `0x208` = 520). I byte restanti (6) rimangono nella FIFO RX e il firmware
+li legge via PIO (`+0x24` = livello FIFO, `+0x60` = dato). `fsb.rs::dma_complete`
+ora conserva `xfer_left − len` byte nella FIFO invece di svuotarla; prima ogni
+record perdeva l'ultima word e stage3 veniva caricato corrotto.

@@ -61,7 +61,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       SRAM tra script DMA'd (0x80010000..0x80015348) e vector table/kernel.
       Verificare se bank=0x11 deve mappare a SRAM dedicata allo script (non kernel),
       oppure se lo script va in un altro indirizzo.
-- [ ] stage3 → EXEC core: raggiungere il caricamento ed esecuzione del core 0037.
+- [x] stage3 → EXEC core: caricamento ed esecuzione del core 0037 (61.29M istr., vedi `docs/IMAGEB_FULL_LLE.md`).
 - [ ] GPIO, clock/reset, IRQ routing completi per activation display/audio.
 - [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi.
 
@@ -73,10 +73,20 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       istruzioni, poi rientro in stage2).
 - [x] Registri IRQ non modellati (`0x04820004/08/...`) RAM-backed invece di
       errore periferico (bloccavano il boot).
-- [ ] T1..T3 ricevono entry point non valido (PC = top della finestra core
-      memory): la tabella thread/vector SRAM `0x80010xxx` non viene mai scritta
-      (0 byte non-zero, nessuna scrittura osservata). Da capire chi la installa.
-- [ ] Raggiungere stage3/LZO ed il core 0037 nel boot normale.
+- [x] T1..T3 entry point: superato. Stage3 avvia solo T2 (`PC=0xB0375000`,
+      `A0StP=0xB085F000`) via TXUXXRX + `TXENABLE`; il codice in `0x8001xxxx` è
+      scritto dalla porta core-memory (non visibile a `METAEMU_WATCH`, usare
+      `METAEMU_DUMP_MEM`).
+- [x] Raggiungere stage3/LZO ed il core 0037 nel boot normale.
+- [x] ROM `0x8000003C` = delay dello script op 0; `_rom_crc16` reale (CCITT-FALSE).
+- [x] SPI1 RX DMA: coda PIO conservata nella FIFO (record AT45 non più troncati).
+- [x] `TXTIMER` → `TXSTAT` bit0; porta TXUXXRXDT/RQ; `TXENABLE` (start + id thread).
+- [ ] **Modellare SCB/I2C porta 0 `0x02045400`** (IRQ 5 / linea HW 9, handler
+      `0x8003B0D8`): completamento trasferimento + stato `+0x2C` + IRQ. Blocco
+      attuale del boot B a 61.34M istruzioni.
+- [ ] Identificare `0x0603B898..` (lock HW?), `0x02028000`, `0x03000000`.
+- [ ] Velocità: lo script di caricamento del core via porta core-memory richiede
+      ~50M istruzioni (una word per volta via MMIO).
 
 
 ### Diagnostica boot (opt-in, default-off)
@@ -85,7 +95,9 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Rimuovere preload-script fragile una volta che il DMA hardware è fedele.
 - [x] `METAEMU_TRACE_STRINGS=1`: logga i puntatori alle stringhe rodata di imageA
       (`[STR]`, es. "DFU mode", "Test DFU device") e i byte ASCII su MMIO (`[SER]`).
-- [x] `METAEMU_BOOT_IMAGE=A` default per il boot DFU; `--lle` rimosso (LLE unico).
+- [x] `METAEMU_BOOT_IMAGE`: default image B; `A`/`DFU` = image A. `--lle` rimosso (LLE unico).
+- [x] `METAEMU_PROBE=1` (I/O non modellato), `METAEMU_DUMP_MEM`, `METAEMU_TRACE_FROM`,
+      `METAEMU_TRACE_PREEMPT`; profilo PC anche in `run-flash-rom`.
 
 ---
 
@@ -96,7 +108,8 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] IRQ 0037 identificati: 5, 33, 34, 60, 8, 72. IRQ 33/34 → MCP 0x02001000.
 - [ ] Verificare perché il self-test IRQ non sblocca MEOS (cattura PC/TXSTAT/TXPOLL
       del thread target prima/dopo delivery; abilitato? trigger a priorità più alta?).
-- [ ] Identificare i device dietro IRQ 5, 8, 60, 72 dai rispettivi handler.
+- [ ] Identificare i device dietro IRQ 8, 60, 72 dai rispettivi handler
+      (IRQ 5 = SCB/I2C porta 0 `0x02045400`, vedi `sdk/docs/IRQ_MAP.md`).
       IRQ 37 e 81 NON sono attaccati in questa immagine 0037.
 - [ ] Implementare il protocollo MCP solo dopo aver identificato il data format;
       NON sintetizzare serial/panel data per forzare il boot.

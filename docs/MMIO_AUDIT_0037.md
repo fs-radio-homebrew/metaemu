@@ -27,7 +27,7 @@ base più alta ≤ addr, quindi anche le sovrapposizioni parziali sono ambigue.
 | 4 | ADC `0x0204_7048` / `+0x4C` | CTRL=`ch<<3\|0xC002`, bit6 pulse=reset, **bit0=start**; RESULT azzerato, poll bit0, `(r>>1)&0x3FF` | `adc.rs`: conversione avviata da **write su `+0x4C`**; canale ignorato | Start invertito (funziona per caso); impossibile simulare tasti di boot su ch1/ch2. | 🟠 |
 | 5 | pad `0x0204_7150/0x160` | bit10 / bits[11:10] | gestiti solo `154/158/164` | scritture perse | 🟢 |
 | 6 | SPI0 `0x0204_3500`; CS GPIO `0x0205_0000/04`, `0x0205_1000/04`; pad `0x0204_5000/08` | documentati (mask<<16\|value) | nessun driver | accessi su "unmapped I/O" (`cpu.rs::mmio_read`); CS SPI non modellato | 🟠 |
-| 7 | `0x0480_0000` | TXENABLE / T<n>UCTREG (`+t*0x1000`), `+0x20` = TXTIMER, `0x0480FFF0/F8` TXUXXRX | `GpioInputStatus::new(0x04800000)` (pin boot-mode all'offset 0) | `cpu.rs::uct_reg` intercetta `0x0480t0xx` prima del bus → il pin DFU di `GpioInputStatus` non viene mai letto. | 🟠 |
+| 7 | `0x0480_0000` | TXENABLE / T<n>UCTREG (`+t*0x1000`), `+0x20` = TXTIMER, `0x0480FFF0/F8` TXUXXRX | `GpioInputStatus::new(0x04800000)` (pin boot-mode all'offset 0) | `cpu.rs::uct_reg` intercetta `0x0480t0xx` prima del bus → il pin DFU di `GpioInputStatus` non viene mai letto. Aggiornamento 2026-12-04: `cpu.rs` modella anche `TXENABLE` (bit0 avvia il thread, bit 10:8 = numero thread in lettura) e la porta `TXUXXRXDT/RQ` `0x0480FFF0/F8` (vedi `IMAGEB_FULL_LLE.md`). | 🟠 |
 | 8 | Display `0x0206_2000` | 64 KB | `DisplayController` size 0x100 | offset > 0xFF non mappati | 🟢 |
 
 ## Incoerenze interne alla documentazione
@@ -68,3 +68,21 @@ base più alta ≤ addr, quindi anche le sovrapposizioni parziali sono ambigue.
 5. Driver CS GPIO `0x0205_0000/1000` + SPI0 `0x0204_3500` (stub con trace).
 6. Rimuovere `GpioInputStatus` da `0x0480_0000`; boot-mode via ADC/scratch.
 7. Allineare `HARDWARE_0037.md` (sezioni USB, Timer, Not Yet Implemented).
+
+## Aggiornamento 2026-12-04 (boot image B fino a MEOS)
+
+Inventario degli accessi a I/O **non modellato** raccolto con `METAEMU_PROBE=1`
+(150M istruzioni, image B). Dettagli e significato in `IMAGEB_FULL_LLE.md`.
+
+| blocco | chi | accessi | ipotesi |
+|---|---|---|---|
+| `0x0204_7000..0x0204_7308` | stage3 + kernel (`0x80038f..`, `0x8003a4..`) | ~2400 | ADC / pad / clock (noto) |
+| `0x0204_5000..0x0204_504C` | stage3 (solo scritture, pattern `0x11111111`/`0x33333333`) | ~780 | pinmux |
+| `0x0204_5400..0x0204_5470` | kernel `0x8003ae..`/`0x8003b4..` | ~50 | **SCB/I2C porta 0** (IRQ 5 / HW 9): blocco attuale |
+| `0x0603_B898..8DC` | kernel `0x8003187C`/`0x800318C8` | pochi | lock hardware? (R, poi W 1 / W 0) |
+| `0x0202_8000..28` | stage3, solo scritture | 4 | clock/PLL? |
+| `0x0300_0000..18` | stage3 (`0x33FF`) | 4 | ? |
+| `0x0200_2000` | ROM | 1 | ? |
+
+Risposta parziale alla domanda 1: `0x0200_0004` bit 0 è il **LED** del pannello
+(verificato con la skin), non uno strobe di reset.

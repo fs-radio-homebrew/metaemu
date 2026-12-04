@@ -108,14 +108,18 @@ metaemu/
 The emulator supports numerous environment variables for debugging, tracing, and controlling behavior:
 
 ### Boot Control
-- `METAEMU_BOOT_IMAGE=A` - Force boot from image A (USB DFU recovery) instead of normal image B
+- `METAEMU_BOOT_IMAGE=A` - Force boot from image A (USB DFU recovery). Optional: the default is the normal image B boot
 - `METAEMU_USB_HOST=1` - Enable USB host simulator (for DFU operations)
 - `METAEMU_USB_FIRMWARE=<path>` - Path to firmware file for DFU download (host→device)
 - `METAEMU_USB_UPLOAD=1` - Enable DFU upload mode (device→host)
 - `METAEMU_USB_UPLOAD_OUTPUT=<path>` - Output path for uploaded firmware
 
 ### Tracing & Debugging
+- `METAEMU_PROBE=1` - Report accesses to unmodelled I/O: live `[PROBE] new R/W` line on the first access to each address, plus a per-4 KiB-block summary at exit (CLI and UI). Also logs `[TXENABLE]` thread starts
+- `METAEMU_DUMP_MEM=<addr>:<len>:<file>[,...]` - Dump memory to files at exit (hex addr/len), e.g. code written to core memory `0x8001xxxx` or the core in DDR
 - `METAEMU_TRACE_INSN=1` - Trace every instruction with disassembly
+- `METAEMU_TRACE_FROM=<n>` - Trace instructions only from instruction count n
+- `METAEMU_TRACE_PREEMPT=1` - Log timer preemption thread switches (`[PREEMPT]`)
 - `METAEMU_TRACE_MMIO=1` - Trace all MMIO reads/writes
 - `METAEMU_TRACE_PRINTF=1` - Capture and display firmware printf output (UART)
 - `METAEMU_TRACE_STRINGS=1` - Log image rodata string pointers being written (`[STR]`) and printable bytes written to MMIO as serial text (`[SER]`)
@@ -133,7 +137,7 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_WATCH_WRITE=<hex>` - Watch specific write address
 
 ### Performance & Profiling
-- `METAEMU_PROFILE=1` - Enable PC profiling
+- `METAEMU_PROFILE=1` - Enable PC profiling (printed at exit, also by `run-flash-rom`)
 - `METAEMU_PROFILE_N=<n>` - Show top N hottest PCs (default 25)
 - `METAEMU_CPI=<n>` - Cycles per instruction (default 1)
 - `METAEMU_INSNS_PER_US=<n>` - Instructions per microsecond
