@@ -252,3 +252,17 @@ HLE (`MetaCpu::itc_request`, intercetto su `0x8000227C`; disattivabile con
 
 Risultato: RPC T2↔T0 complete; a 600M istruzioni il display mostra il menu
 "Music player" (non più la schermata STARTING).
+
+## Regressione 0286 (580) dopo le PTE sintetiche: SPIM in sola trasmissione
+
+Con le PTE identità la 580 legge il flash direttamente nel buffer sullo stack
+(niente più bounce buffer) e andava in crash (`Invalid instruction at
+0xB0581FFF`): l'ISR SPIM PIO (`0xB058FE4C`) scaricava la RX FIFO nel buffer
+RX *stantio* della richiesta precedente (`[ctx+36]`, lunghezza `[ctx+40]` = 0
+→ l'indice non torna mai uguale al limite) sovrascrivendo l'indirizzo di
+ritorno salvato. La richiesta corrente era in sola trasmissione (cfg
+`0x02043300` bit[9:8] = 1, impostato da `0xB058FAC0`): l'hardware non cattura
+dati RX, il modello invece accodava un byte per ogni byte trasmesso.
+Fix (`spi1.rs`): in modalità sola trasmissione la PIO non riempie la RX FIFO.
+580 arriva a 150M istruzioni senza errori; 0037 invariato (menu Music player).
+`METAEMU_NO_MMU_PTE=1` resta come opzione diagnostica.

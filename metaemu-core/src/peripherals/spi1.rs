@@ -226,7 +226,11 @@ impl Peripheral for Spi1Master {
                 if early == 0 { b.count_bytes(tail as u32); } else { b.xfer_left = 0; b.update_irq(); }
             } else {
                 let rx = b.pio_xfer(val as u8);
-                b.rx.push_back(rx);
+                // cfg bits[9:8] = 1: transmit-only (0286 spim 0xB058FAC0). The
+                // master does not capture RX data: a byte in the FIFO would be
+                // drained by the ISR into the stale RX buffer of the previous
+                // request ([ctx+36], length 0 -> runs past the buffer).
+                if self.regs[0x00] & 0x300 != 0x100 { b.rx.push_back(rx); }
                 // Interrupt-driven PIO (IE bit0 = TX empty): every byte is
                 // shifted out immediately -> shift-complete event (bit 0x40,
                 // cleared by reading +0x48).
