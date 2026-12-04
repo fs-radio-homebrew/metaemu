@@ -201,6 +201,9 @@ impl Peripheral for Spi1Master {
         let o = (addr - self.base) as usize;
         if trace_mmio() { eprintln!("[SPI1] W {:#x} reg[{}] <- {:#x}", addr, o, val); }
         if o < self.regs.len() { self.regs[o] = val; }
+        if o == 0x2C && std::env::var_os("METAEMU_TRACE_SPIM_IE").is_some() {
+            eprintln!("[SPIM_IE] {:#x} <- {:#x} status={:#x}", self.base, val, self.bus.lock().unwrap().status());
+        }
         if o == 0x2C { let mut b = self.bus.lock().unwrap(); b.spim_ie = val & 0x7F; b.update_irq(); }
         // A config write supersedes the ROM/imageB end-of-DMA poll value.
         if o == 0x00 { self.bus.lock().unwrap().dma_end = 0; }
