@@ -971,6 +971,21 @@ impl MetaCpu {
             r.pc = r.d1[4];
             return Ok(StopReason::None);
         }
+        // METAEMU_FWLOG=1 (0286 core, opt-in): firmware logger. 0x8003DE50 =
+        // log_enabled(module, level) -> forced true; 0x8003E520 =
+        // log(module, level, fmt, ...) -> printed here (register varargs only).
+        if env_on!("METAEMU_FWLOG") && (pc == 0x8003_DE50 || pc == 0x8003_E520) {
+            let r = self.active_regs_ref();
+            let (m, lvl, fmt, ret) = (r.d1[3], r.d0[3], r.d1[2], r.d1[4]);
+            let va = [r.d0[2], r.d1[1], r.d0[1]];
+            if pc == 0x8003_E520 {
+                let msg = self.fwlog_format(fmt, &va);
+                eprintln!("[FWLOG] T{} m{} l{} insn={} {}", t, m, lvl, self.instruction_count, msg.trim_end());
+            }
+            let r = self.active_regs();
+            r.d0[0] = 1; r.pc = ret;
+            return Ok(StopReason::None);
+        }
         // METAEMU_ROM_UNIMPL_RET0=1 (diagnostic, opt-in): an unimplemented ROM
         // API slot returns 0 instead of spinning, logging slot/caller/args once
         // per (slot, caller), so one run lists every missing slot.
@@ -1258,6 +1273,32 @@ impl MetaCpu {
     }
 
     fn rd32(&self, a: u32) -> u32 { self.memory.read32(a).unwrap_or(0) }
+    fn rd_cstr(&self, mut a: u32, max: usize) -> String {
+        let mut v = Vec::new();
+        while v.len() < max { match self.memory.read8(a) { Ok(0) | Err(_) => break, Ok(b) => v.push(b) } a = a.wrapping_add(1); }
+        String::from_utf8_lossy(&v).into_owned()
+    }
+    /// Minimal printf for METAEMU_FWLOG (%s %d %i %u %x %X %c %p, flags/width ignored).
+    fn fwlog_format(&self, fmt: u32, va: &[u32]) -> String {
+        let f = self.rd_cstr(fmt, 256);
+        let (mut out, mut it, mut k) = (String::new(), f.chars().peekable(), 0usize);
+        while let Some(c) = it.next() {
+            if c != '%' { out.push(c); continue; }
+            while let Some(&d) = it.peek() { if "0123456789-+ #.lhz".contains(d) { it.next(); } else { break; } }
+            let Some(conv) = it.next() else { break };
+            if conv == '%' { out.push('%'); continue; }
+            let a = va.get(k).copied(); k += 1;
+            let Some(a) = a else { out.push_str("<?>"); continue };
+            match conv {
+                's' => out.push_str(&self.rd_cstr(a, 128)),
+                'd' | 'i' => out.push_str(&(a as i32).to_string()),
+                'u' => out.push_str(&a.to_string()),
+                'c' => out.push(a as u8 as char),
+                _ => out.push_str(&format!("{:x}", a)),
+            }
+        }
+        out
+    }
     fn wr32(&mut self, a: u32, v: u32) { let _ = self.memory.write32(a, v); }
 
     /// Run guest function `f` on hardware thread `t` with ABI args
