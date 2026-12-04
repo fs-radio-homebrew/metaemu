@@ -14,6 +14,12 @@ All Markdown documentation and source-code comments in this repository must be w
 - **Headless CLI**: automated tests, single-step, breakpoints, register dumps
 - **Cross-platform**: Linux and Windows (x86_64-pc-windows-gnu)
 
+
+This emulator can boot flash dumps for 0037 and 0286
+
+https://www.eevblog.com/forum/repair/roberts-istream2-internat-radio-faults/ 
+https://remont-aud.net/dump/audio/technisat_digitradio_580_shassi_main_board_frontier_silicon/73-1-0-167008
+
 ## Build
 
 ### Linux
