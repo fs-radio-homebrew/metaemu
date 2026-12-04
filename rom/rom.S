@@ -193,7 +193,7 @@ _rom_start:
 	B	_rom_udivsi3	/* slot 0x274 */
 	B	_rom_modsi3	/* slot 0x278 */
 	B	_rom_umodsi3	/* slot 0x27c */
-	B	_rom_api_unimpl	/* slot 0x280 */
+	B	rom_host_req	/* slot 0x280 (hyp: host/DA request, not serviced) */
 	B	___TBICtxRestore	/* slot 0x284 */
 	B	___TBICtxSave	/* slot 0x288 */
 	B	_rom_api_unimpl	/* slot 0x28c */
@@ -241,6 +241,19 @@ _rom_api_unimpl:
 rom_unimpl_0000: B rom_unimpl_0000
 rom_unimpl_0018: B rom_unimpl_0018
 rom_unimpl_003c: B rom_unimpl_003c
+
+/* ROM API slot 0x280 - HYPOTHESIS: debug-adapter/host request channel.
+ * Callers (MEOS kernel 0x800238A8..0x8002463C, 12 sites) spill
+ * {D0Ar4, D1Ar3, D0Ar2, D1Ar1} to A0StP-16..-4 (the SWITCH host-call frame
+ * layout of tbilogf.S / tbiunexp.S), D0Ar4 = TBID thread/istat bits | op
+ * (0x1201, 0x0A01, 0x1E01, 0x2201, 0x2E01, +0x400), and handle the TBIRES
+ * {D0Re0 = 0, D1Re0 != 0} as "request not serviced" (state restored / -1 / -5).
+ * Without a debug adapter attached nothing services the request: return that.
+ * Returns TBIRES D0Re0 = 0, D1Re0 = -1. */
+rom_host_req:
+	MOV	D0Re0, #0
+	MOV	D1Re0, #-1
+	MOV	PC, D1RtP
 rom_unimpl_1034: B rom_unimpl_1034
 rom_unimpl_1038: B rom_unimpl_1038
 
