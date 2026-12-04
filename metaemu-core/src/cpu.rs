@@ -236,6 +236,8 @@ pub struct MetaCpu {
     /// Last ROM API slot branch taken per thread / (slot, caller) already logged.
     pub last_rom_slot: [u32; NUM_HW_THREADS],
     pub rom_unimpl_seen: HashSet<(u32, u32)>,
+    /// Hardware thread forced to run during a nested guest call (HLE).
+    pub pinned: Option<u8>,
     /// METAEMU_CALLWATCH: entries still waiting for their return.
     pub call_pending: Vec<PendingCall>,
     pub uxx_rq: u32,
@@ -415,6 +417,7 @@ impl MetaCpu {
             uxx_dt: 0,
             last_rom_slot: [0; NUM_HW_THREADS],
             rom_unimpl_seen: HashSet::new(),
+            pinned: None,
             call_pending: Vec::new(),
             uxx_rq: 0x8000_0000,
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
@@ -825,11 +828,15 @@ impl MetaCpu {
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
-        self.schedule();
-        self.tick_irq_sources();
-        self.deliver_irqs();
-        self.tick_timers();
-        self.check_triggers();
+        if let Some(p) = self.pinned {
+            self.active_thread = p;
+        } else {
+            self.schedule();
+            self.tick_irq_sources();
+            self.deliver_irqs();
+            self.tick_timers();
+            self.check_triggers();
+        }
         // BOOT_TRACE: detect when stage3's LZO decompressor (copy loop in
         // 0x80010000..0x80010700) has finished, i.e. PC stays out of that
         // region for > 2M instructions after having run in it. Prints once.
@@ -910,6 +917,14 @@ impl MetaCpu {
         // slot a thread took so a hit on _rom_api_unimpl (0x80002314) names it.
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
+        }
+        // ROM API slot 0x280: inter-thread channel transport (see itc_request).
+        if pc == 0x8000_227C && !env_on!("METAEMU_NO_ITC") {
+            let (r0, r1) = self.itc_request(t)?;
+            let r = self.active_regs();
+            r.d0[0] = r0; r.d1[0] = r1;
+            r.pc = r.d1[4];
+            return Ok(StopReason::None);
         }
         // METAEMU_ROM_UNIMPL_RET0=1 (diagnostic, opt-in): an unimplemented ROM
         // API slot returns 0 instead of spinning, logging slot/caller/args once
@@ -1195,6 +1210,123 @@ impl MetaCpu {
             0xb043_8874 => "kernel step callback",
             _ => return None,
         })
+    }
+
+    fn rd32(&self, a: u32) -> u32 { self.memory.read32(a).unwrap_or(0) }
+    fn wr32(&mut self, a: u32, v: u32) { let _ = self.memory.write32(a, v); }
+
+    /// Run guest function `f` on hardware thread `t` with ABI args
+    /// (D1Ar1, D0Ar2, D1Ar3, D0Ar4, D1Ar5) until it returns; the thread's
+    /// registers are restored afterwards. Returns (D0Re0, D1Re0).
+    pub fn guest_call(&mut self, t: usize, f: u32, a: [u32; 5]) -> Result<(u32, u32)> {
+        const MAGIC: u32 = 0x8000_FFF0;
+        let saved = self.threads[t].regs.clone();
+        let (saved_active, saved_pin) = (self.active_thread, self.pinned);
+        {
+            let r = &mut self.threads[t].regs;
+            r.d1[3] = a[0]; r.d0[3] = a[1]; r.d1[2] = a[2]; r.d0[2] = a[3]; r.d1[1] = a[4];
+            r.d1[4] = MAGIC; r.pc = f;
+        }
+        self.pinned = Some(t as u8);
+        let mut n = 0u32;
+        while self.threads[t].regs.pc != MAGIC {
+            if n > 500_000 { self.pinned = saved_pin; anyhow::bail!("guest_call {:#x} on T{} did not return", f, t); }
+            self.step()?; n += 1;
+        }
+        let res = (self.threads[t].regs.d0[0], self.threads[t].regs.d1[0]);
+        self.threads[t].regs = saved;
+        self.pinned = saved_pin;
+        self.active_thread = saved_active;
+        Ok(res)
+    }
+
+    /// HLE of ROM slot 0x280, the transport of the MEOS inter-thread channels
+    /// (kernel 0x80023C74 create, 0x80024700 open, 0x8002407C write,
+    /// 0x80023EE4 read/ack, 0x80023FC4 close). Request word D0Ar4 = Id:
+    /// bits 31:26 target hardware thread, 0x01000000 ISTAT, 0x100 list select,
+    /// op = (Id >> 10) & 0x3F. Op 4 = open (handled here: bind the target's
+    /// receive handle with the same key, reply op 5 to the opener). Ops 5..11
+    /// are delivered to the target thread's TBI fnSigs[op-4] handler
+    /// (pTBI = [GbP-324]; installed by 0x80023C74: 5 open-reply, 6 data,
+    /// 7 read/ack, 8 close, 9 close-reply, 11 nack) with the caller's
+    /// registers. Handlers queue finished handles on [GbP-320]; a KICKI on the
+    /// target runs its ISR 0x800345EC, which posts the waiting semaphores.
+    fn itc_request(&mut self, s: usize) -> Result<(u32, u32)> {
+        let r = &self.threads[s].regs;
+        let a = [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1]];
+        let id = a[3];
+        let op = (id >> 10) & 0x3F;
+        let tt = ((id as i32) >> 26) as i64;
+        let trace = env_on!("METAEMU_ITC_TRACE");
+        if trace { eprintln!("[ITC] T{} op {} -> T{} args {:08x} {:08x} {:08x} {:08x} {:08x} insn={}", s, op, tt, a[0], a[1], a[2], a[3], a[4], self.instruction_count); }
+        if tt < 0 || tt as usize >= NUM_HW_THREADS || !self.threads[tt as usize].running { return Ok((0, 0xFFFF_FFFF)); }
+        let t = tt as usize;
+        let gbp_t = self.threads[t].regs.a1[0];
+        const ROUTE: u32 = 0x8000_F000; // zeroed ROM area: [ROUTE+16] == 0
+        if op == 4 {
+            let key = a[2];
+            let (pool, n) = (self.rd32(gbp_t.wrapping_sub(64)), self.rd32(gbp_t.wrapping_sub(60)) as i32);
+            let mut hr = 0;
+            for i in 0..=n.max(0) as u32 {
+                let h = pool + i * 0x28;
+                if self.rd32(h + 12) == key && self.rd32(h + 36) != 0 { hr = h; break; }
+            }
+            if hr == 0 {
+                if trace { eprintln!("[ITC]   open: no receive handle with key {:08x} on T{}", key, t); }
+                return Ok((0, 0xFFFF_FFFF));
+            }
+            let back = ((s as u32) << 26) | 0x0100_0100;
+            self.wr32(hr + 8, back);
+            self.wr32(hr + 24, a[1]);
+            self.wr32(hr + 20, ROUTE);
+            self.wr32(hr + 4, (-3i32) as u32);
+            let rtok = self.rd32(hr + 16);
+            // Open reply (op 5) to the opener's fnSigs[1].
+            let gbp_s = self.threads[s].regs.a1[0];
+            let ptbi = self.rd32(gbp_s.wrapping_sub(324));
+            let hfn = self.rd32(ptbi + 20);
+            let id5 = ((s as u32) << 26) | 0x0100_0100 | (5 << 10) | 1;
+            if trace { eprintln!("[ITC]   open: bound T{} handle {:08x} (tok {:08x}); reply op5 via {:08x}", t, hr, rtok, hfn); }
+            if hfn != 0 { self.guest_call(s, hfn, [rtok, a[1], a[1], id5, ROUTE])?; } // reply handler looks up D0Ar2
+            self.itc_notify(s);
+            return Ok((ROUTE + 0x20, 0));
+        }
+        let ptbi = self.rd32(gbp_t.wrapping_sub(324));
+        let idx = op.wrapping_sub(4);
+        if ptbi == 0 || idx > 0x1F { return Ok((0, 0xFFFF_FFFF)); }
+        let hfn = self.rd32(ptbi + 16 + 4 * idx);
+        if hfn == 0 {
+            if trace { eprintln!("[ITC]   no handler for op {} on T{}", op, t); }
+            return Ok((0, 0xFFFF_FFFF));
+        }
+        let res = self.guest_call(t, hfn, a)?;
+        if trace { eprintln!("[ITC]   T{} handler {:08x} -> {:08x} {:08x}", t, hfn, res.0, res.1); }
+        self.itc_notify(t);
+        Ok(res)
+    }
+
+    /// Wake hardware thread `t` so its kernel drains the channel ready list:
+    /// push a 16-byte record (word0 = 0 -> kernel hook [MEOS+488] =
+    /// 0x800345EC, which posts the semaphores of completed handles) into the
+    /// thread's TBI pCCB ring (pTBI = [GbP+4], ring = [pTBI+8]: +4 head, +8 mask, +12 tail, records
+    /// at +0x10; consumed by the signal handler 0x800205E4 / 0x80020404) and
+    /// write its kick register ([pTBI+4]).
+    fn itc_notify(&mut self, t: usize) {
+        let gbp = self.threads[t].regs.a1[0];
+        let ptbi = self.rd32(gbp.wrapping_add(4)); // interrupt-level TBI
+        if ptbi == 0 { return; }
+        let (kick, ring) = (self.rd32(ptbi + 4), self.rd32(ptbi + 8));
+        if ring != 0 {
+            let (head, mask, tail) = (self.rd32(ring + 4), self.rd32(ring + 8), self.rd32(ring + 12));
+            if head.wrapping_sub(tail) <= mask {
+                let rec = ring + 0x10 + (head & mask & !15);
+                for k in 0..4 { self.wr32(rec + 4 * k, 0); }
+                self.wr32(ring + 4, head.wrapping_add(16));
+            }
+        }
+        let ka = if kick != 0 { kick } else { 0x0480_0808 | ((t as u32) << 12) };
+        if env_on!("METAEMU_ITC_TRACE") { eprintln!("[ITC]   notify T{} ring {:08x} kick {:08x}", t, ring, ka); }
+        if !self.kick_write(ka, 1) { self.wr32(ka, 1); }
     }
 
     fn schedule(&mut self) {

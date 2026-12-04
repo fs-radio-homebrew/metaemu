@@ -215,3 +215,40 @@ Strumento: `examples/kickwait.rs` (traccia PC di T2 dopo `0x80034084`).
   (divisione bit a bit, chiamata da `0xB0411008`), non un blocco.
   Display/UI non ancora pilotati. Strumenti: `examples/pcregs.rs` (registri
   al primo passaggio su un PC), `examples/pchist.rs` (istogramma PC).
+
+## Slot ROM `0x280` = trasporto dei canali inter-thread (HLE) → UI attiva
+
+Blocco: la prima RPC T2→T0 (insn ~77.3M, `0x80034174` → send `0x80034340`)
+non arrivava mai: `0x8002407C` chiama lo slot ROM `0x280` (prima uno stub che
+rispondeva "non servito") e il server T0 restava in `0x800343E8`.
+
+Protocollo ricostruito dal kernel:
+- handle (40 B) in pool `[GbP-64]` (n = `[GbP-60]`): +4 stato (-1 libero/
+  chiuso, -2 open in corso, -3 pronto/armato, -4 completato, -5 ack, -6
+  close), +8 Id peer, +12 chiave canale (`self<<16|peer<<8|n` lato ricezione
+  = `peer<<16|self<<8|n` lato invio), +16 token (indice | gen<<12), +20 route
+  ROM, +24 token del peer, +28 dim buffer, +32 conteggio, +36 buffer.
+- richiesta: D0Ar4 = Id = `thread<<26 | 0x01000000 | 0x100 | op<<10 | 1`,
+  D1Ar3 = token di destinazione (+ chunk<<20, bit 19 ultimo, bit 18 parziale),
+  D1Ar1:D0Ar2 = 8 byte di dati, D1Ar5 = route.
+  op 4 open, 5 open-reply, 6 dati, 7 read/ack, 8 close, 9 close-reply, 11 nack.
+- op 5..11 = handler `fnSigs[op-4]` della tabella `[GbP-324]` del thread
+  destinatario (`0x80024664`, `0x80024510`, `0x8002448C`, `0x80024390`,
+  `0x800242D0`, -, `0x80023DB0`). Gli handler accodano gli handle completati
+  in `[GbP-320]`; l'ISR `0x800345EC` (hook `[MEOS+488]`, chiamato da
+  `0x80020404` per ogni record del ring pCCB) posta i semafori `obj+4`.
+
+HLE (`MetaCpu::itc_request`, intercetto su `0x8000227C`; disattivabile con
+`METAEMU_NO_ITC=1`, traccia con `METAEMU_ITC_TRACE=1`):
+- op 4: cerca nel pool del destinatario l'handle di ricezione con la stessa
+  chiave, lo lega (Id di ritorno, token peer, stato -3), invia l'open-reply
+  all'handler del mittente e restituisce una route (`0x8000F020`, area ROM a
+  zero).
+- altri op: esegue l'handler sul thread destinatario (`guest_call`: contesto
+  salvato/ripristinato, thread "pinned", nessuno scheduling/IRQ).
+- risveglio (`itc_notify`): record a zero nel ring pCCB del TBI interrupt
+  (pTBI = `[GbP+4]`, ring = `[pTBI+8]`: +4 head, +8 mask, +12 tail, record da
+  16 B a +0x10) e scrittura del kick `[pTBI+4]` (KICKI).
+
+Risultato: RPC T2↔T0 complete; a 600M istruzioni il display mostra il menu
+"Music player" (non più la schermata STARTING).
