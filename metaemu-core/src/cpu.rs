@@ -99,6 +99,8 @@ pub struct RegisterFile {
     pub kicks_i: u32,
     /// Blocked on a TXSTAT/TXSTATI read (waiting for a trigger).
     pub waiting: bool,
+    /// The blocking read is on TXSTATI (interrupt level) rather than TXSTAT.
+    pub wait_i: bool,
     /// Read pipeline: `GETx RA,[addr]` (unit RD as destination) issues a load
     /// whose (lo, hi) result is queued; each read of RD pops the oldest one
     /// (e.g. `SETB [D1.5++],RD`, 0x80010488 in the stage3 LZO copy loop).
@@ -107,7 +109,7 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, rd_fifo: Default::default() }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default() }
     }
 }
 
@@ -1186,12 +1188,25 @@ impl MetaCpu {
         // firmware's own scheduler dispatch).
         let all_blocked = self.threads.iter().filter(|t| t.running).all(|t| {
             let r = &t.regs;
-            let pending = (r.tr[2] & r.tr[3]) & 0xFFFF != 0 || (r.tr[0] & r.tr[1]) & 0xFFFF != 0;
+            // Pending = what would release the thread's blocking read: a
+            // TXSTATI wait ignores background (TXSTAT) triggers such as a
+            // pending background kick, exactly like the read itself.
+            let pend_i = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF != 0;
+            let pending = if r.waiting && r.wait_i { pend_i } else { pend_i || (r.tr[0] & r.tr[1]) & 0xFFFF != 0 };
             // Only a thread blocked in a TXSTAT/TXSTATI read is idle. (The old
             // "pc >= 0x80000000 = spinning in ROM" heuristic skipped time
             // while ROM API calls ran inside ISRs, refiring the tick forever.)
             !pending && r.waiting
         });
+        if env_on!("METAEMU_TRACE_IDLE") {
+            static C: std::sync::Mutex<[u64; 4]> = std::sync::Mutex::new([0; 4]);
+            let mut c = C.lock().unwrap();
+            c[if all_blocked { 1 } else { 0 }] += 1;
+            if !all_blocked && (c[0] % 1_000_000 == 0) {
+                let st: Vec<String> = self.threads.iter().enumerate().filter(|(_, t)| t.running).map(|(i, t)| format!("T{} pc={:08x} w={} stat={:x}/{:x} stati={:x}/{:x} timeri={}", i, t.regs.pc, t.regs.waiting as u8, t.regs.tr[0], t.regs.tr[1], t.regs.tr[2], t.regs.tr[3], t.regs.ct[13] as i32)).collect();
+                eprintln!("[IDLE] blocked={} notblocked={} idle_us={} {}", c[1], c[0], self.idle_us, st.join(" | "));
+            }
+        }
         if !all_blocked { return; }
         if self.idle_skip_pause > 0 { self.idle_skip_pause -= 1; return; }
         self.idle_skip_pause = 2;
@@ -1602,7 +1617,9 @@ impl MetaCpu {
                     let r = self.active_regs_ref();
                     let pend = if sn == 0 { r.tr[0] & r.tr[1] } else { (r.tr[2] & r.tr[3]) | (r.tr[2] & 4) };
                     if pend & 0xFFFF == 0 {
-                        self.active_regs().waiting = true;
+                        let r = self.active_regs();
+                        r.waiting = true;
+                        r.wait_i = sn == 2;
                         self.slice_left = 0;
                         self.idle_skip();
                         return Ok(Flow::Jump(pc));

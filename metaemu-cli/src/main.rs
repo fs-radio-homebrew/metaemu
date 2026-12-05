@@ -498,6 +498,10 @@ Executed: {} instructions", executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
+        // METAEMU_LCD_TRACE=1: log every front-panel framebuffer change (checked
+        // every 1M insns) with instruction count, emulated time and wall time;
+        // METAEMU_LCD_TRACE=prefix also saves each frame as prefix_<insn>.pgm.
+        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); }
     }
 
     println!("
@@ -636,6 +640,29 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
     }
     println!("{} instructions, {:.1}s", cpu.instruction_count, t0.elapsed().as_secs_f32());
     result
+}
+
+fn lcd_trace(cpu: &MetaCpu, executed: u64) {
+    use std::sync::{Mutex, OnceLock};
+    static ST: OnceLock<Option<(String, Mutex<(u64, std::time::Instant)>)>> = OnceLock::new();
+    let Some((prefix, last)) = ST.get_or_init(|| std::env::var("METAEMU_LCD_TRACE").ok()
+        .map(|v| (v, Mutex::new((0, std::time::Instant::now()))))).as_ref() else { return };
+    let Some(fb) = cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
+        .and_then(|p| p.lock().unwrap().framebuffer_copy()) else { return };
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fb.hash(&mut h);
+    let hv = h.finish();
+    let mut l = last.lock().unwrap();
+    if hv == l.0 { return; }
+    l.0 = hv;
+    let lit = fb.iter().map(|b| b.count_ones()).sum::<u32>();
+    eprintln!("[LCD] change at insn={} emu={:.3}s wall={:.1}s lit_px={}", executed, cpu.emulated_us() as f64 / 1e6, l.1.elapsed().as_secs_f64(), lit);
+    if prefix != "1" {
+        let mut img = b"P5\n128 64\n255\n".to_vec();
+        for y in 0..64 { for x in 0..128 { img.push(if fb[(y / 8) * 128 + x] >> (y % 8) & 1 != 0 { 255 } else { 0 }); } }
+        let _ = std::fs::write(format!("{}_{:010}.pgm", prefix, executed), img);
+    }
 }
 
 fn dump_mem_env(cpu: &MetaCpu) {
