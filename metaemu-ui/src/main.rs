@@ -126,6 +126,9 @@ pub struct EmulatorApp {
     emu: Arc<EmuShared>,
     emu_thread: Option<std::thread::JoinHandle<()>>,
     oled_display: OledDisplay,
+    /// Colour TFT mode (TFT cores, e.g. 0067): (width, height) of the RGB565 panel.
+    tft: Option<(u32, u32)>,
+    tft_rgba: Vec<u8>,
     shared_oled: SharedOled,
     shared_input: SharedInput,
     input_handler: InputHandler,
@@ -191,8 +194,11 @@ impl EmulatorApp {
         let video = sdl.video()?;
 
         // Window size: OLED scaled + debug panel
-        let oled_w = OLED_WIDTH * scale;
-        let oled_h = OLED_HEIGHT * scale;
+        let tft = tft_from_env();
+        let (oled_w, oled_h) = match tft {
+            Some((w, h)) => (w * 2, h * 2),
+            None => (OLED_WIDTH * scale, OLED_HEIGHT * scale),
+        };
         let debug_w = 400;
         let win_w = oled_w + debug_w;
         let win_h = oled_h.max(600);
@@ -253,6 +259,8 @@ impl EmulatorApp {
             }),
             emu_thread: None,
             oled_display,
+            tft,
+            tft_rgba: tft.map(|(w, h)| vec![0u8; (w * h * 4) as usize]).unwrap_or_default(),
             shared_oled,
             shared_input,
             input_handler,
@@ -310,6 +318,18 @@ impl EmulatorApp {
                 let mut guard = disp_periph.lock().unwrap();
                 if let Some(fb) = guard.framebuffer() {
                     self.oled_display.framebuffer_mut().copy_from_slice(fb);
+                }
+            }
+
+            if let Some((w, h)) = self.tft {
+                if let Some(fb) = cpu.tft_framebuffer(w, h) {
+                    for (i, &v) in fb.iter().enumerate() {
+                        let o = i * 4;
+                        self.tft_rgba[o] = ((v >> 11 & 31) * 255 / 31) as u8;
+                        self.tft_rgba[o + 1] = ((v >> 5 & 63) * 255 / 63) as u8;
+                        self.tft_rgba[o + 2] = ((v & 31) * 255 / 31) as u8;
+                        self.tft_rgba[o + 3] = 255;
+                    }
                 }
             }
 
@@ -501,8 +521,12 @@ impl EmulatorApp {
         self.canvas.set_draw_color(Color::RGB(30, 30, 40));
         self.canvas.clear();
 
-        // Render OLED display (left side)
-        self.oled_display.render(&mut self.canvas, 10, 10)?;
+        // Render the display (left side): colour TFT or OLED
+        if let Some((w, h)) = self.tft {
+            self.render_tft(Rect::new(10, 10, w * 2, h * 2))?;
+        } else {
+            self.oled_display.render(&mut self.canvas, 10, 10)?;
+        }
 
         // Render debug overlay (right side)
         if self.debug_overlay.is_visible() {
@@ -521,6 +545,16 @@ impl EmulatorApp {
         Ok(())
     }
 
+    /// Draw the RGB565-converted TFT framebuffer scaled into `dst`.
+    fn render_tft(&mut self, dst: Rect) -> anyhow::Result<()> {
+        let (w, h) = self.tft.unwrap();
+        let surface = sdl3::surface::Surface::from_data(&mut self.tft_rgba, w, h, w * 4, sdl3::pixels::PixelFormatEnum::ABGR8888.into())?;
+        let creator = self.canvas.texture_creator();
+        let texture = creator.create_texture_from_surface(&surface)?;
+        self.canvas.copy(&texture, None, Some(sdl3::render::FRect::new(dst.x() as f32, dst.y() as f32, dst.width() as f32, dst.height() as f32)))?;
+        Ok(())
+    }
+
     /// Render the reference photo background with the OLED overlaid on the
     /// display area, plus the debug overlay in the corner.
     fn render_skin(&mut self, win_w: u32, win_h: u32) -> anyhow::Result<()> {
@@ -530,7 +564,7 @@ impl EmulatorApp {
         let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
         self.last_bg = Some(bg);
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
-        self.oled_display.render_into(&mut self.canvas, dst)?;
+        if self.tft.is_some() { self.render_tft(dst)?; } else { self.oled_display.render_into(&mut self.canvas, dst)?; }
         let lit: Vec<bool> = self.leds.iter().map(|l| l.lit).collect();
         self.skin.as_ref().unwrap().draw_leds(&mut self.canvas, bg, &lit)?;
 
@@ -572,6 +606,10 @@ fn main() -> anyhow::Result<()> {
         } else if a == "--dfu" {
             // Hold the model's DFU key combination at power-on (ADC ch1/ch2).
             std::env::set_var("METAEMU_BOOT_KEYS", "dfu");
+        } else if a == "--tft" {
+            std::env::set_var("METAEMU_TFT", "320x240");
+        } else if a == "--no-tft" {
+            std::env::set_var("METAEMU_TFT", "off");
         } else if a == "--volatile" {
             volatile = true;
         } else if a == "--save-flash" {
@@ -614,6 +652,14 @@ fn main() -> anyhow::Result<()> {
         None if boot_mode == BootMode::FlashDump && !no_skin => (detect_skin_id(&path), false),
         None => (None, false),
     };
+    if boot_mode == BootMode::FlashDump && std::env::var_os("METAEMU_TFT").is_none() {
+        if let Some(id) = detect_skin_id(&path) {
+            if TFT_CUSTOMISATIONS.contains(&id.as_str()) {
+                println!("  Display: colour TFT 320x240 (customisation {id})");
+                std::env::set_var("METAEMU_TFT", "320x240");
+            }
+        }
+    }
     let skin_path = resolve_skin(skin_id, skin_explicit);
     let skin_path = if no_skin { None } else { skin_path };
 
@@ -687,6 +733,16 @@ fn main() -> anyhow::Result<()> {
     if let Some(r) = st.cpu.callwatch_report() { eprint!("{}", r); }
     Ok(())
 }
+
+/// TFT panel geometry from METAEMU_TFT ("320x240"), set by --tft or auto-detection.
+fn tft_from_env() -> Option<(u32, u32)> {
+    let v = std::env::var("METAEMU_TFT").ok()?;
+    let (w, h) = v.split_once('x')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+/// Customisations known to drive a colour TFT (320x240 RGB565 framebuffer).
+const TFT_CUSTOMISATIONS: &[&str] = &["0067"];
 
 /// Flash offset of the firmware image name (".isu.bin" file name, NUL-terminated).
 const FW_NAME_OFFSET: u64 = 0x10800;
@@ -777,6 +833,10 @@ OPTIONS
                 then stores boot mode 0x10, soft-resets the SoC and stage2 starts
                 image A ("Waiting for PC wizard..."). Same as METAEMU_BOOT_KEYS=dfu.
   --dfu-strap   emulator shortcut: start image A directly (METAEMU_BOOT_IMAGE=A)
+  --tft         colour TFT display (320x240 RGB565 framebuffer in RAM, TFT cores);
+                automatic for known TFT customisations (0067), --no-tft to disable.
+                METAEMU_TFT=WxH sets the geometry, METAEMU_TFT_PTR=<hex> the address
+                of the framebuffer pointer (default [T2 GbP + 0x70628], 0067).
   --volatile    do not save the flash at exit (firmware writes are discarded)
   --save-flash <file>  save the flash at exit to <file> instead of the input dump
                 Default: the flash dump is updated at exit (only if it changed),

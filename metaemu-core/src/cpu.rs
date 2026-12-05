@@ -1993,6 +1993,26 @@ impl MetaCpu {
     }
     pub fn get_boot_log(&self) -> &[String] { &self.boot_log }
 
+    /// Colour TFT framebuffer of TFT cores (RGB565, `w` x `h`, row-major), read
+    /// from RAM. The UI renders into it (0067 V2.11.13c: fill code 0xB03F5450,
+    /// stride 0x280); its address is the pointer at [T2 GbP + 0x70628], or at
+    /// METAEMU_TFT_PTR (hex address of the pointer variable). None while the
+    /// pointer is not set up yet.
+    pub fn tft_framebuffer(&self, w: u32, h: u32) -> Option<Vec<u16>> {
+        let pv = std::env::var("METAEMU_TFT_PTR").ok()
+            .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            .unwrap_or_else(|| self.threads[2].regs.a1[0].wrapping_add(0x70628));
+        let fb = self.rd32(pv);
+        let len = w * h * 2;
+        if fb & 1 != 0 || !(0xB000_0000..0xB200_0000u32.saturating_sub(len)).contains(&fb) { return None; }
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for i in 0..(w * h / 2) {
+            let v = self.rd32(fb + 4 * i);
+            out.push(v as u16); out.push((v >> 16) as u16);
+        }
+        Some(out)
+    }
+
     /// Current AT45 flash contents, including the firmware's writes (NVRAM, FSMD, DFU).
     pub fn flash_contents(&self) -> Option<Vec<u8>> {
         let p = self.memory.get_peripheral(0x0200_1000)?;
