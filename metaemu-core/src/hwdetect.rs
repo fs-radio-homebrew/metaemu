@@ -1,71 +1,187 @@
-//! Heuristic hardware detection on the decompressed core in DDR.
+//! Static hardware detection on the decompressed core.
 //!
-//! After stage3 has LZO-decompressed the core into RAM we scan its printable
-//! strings (driver names, log messages, source file names) for well-known
-//! keywords and report which peripherals the firmware expects.
-//! Pure heuristic: a hit means "the firmware contains code/strings for it",
-//! not that the hardware is necessarily initialised at runtime.
+//! Port of `extra-tools/feature_parser.py` (signatures validated on the
+//! FS2026-0500 core corpus) plus a few chip-name probes:
+//!  * exact byte/string signatures (`SIGS`);
+//!  * MASKED function signatures (`data/masked_sigs.json`): opcode words are
+//!    compared with the imm16 field masked off, in 4-word windows; a reference
+//!    function is present when >= threshold of its windows occur in the core;
+//!  * per-customisation rules for displays without a portable signature.
+//! A hit means "the firmware carries a driver for it", not that the hardware
+//! is necessarily populated.
 
+use std::collections::HashSet;
 
-/// (category, label, keywords — matched case-insensitively)
-const RULES: &[(&str, &str, &[&str])] = &[
-    ("display", "OLED",               &["oled", "ssd13", "sh110", "ne8251"]),
-    ("display", "TFT colour LCD",     &["tft_", "tft lcd", "ili93", "st77", "rgb565", "colour_lcd", "color lcd"]),
-    ("display", "Graphic LCD (ST7565)",&["st7565", "uc1701", "glcd"]),
-    ("display", "14/16-segment VFD/LCD",&["14seg", "14_seg", "seg_lcd", "segment_lcd", "vfd_", "pt6311", "ht16k33", "ht1621"]),
-    ("display", "Character LCD",      &["hd44780", "char_lcd", "lcd_char"]),
-    ("display", "LCD (generic)",      &["lcd_", "_lcd"]),
-    ("net",     "Ethernet",           &["ethernet", "ksz8851", "ks8851", "smsc", "lan87", "eth0", "ethphy", "eth_phy"]),
-    ("net",     "WLAN",               &["wlan", "sd8782", "sd8787", "88w87", "wpa_", "wifi"]),
-    ("net",     "Bluetooth",          &["bluetooth", "a2dp", "avrcp", "bt_hci", "csr8"]),
-    ("media",   "CD drive",           &["cdrom", "cd_drive", "cd_loader", "cd_mech", "cd player", "cd_play"]),
-    ("media",   "USB host / MSC",     &["usb_msc", "mass storage", "usbhost", "jungo"]),
-    ("media",   "SD card",            &["sdcard", "sd card", "mmc_"]),
-    ("tuner",   "DAB/DAB+",           &["dab+", "dab_", "ensemble", "fic_"]),
-    ("tuner",   "FM / RDS",           &["rds_", "fm_tune", "fmtuner", "si47", "tef66"]),
-    ("tuner",   "AM/MW",              &["am_tune", "mw band", "longwave"]),
-    ("audio",   "Spotify Connect",    &["spotify"]),
-    ("audio",   "UPnP / DLNA",        &["upnp", "dlna"]),
-    ("audio",   "Amplifier / codec",  &["tas57", "tas58", "wm87", "cs42", "ak44", "amp_mute", "amplifier"]),
-    ("input",   "Rotary encoder",     &["encoder", "rotary"]),
-    ("input",   "IR remote",          &["infrared", "ir_rx", "rc5_", "nec_ir", "ir_remote"]),
-    ("input",   "Touch",              &["touchscreen", "touch_panel", "touchpad"]),
-    ("misc",    "RTC",                &["rtc_", "pcf85", "ds1307"]),
-    ("misc",    "Battery / charger",  &["battery", "charger"]),
+enum Mode { Any, All }
+
+/// (feature, mode, signatures, description)
+const SIGS: &[(&str, Mode, &[&[u8]], &str)] = &[
+    ("OLED_FP_242", Mode::All, &[b"\x20\x90\x00\x02", b"\x40\x90\x00\x03", b"\x60\x90\x08\x03"], "128x64 graphic OLED, 0x02041200 3-lane transport"),
+    ("OLED_IDX_205", Mode::Any, &[b"\x00\x80\x05\x02"], "graphic OLED, 0x02058000 bit-bang transport"),
+    ("TFT",       Mode::Any, &[b"_do_rgb_to_gray"], "colour 18-bit RGB TFT (LCDC 0x04000000)"),
+    ("FONT_6X8",  Mode::Any, &[&[0,0,0,0,0,0,6,0,0,0x5f,0,0,0,6]], "6x8 bitmap font (dot-matrix UI)"),
+    ("DAB",       Mode::Any, &[b"FSB_TYPE_DATA_DAB", b"DAB_STATE"], "DAB/DAB+ tuner"),
+    ("FM",        Mode::Any, &[b"FM_SWINIT", b"FSB_TYPE_DATA_RDS", b"fmrdspi"], "FM/RDS tuner"),
+    ("USB_MEDIA", Mode::Any, &[b"platform_init_start_usb_stack"], "USB host / mass storage"),
+    ("ETHERNET",  Mode::Any, &[b"saveEthConfig", b"net.wired.macaddress"], "wired network config"),
+    ("ETH_KSZ8851", Mode::Any, &[b"KSZ8851", b"ksz8851", b"KS8851"], "Micrel KSZ8851 Ethernet MAC/PHY driver"),
+    ("WIFI",      Mode::Any, &[b"wps_wlan", b"netcfgWlanSetConfig"], "WLAN"),
+    ("AUX_IN",    Mode::Any, &[b"Aux in", b"Auxiliary Input"], "analogue aux input"),
+    ("BLUETOOTH", Mode::Any, &[b"Bluetooth", b"a2dp", b"avrcp"], "Bluetooth"),
+    ("SPOTIFY",   Mode::Any, &[b"SPOTIFY"], "Spotify Connect"),
+    ("AIRPLAY",   Mode::Any, &[b"status_new_airplay_password", b"status_clear_airplay_password"], "AirPlay"),
+    ("DLNA_UPNP", Mode::Any, &[b"MediaRenderer", b"urn:schemas-upnp"], "UPnP/DLNA"),
+    ("MULTIROOM", Mode::Any, &[b"netremote.multiroom.group.create"], "multiroom"),
+    ("SPDIF_OUT", Mode::Any, &[b"spdif", b"SPDIF", b"Spdif"], "S/PDIF output"),
+    ("IPOD_DOCK", Mode::Any, &[b"ipod.dockstatus"], "iPod dock"),
 ];
 
-/// Extract printable ASCII strings (min length 4) from a byte buffer.
-fn strings(buf: &[u8]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    for &b in buf {
-        if (0x20..0x7f).contains(&b) { cur.push(b); }
-        else {
-            if cur.len() >= 4 { out.push(String::from_utf8_lossy(&cur).to_ascii_lowercase()); }
-            cur.clear();
+/// feature -> reference functions in masked_sigs.json (ALL must match)
+const MASKED: &[(&str, &[&str], &str)] = &[
+    ("CD",           &["CD_MCU_TX", "CD_MCU_EVT"], "CD drive (UART link to CD MCU)"),
+    ("SPI",          &["SPI_CFG"], "SPI master driver"),
+    ("GFX",          &["GFX_ICON"], "icon/proportional-font renderer"),
+    ("OLED_SSD1309", &["SSD1309_INIT"], "SSD1309 OLED panel on SPI"),
+    ("AUDIO_580",    &["AUDIO_580_INIT"], "PT2314-class audio proc + DDX amp (DigitRadio 580)"),
+];
+
+const MASKED_JSON: &str = include_str!("../data/masked_sigs.json");
+
+fn find(h: &[u8], n: &[u8]) -> bool { h.windows(n.len()).any(|w| w == n) }
+
+fn words(b: &[u8], mask: u32) -> Vec<u32> {
+    b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & mask).collect()
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+/// Detect features. `cust` = 4-digit customisation id ("0286"), if known.
+pub fn detect(core: &[u8], cust: Option<&str>) -> Vec<(&'static str, &'static str)> {
+    let mut on: Vec<(&str, &str)> = Vec::new();
+    for (f, mode, sigs, d) in SIGS {
+        let hit = match mode {
+            Mode::All => sigs.iter().all(|s| find(core, s)),
+            Mode::Any => sigs.iter().any(|s| find(core, s)),
+        };
+        if hit { on.push((f, d)); }
+    }
+    // masked function signatures
+    if let Ok(j) = serde_json::from_str::<serde_json::Value>(MASKED_JSON) {
+        let mask = u32::from_str_radix(j["mask"].as_str().unwrap_or("0xFFF80007").trim_start_matches("0x"), 16).unwrap_or(0xFFF8_0007);
+        let thr = j["threshold"].as_f64().unwrap_or(0.85);
+        let w = words(core, mask);
+        let idx: HashSet<[u32; 4]> = w.windows(4).map(|x| [x[0], x[1], x[2], x[3]]).collect();
+        let score = |name: &str| -> f64 {
+            let code = hex(j["functions"][name]["code"].as_str().unwrap_or(""));
+            let fw = words(&code, mask);
+            let ch: Vec<[u32; 4]> = fw.chunks_exact(4).map(|x| [x[0], x[1], x[2], x[3]]).collect();
+            if ch.is_empty() { return 0.0; }
+            ch.iter().filter(|c| idx.contains(*c)).count() as f64 / ch.len() as f64
+        };
+        for (f, refs, d) in MASKED {
+            if refs.iter().all(|r| score(r) >= thr) { on.push((f, d)); }
+        }
+    }
+    // per-core display rules (no portable signature)
+    if cust != Some("0084") { on.retain(|(f, _)| *f != "OLED_IDX_205"); } // byte sig only reliable on 0084
+    match cust {
+        Some("0104") => on.push(("LCD_14SEG_V1", "8-char 14-segment LCD (Hama IR320)")),
+        Some("0364") => on.push(("LCD_14SEG_V2", "8-char 14-segment LCD (Roberts RS1)")),
+        _ => {}
+    }
+    // TFT excludes every other panel type
+    if on.iter().any(|(f, _)| *f == "TFT") {
+        on.retain(|(f, _)| !matches!(*f, "OLED_FP_242" | "OLED_IDX_205" | "OLED_SSD1309" | "GFX" | "LCD_14SEG_V1" | "LCD_14SEG_V2"));
+    }
+    on
+}
+
+/// Rebuild display init command buffers from code.
+/// The compiler builds them on the stack (`MOV Dx,#imm` + `SETB [A0StP+#k],Dx`)
+/// and passes them to a send function (`CALLR`); consecutive buffers sent to
+/// the same function inside one routine are concatenated.
+/// Returns (file offset of the routine, command bytes).
+pub fn init_sequences(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    let mut regs: std::collections::HashMap<(u32, u32), u8> = Default::default();
+    let mut buf: std::collections::BTreeMap<u32, u8> = Default::default();
+    let (mut out, mut joined, mut jt, mut js) = (Vec::new(), Vec::<u8>::new(), None::<i64>, 0usize);
+    for (i, c) in core.chunks_exact(4).enumerate() {
+        let x = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        let top = x >> 24;
+        if (top == 2 || top == 3) && x & 5 == 4 {
+            regs.insert((top & 1, (x >> 19) & 0x1f), (x >> 3) as u8);           // MOV Dx,#imm16
+        } else if top == 0xa5 && matches!(x & 0x78, 0x68 | 0x70) && (x >> 16) & 7 == 7 {
+            let r = (((x & 0x78) == 0x70) as u32, (x >> 19) & 0x1f);              // SETB [A0StP+#k],Dx
+            if let Some(&v) = regs.get(&r) { buf.insert((x >> 7) & 0x3f, v); }
+        } else if top == 0xab {                                                   // CALLR
+            let mut d = ((x >> 3) & 0x1f_ffff) as i64;
+            if d & 0x10_0000 != 0 { d -= 0x20_0000; }
+            let t = (i * 4) as i64 + d;
+            let ks: Vec<u32> = buf.keys().copied().collect();
+            let ok = !ks.is_empty() && ks[0] == 0 && ks[ks.len() - 1] as usize + 1 == ks.len();
+            let s: Vec<u8> = if ok { buf.values().copied().collect() } else { vec![] };
+            if !s.is_empty() && Some(t) == jt { joined.extend(s); }
+            else {
+                if joined.len() >= 6 { out.push((js, std::mem::take(&mut joined))); }
+                jt = if s.is_empty() { None } else { Some(t) };
+                joined = s; js = i * 4;
+            }
+            buf.clear();
+        } else if x == 0xa320_08a0 {                                              // MOV PC,D1RtP
+            if joined.len() >= 6 { out.push((js, std::mem::take(&mut joined))); }
+            joined.clear(); jt = None; regs.clear(); buf.clear();
         }
     }
     out
 }
 
-pub struct Hit { pub category: &'static str, pub label: &'static str, pub count: usize, pub sample: String }
-
-/// Detect hardware from a raw (decompressed) core image.
-pub fn detect(buf: &[u8]) -> Vec<Hit> {
-    let strs = strings(buf);
-    let mut hits = Vec::new();
-    for &(cat, label, kws) in RULES {
-        let mut count = 0;
-        let mut sample = String::new();
-        for s in &strs {
-            if kws.iter().any(|k| s.contains(k)) {
-                if sample.is_empty() { sample = s.chars().take(60).collect(); }
-                count += 1;
-            }
-        }
-        if count > 0 { hits.push(Hit { category: cat, label, count, sample }); }
+/// Identify the panel controller from an init command sequence.
+pub fn classify_init(s: &[u8]) -> Option<String> {
+    let has = |p: &[u8]| s.windows(p.len()).any(|w| w == p);
+    let any = |b: u8| s.contains(&b);
+    if has(&[0xfd, 0x12]) && any(0xb3) && any(0xca) { return Some("SSD1322/SSD1325 (grayscale OLED)".into()); }
+    if any(0xd5) && (has(&[0xa8, 0x3f]) || has(&[0xa8, 0x1f])) && any(0xd9) {
+        let rows = if has(&[0xa8, 0x1f]) { "128x32" } else { "128x64" };
+        if has(&[0xad, 0x8b]) { return Some(format!("SH1106 {} OLED", rows)); }
+        if has(&[0x8d, 0x14]) { return Some(format!("SSD1306 {} OLED (internal charge pump)", rows)); }
+        let d8 = if any(0xd8) { ", D8 area-colour cmd (SSD1305-compatible)" } else { "" };
+        return Some(format!("SSD1309 {} OLED (external VCC, no charge pump{})", rows, d8));
     }
-    hits
+    if any(0x2f) && (any(0xa2) || any(0xa3)) && any(0x81) { return Some("ST7565/UC1701 mono LCD".into()); }
+    None
+}
+
+/// How the panel is driven, from the transport signatures.
+pub fn display_transport(feats: &[(&str, &str)], ctrl_found: bool) -> &'static str {
+    let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
+    if has("TFT") { "LCDC 0x04000000 scanning a RAM framebuffer (18-bit RGB)" }
+    else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { "segment LCD driver" }
+    else if has("OLED_IDX_205") { "bit-bang, indexed cmd/data regs at 0x02058000" }
+    else if ctrl_found && has("SPI") { "SPI master, D/C on write-masked GPIO bank" }
+    else if has("OLED_FP_242") { "0x02041200 3-lane streaming engine" }
+    else { "unknown" }
+}
+
+/// Summarise the display type from the feature set.
+pub fn display_type(feats: &[(&str, &str)]) -> &'static str {
+    let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
+    if has("TFT") { "colour TFT (18-bit RGB, LCDC 0x04000000)" }
+    else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { "14-segment LCD (8 chars)" }
+    else if has("OLED_SSD1309") { "128x64 mono graphic OLED" }
+    else if has("OLED_FP_242") { "128x64 mono graphic OLED" }
+    else if has("OLED_IDX_205") { "128x64 mono graphic OLED" }
+    else if has("FONT_6X8") { "graphic dot-matrix (controller unknown)" }
+    else { "unknown" }
+}
+
+/// Customisation id from the firmware name in the flash ("FS2026-0500-XXXX").
+pub fn customisation(flash: &[u8]) -> Option<String> {
+    let pat = b"FS2026-0500-";
+    let p = flash.windows(pat.len()).position(|w| w == pat)? + pat.len();
+    let id = flash.get(p..p + 4)?;
+    id.iter().all(u8::is_ascii_digit).then(|| String::from_utf8_lossy(id).into_owned())
 }
 
 /// Locate and LZO-decompress the core from a raw AT45 flash dump.
@@ -73,39 +189,46 @@ pub fn detect(buf: &[u8]) -> Vec<Hit> {
 /// decodes to >= 1 MiB. Returns (flash offset, decompressed core).
 pub fn extract_core(flash: &[u8]) -> Option<(usize, Vec<u8>)> {
     let mut out = vec![0u8; 0x80_0000];
-    let try_at = |off: usize, out: &mut Vec<u8>| -> Option<usize> {
-        let n = crate::flash::lzo1x_decompress(&flash[off..], out).ok()?;
-        (n >= 0x10_0000).then_some(n)
-    };
     let known = [0x5D750usize];
     let cands = known.iter().copied().chain((0x40000..flash.len().saturating_sub(16)).step_by(4));
     for off in cands {
         if off >= flash.len() { continue; }
-        // LZO1X streams start with a literal-run byte > 17 in these images.
         if !known.contains(&off) && flash[off] <= 17 { continue; }
-        if let Some(n) = try_at(off, &mut out) { out.truncate(n); return Some((off, out)); }
+        if let Ok(n) = crate::flash::lzo1x_decompress(&flash[off..], &mut out) {
+            if n >= 0x10_0000 { out.truncate(n); return Some((off, out)); }
+        }
     }
     None
 }
 
+/// Print the report for a decompressed core.
+pub fn report(core: &[u8], cust: Option<&str>) {
+    let feats = detect(core, cust);
+    eprintln!("[HWDETECT] ---- hardware referenced by core {} ----", cust.unwrap_or("????"));
+    let inits: Vec<(usize, Vec<u8>, String)> = init_sequences(core).into_iter()
+        .filter_map(|(o, b)| classify_init(&b).map(|c| (o, b, c))).collect();
+    eprintln!("[HWDETECT] DISPLAY: {}", display_type(&feats));
+    match inits.first() {
+        Some((_, _, c)) => eprintln!("[HWDETECT]   controller: {}", c),
+        None => eprintln!("[HWDETECT]   controller: no init sequence recovered"),
+    }
+    eprintln!("[HWDETECT]   transport:  {}", display_transport(&feats, !inits.is_empty()));
+    for (o, b, _) in &inits {
+        let h: Vec<String> = b.iter().map(|x| format!("{:02X}", x)).collect();
+        eprintln!("[HWDETECT]   init @core+{:#x}: {}", o, h.join(" "));
+    }
+    for (f, d) in &feats { eprintln!("[HWDETECT]   {:<13} {}", f, d); }
+    eprintln!("[HWDETECT] ------------------------------------------------");
+}
+
 /// Extract the core from a flash dump and print the hardware report.
 pub fn report_flash(flash: &[u8]) {
+    let cust = customisation(flash);
     match extract_core(flash) {
         Some((off, core)) => {
             eprintln!("[HWDETECT] core: LZO at flash {:#x}, {} bytes decompressed", off, core.len());
-            report(&core);
+            report(&core, cust.as_deref());
         }
         None => eprintln!("[HWDETECT] no LZO core found in flash image"),
     }
-}
-
-/// Run detection and print a report to stderr.
-pub fn report(core: &[u8]) {
-    let hits = detect(core);
-    eprintln!("[HWDETECT] ---- hardware referenced by decompressed core ----");
-    if hits.is_empty() { eprintln!("[HWDETECT] (no known keywords found)"); }
-    for h in &hits {
-        eprintln!("[HWDETECT] {:<8} {:<24} {:>5} refs  e.g. \"{}\"", h.category, h.label, h.count, h.sample);
-    }
-    eprintln!("[HWDETECT] ------------------------------------------------");
 }

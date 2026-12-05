@@ -34,6 +34,8 @@ macro_rules! env_val { ($n:literal) => {{
 
 #[path = "hle.rs"]
 mod hle;
+#[path = "cdmcu.rs"]
+mod cdmcu;
 
 pub const NUM_HW_THREADS: usize = 4;
 
@@ -253,6 +255,8 @@ pub struct MetaCpu {
     pub uxx_rq: u32,
     /// Native replacements of hot leaf routines (hle.rs).
     hle: hle::HleState,
+    /// CD-drive MCU on the ROM UART link (cdmcu.rs).
+    cdmcu: cdmcu::CdMcu,
 }
 
 /// Line buffer for METAEMU_TRACE_STRINGS serial byte capture.
@@ -434,6 +438,7 @@ impl MetaCpu {
             call_pending: Vec::new(),
             uxx_rq: 0x8000_0000,
             hle: Default::default(),
+            cdmcu: Default::default(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
@@ -946,6 +951,7 @@ impl MetaCpu {
         }
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
         if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
+        if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
         // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
         // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
@@ -992,11 +998,8 @@ impl MetaCpu {
         // returns straight to the caller. METAEMU_NO_ROM_UART=1 disables.
         if (pc == 0x8000_22F4 || pc == 0x8000_22F8) && !env_on!("METAEMU_NO_ROM_UART") {
             let r = self.active_regs_ref();
-            let (len, buf, cb, ret) = (r.d0[3], r.d1[2], r.d0[2], r.d1[4]);
-            if pc == 0x8000_22F8 && env_on!("METAEMU_TRACE_UART") {
-                let bytes: Vec<String> = (0..len.min(64)).map(|i| format!("{:02x}", self.memory.read8(buf.wrapping_add(i)).unwrap_or(0))).collect();
-                eprintln!("[ROM-UART] T{} tx {} bytes: {}", t, len, bytes.join(" "));
-            }
+            let (cfg, len, buf, cb, ret) = (r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[4]);
+            if pc == 0x8000_22F4 { self.cdmcu_open(t, cfg); } else { self.cdmcu_write(buf, len); }
             let r = self.active_regs();
             r.d0[0] = 0;
             r.pc = if pc == 0x8000_22F8 && cb >= 0x8000_0000 { cb } else { ret };

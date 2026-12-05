@@ -175,7 +175,7 @@ Key generation needs ~35x fewer instructions than before (about 2 M instead of 7
 - `METAEMU_HLE_VERIFY=1` - Don't short-circuit: compute the result at entry, run the guest code and compare registers and memory at return (`[HLE-VERIFY] ... MISMATCH`)
 - `METAEMU_HLE_QUIET=1` - Don't log the located routines
 - Audio DSP kernels (0286): functions using META DSP instructions (template loops, accumulators) are not emulated. The PCM gain kernel is computed natively (`DspGain`, reconstructed arithmetic); the others return at once (`DspSkip`, audio not processed; `METAEMU_NO_DSP_SKIP=1` lets them run and stop on the first DSP instruction). Before this, selecting a new source (Mode -> CD) stopped the CPU
-- ROM API UART slots 0x2F8/0x2FC (open / write + completion callback) are serviced (`METAEMU_NO_ROM_UART=1` disables, `METAEMU_TRACE_UART=1` logs the TX bytes). The 0286 uses them for the CD-drive MCU link; no CD MCU is modelled yet, so the CD source stays on "Tray wird geladen..."
+- ROM API UART slots 0x2F8/0x2FC (open / write + completion callback) are serviced (`METAEMU_NO_ROM_UART=1` disables, `METAEMU_TRACE_UART=1` logs the TX bytes). The 0286 uses them for the CD-drive MCU link; a minimal CD-MCU model (`metaemu-core/src/cdmcu.rs`) parses the host frames `FF FF 55 cmd len data`, acknowledges cmd 0x03 with a cmd 0x12 frame and feeds RX bytes to the firmware's `rx_put` callback (cfg+4). `METAEMU_CDMCU_STATUS=90:80,92:08,...` (hex) sends 2-byte status events after the first ack. The CD source still stays on its loading screen ("Trwa ładowanie..."): no single status bit 0x90/0x92 changes it, so what it waits for is still open
 
 ### ROM & Interrupts
 - `METAEMU_ROM_TRACE=1` - Trace ROM calls
