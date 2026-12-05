@@ -197,6 +197,7 @@
       "cx": 665,
       "cy": 376,
       "label": "scroll+select-snooze",
+      "panel_press": "ladder:1:1",
       "press_keycode": "insert",
       "r": 52
     }

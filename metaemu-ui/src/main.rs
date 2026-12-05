@@ -369,6 +369,16 @@ impl EmulatorApp {
             KeyUp { keycode: Some(key), .. } if self.skin_key(*key).is_some() => {
                 metaemu_core::peripherals::panel_ladder(self.skin_key(*key).unwrap().1, None);
             }
+            // Enter = Select: use the skin's select control when it defines one
+            // (0286 DigitRadio 580: ladder ch1 index 1; 0037: ch1 index 3).
+            KeyDown { keycode: Some(Keycode::Return | Keycode::KpEnter), repeat: false, .. } if self.select_ladder().is_some() => {
+                let (ch, idx) = self.select_ladder().unwrap();
+                metaemu_core::peripherals::panel_ladder(ch, Some(idx));
+                println!("panel: select pressed (ladder ch{} index {})", ch, idx);
+            }
+            KeyUp { keycode: Some(Keycode::Return | Keycode::KpEnter), .. } if self.select_ladder().is_some() => {
+                metaemu_core::peripherals::panel_ladder(self.select_ladder().unwrap().0, None);
+            }
             KeyDown { keycode: Some(key), repeat: false, .. } if panel_key(*key).is_some() => {
                 let (what, ch, idx) = panel_key(*key).unwrap();
                 match what {
@@ -445,6 +455,13 @@ impl EmulatorApp {
         self.skin.as_ref()?.controls.iter()
             .find(|c| !c.keycode.is_empty() && c.keycode.to_ascii_lowercase() == name && c.ladder.is_some())
             .map(|c| (c.id.clone(), c.ladder.unwrap().0, c.ladder.unwrap().1))
+    }
+
+    /// Ladder key of the skin's "select" control (button or knob press).
+    fn select_ladder(&self) -> Option<(usize, i32)> {
+        self.skin.as_ref()?.controls.iter()
+            .find(|c| c.id.to_ascii_lowercase().contains("select") && c.ladder.is_some())
+            .and_then(|c| c.ladder)
     }
 
     /// Skin control under a window point, if a skin is shown.
@@ -877,6 +894,7 @@ KEYBOARD -> FRONT PANEL
   Up/Down (or Right/Left, mouse wheel)  tuning encoder (encoder 0)
   PgUp/PgDn or +/-                      volume up/down (encoder 1)
   Enter = Select   Tab = Mode   Backspace = Menu
+  0286 DigitRadio 580: Select = ch1 index 1 (key 2; Enter uses the skin mapping)
   Raw ladder keys: 1..9 = ch1 index 0..8 (1 Mode, 2 Menu, 4 Select),
                    Z X C V B N M , . = ch2 index 0..8 (V Alarm; others not mapped yet)
   Skin: click a button / turn the wheel over a knob. Known names (mode, menu,
