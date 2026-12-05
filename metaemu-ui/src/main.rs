@@ -734,6 +734,9 @@ fn main() -> anyhow::Result<()> {
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
         BootMode::FlashDump => {
+            if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
+                if let Ok(raw) = std::fs::read(&path) { metaemu_core::hwdetect::report_flash(&raw); }
+            }
             match skin_path {
                 Some(skin) => EmulatorApp::new_flash_skin(path, scale, skin)?,
                 None => EmulatorApp::new_flash(path, scale)?,
