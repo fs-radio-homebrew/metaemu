@@ -157,7 +157,9 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_CPI=<n>` - Cycles per instruction (default 1)
 - `METAEMU_INSNS_PER_US=<n>` - Instructions per microsecond
 - `METAEMU_TIMER_TICK=<n>` - Timer tick value
-- `METAEMU_NO_IDLE_SKIP=1` - Don't skip idle cycles
+- `METAEMU_NO_IDLE_SKIP=1` - Don't skip idle cycles. A thread blocked in a TXSTATI (interrupt-level) read counts as idle even with a pending background (TXSTAT) trigger, as the read itself ignores it; before this the 0286 idle loop spun with emulated time at ~1/12 of real time and the splash screen stayed for minutes
+- `METAEMU_TRACE_IDLE=1` - Every 1M non-idle steps print the thread wait/trigger state seen by the idle skip
+- `METAEMU_LCD_TRACE=1` (CLI) - Log front-panel framebuffer changes (insn, emulated and wall time); `METAEMU_LCD_TRACE=<prefix>` also saves each frame as `<prefix>_<insn>.pgm`
 
 #### HLE of hot leaf routines (`metaemu-core/src/hle.rs`, on by default)
 The 0286 core generates a 2048-bit RSA key at boot (`fsRsaGenerateKeyTask`).
