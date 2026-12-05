@@ -198,11 +198,14 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
     fsb.lock().unwrap().attach_at45(flash_data.clone());
     // SPIM0: KSZ8851SNL SPI Ethernet controller (0286 LAN, CS = GPIO bank0
     // pin1). On cores without it the chip id check simply fails.
+    let gpio_irq = Arc::new(Mutex::new(gpio_bank::GpioIrq::new(Some(irq.clone()))));
     let spim0_bus = {
         let mut b = Spi1Bus::new();
         b.irq = Some(irq.clone());
         b.irq_num = SPIM0_IRQ;
-        b.ksz = Some(ksz8851::Ksz8851::default());
+        let mut k = ksz8851::Ksz8851::new();
+        k.int_line = Some(gpio_irq.clone());
+        b.ksz = Some(k);
         Arc::new(Mutex::new(b))
     };
 
@@ -216,7 +219,7 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         // (bit2 set, bit0 clear) before every transfer; unmodelled it read 0
         // and the boot task spun forever right after the splash.
         Arc::new(Mutex::new(Spi1Master::new(SPIM0_BASE, spim0_bus.clone()))),
-        Arc::new(Mutex::new(gpio_bank::GpioBanks::new(spi1_bus.clone()).with_spim0(spim0_bus.clone()))), // 0x02050000 GPIO (SPI CS, LCD D/C)
+        Arc::new(Mutex::new(gpio_bank::GpioBanks::new(spi1_bus.clone()).with_spim0(spim0_bus.clone()).with_irq(gpio_irq.clone()))), // 0x02050000 GPIO (SPI CS, LCD D/C)
         Arc::new(Mutex::new(st7565::LcdPanel(spi1_bus.lock().unwrap().lcd.clone()))), // LCD framebuffer window
         Arc::new(Mutex::new(SysCtrl::new(0x0200_0000))),         // system control words (strobe/scratch/pinmux)
         Arc::new(Mutex::new(UsbCi::new(0x0200_C000).with_irq(irq.clone()))), // USB ChipIdea device (imageA resource table)

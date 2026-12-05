@@ -95,6 +95,20 @@ enum Commands {
         /// Save the flash (with the firmware's writes) to FILE at exit (default: volatile)
         #[arg(long, value_name = "FILE")]
         save_flash: Option<PathBuf>,
+
+        /// Connect the Ethernet port (0286 KSZ8851) to the host network
+        /// (user-mode NAT: no admin rights, no TAP/bridge helper)
+        #[arg(long)]
+        net: bool,
+
+        /// Forward a host port to the radio (implies --net), repeatable:
+        /// [tcp|udp:][hostaddr:]hostport:radioport, e.g. 8080:80, udp:5353:53
+        #[arg(long = "net-fwd", value_name = "RULE")]
+        net_fwd: Vec<String>,
+
+        /// Log network connections, DHCP and DNS
+        #[arg(long)]
+        net_verbose: bool,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -148,8 +162,12 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash } => {
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash)
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose } => {
+            let net = if net || !net_fwd.is_empty() {
+                let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
+                Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
+            } else { None };
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -409,6 +427,7 @@ fn run_flash_rom(
     breakpoints: Vec<u32>,
     dump_regs: bool,
     save_flash: Option<PathBuf>,
+    net: Option<metaemu_netbridge::NetConfig>,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -416,6 +435,7 @@ fn run_flash_rom(
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
     let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str)?;
     println!("Flash boot (ROM path): CPU initialized");
+    if let Some(cfg) = net { metaemu_netbridge::attach(&cpu, cfg)?; }
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);

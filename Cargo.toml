@@ -6,6 +6,7 @@ members = [
     "metaemu-cli",
     "metaemu-skinmap",
     "metaemu-isutool",
+    "metaemu-netbridge",
     "xtask",
 ]
 

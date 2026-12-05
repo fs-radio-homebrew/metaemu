@@ -593,6 +593,9 @@ fn main() -> anyhow::Result<()> {
     let mut no_skin = false;
     let mut volatile = false;
     let mut save_to: Option<PathBuf> = None;
+    let mut net = false;
+    let mut net_verbose = false;
+    let mut net_fwd: Vec<String> = Vec::new();
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
@@ -614,6 +617,13 @@ fn main() -> anyhow::Result<()> {
             volatile = true;
         } else if a == "--save-flash" {
             save_to = it.next().map(PathBuf::from);
+        } else if a == "--net" {
+            net = true;
+        } else if a == "--net-verbose" {
+            net_verbose = true;
+        } else if a == "--net-fwd" {
+            net = true;
+            match it.next() { Some(r) => net_fwd.push(r.clone()), None => anyhow::bail!("--net-fwd needs a rule") }
         } else if a == "--dfu-strap" {
             // Emulator shortcut: boot image A directly via the boot straps.
             std::env::set_var("METAEMU_BOOT_IMAGE", "A");
@@ -713,6 +723,11 @@ fn main() -> anyhow::Result<()> {
             }
         }
     };
+    if net {
+        let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
+        let st = lock_emu(&app.emu);
+        metaemu_netbridge::attach(&st.cpu, metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })?;
+    }
     let res = app.run();
     app.emu.quit.store(true, Ordering::Release);
     if let Some(h) = app.emu_thread.take() { let _ = h.join(); }
@@ -841,6 +856,15 @@ OPTIONS
   --save-flash <file>  save the flash at exit to <file> instead of the input dump
                 Default: the flash dump is updated at exit (only if it changed),
                 so settings/wizard/NVRAM persist across runs as on the real radio.
+  --net         connect the Ethernet port (0286 KSZ8851) to the host network.
+                User-mode NAT inside the emulator: no admin rights, no TAP/bridge
+                helper (Linux and Windows). Radio 10.0.2.15 (DHCP), gateway/DNS
+                10.0.2.2; connecting to 10.0.2.2 from the radio reaches the host's
+                127.0.0.1. Select "Wired" in the radio's network settings.
+  --net-fwd <rule>  forward a host port to the radio (implies --net), repeatable:
+                [tcp|udp:][hostaddr:]hostport:radioport (hostaddr default 127.0.0.1)
+                e.g. --net-fwd 8080:80 -> http://127.0.0.1:8080/ is the radio's port 80
+  --net-verbose log network connections, DHCP and DNS
   -h, --help    this help
 
 CONTROLS
