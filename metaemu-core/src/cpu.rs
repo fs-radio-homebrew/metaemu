@@ -874,7 +874,9 @@ impl MetaCpu {
                 && self.instruction_count.saturating_sub(self.lzo_last) > 10_000_000 {
                 self.lzo_done = true;
                 let nz = self.memory.count_nonzero(0xB000_0000, 0x200_0000);
-                if nz > 1000 { eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count); }
+                if nz > 1000 {
+                    eprintln!("[BOOT] LZO decompress complete ({} DDR words) -> starting MEOS/stage3 init at i={}", nz, self.instruction_count);
+                }
             }
             // BOOT_TRACE: log entries into known boot functions (high-level flow).
             // Opt-in (METAEMU_TRACE_BOOTFN): the names are imageB addresses
@@ -981,6 +983,25 @@ impl MetaCpu {
         // HLE of hot arithmetic leaf routines (ROM division, libgcc, OpenSSL
         // bn_asm): see hle.rs.
         if let Some(r) = self.hle_step(t, pc) { return Ok(r); }
+        // ROM API slots 0x2F8 / 0x2FC: UART open(cfg) / write(handle, len,
+        // buf, done_cb) (sdk/docs/INPUT_SEARCH.md). The 0286 core uses them
+        // for the CD-drive MCU link (UART0, 19200 baud) as soon as the CD
+        // source is selected; unimplemented they spun in _rom_api_unimpl and
+        // froze the UI. Open returns 0; write logs the bytes (no device is
+        // attached yet) and tail-calls the completion callback, which
+        // returns straight to the caller. METAEMU_NO_ROM_UART=1 disables.
+        if (pc == 0x8000_22F4 || pc == 0x8000_22F8) && !env_on!("METAEMU_NO_ROM_UART") {
+            let r = self.active_regs_ref();
+            let (len, buf, cb, ret) = (r.d0[3], r.d1[2], r.d0[2], r.d1[4]);
+            if pc == 0x8000_22F8 && env_on!("METAEMU_TRACE_UART") {
+                let bytes: Vec<String> = (0..len.min(64)).map(|i| format!("{:02x}", self.memory.read8(buf.wrapping_add(i)).unwrap_or(0))).collect();
+                eprintln!("[ROM-UART] T{} tx {} bytes: {}", t, len, bytes.join(" "));
+            }
+            let r = self.active_regs();
+            r.d0[0] = 0;
+            r.pc = if pc == 0x8000_22F8 && cb >= 0x8000_0000 { cb } else { ret };
+            return Ok(StopReason::None);
+        }
         // ROM API slot 0x280: inter-thread channel transport (see itc_request).
         if pc == 0x8000_227C && !env_on!("METAEMU_NO_ITC") {
             let (r0, r1) = self.itc_request(t)?;

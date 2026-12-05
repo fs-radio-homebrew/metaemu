@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod cpu;
 pub mod flash;
+pub mod hwdetect;
 pub mod isa;
 pub mod loader;
 pub mod memory;

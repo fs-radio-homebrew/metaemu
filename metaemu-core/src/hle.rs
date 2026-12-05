@@ -40,6 +40,8 @@ enum Kind {
     BnMulAddWords, BnMulWords, BnSqrWords, BnAddWords, BnSubWords,
     BnMulComba8, BnSqrComba8, BnSqrComba4,
     Udelay,
+    DspGain,
+    DspSkip,
 }
 
 /// Clean-room ROM API slots (rom/rom.S, slots 0x270..0x27C): fixed addresses.
@@ -67,8 +69,23 @@ const SIGS: &[(Kind, &[u32])] = &[
     // udelay(us): busy-waits on T0 TXTIMER (0x04800020, 1 MHz) until `us`
     // microseconds have elapsed. Replaced by charging the same time at once.
     (Kind::Udelay, &[0x02202405, 0xC61108A4, 0xA3188820, 0x00180804, 0xC620C022, 0x10211401, 0x70010400, 0xA0FFFFA6, 0xA32008A0]),
+    // Audio PCM gain (0286 T0, called from the mixer with gain != 0x40000001):
+    // a META DSP template loop (DLT/T0/T1, TXL1 hardware loop, RA/RD read
+    // pipeline) that the emulator does not implement; it stopped on the DLT
+    // as soon as the source changed (e.g. Mode -> AUX in).
+    (Kind::DspGain, &[0xA3090C20, 0x86080626, 0xB9081FE8, 0xA71FFE75, 0x0218E005]),
     (Kind::BnSqrComba4, &[0xB92003E8, 0x82000040, 0xA319C440, 0x03100004, 0xC611C1C3, 0x00300604, 0x01300604, 0x00180404, 0x01180404]),
 ];
+
+/// Prologue of the 0286 audio DSP kernels (`MOV D0FrT,A0FrP; ADD A0FrP,
+/// A0StP,#0x18; MSETL [A0StP++],D0Ar6..D0.7`). A function with this prologue
+/// that uses META DSP instructions within its first words is skipped
+/// (Kind::DspSkip) because the emulator has no DSP template/accumulator model.
+const DSP_PROLOGUE: &[u32] = &[0xA3090C20, 0x86080626, 0xB9081FE8];
+
+fn is_dsp_insn(w: u32) -> bool {
+    crate::isa::lookup(w).map_or(false, |t| t.ty != crate::isa::InsnType::Gp)
+}
 
 /// Instructions between two signature scans while routines are missing.
 const SCAN_INTERVAL: u64 = 20_000_000;
@@ -160,6 +177,30 @@ impl MetaCpu {
                 if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE") { return None; }
                 Out { d0: None, d1: None, writes: vec![], cycles: (a[0] + 1).saturating_mul(self.cpu_mhz) }
             }
+            // dsp_gain(int32_t *buf, u32 gain, int frames, 0): in place on
+            // `frames` stereo frames (2 x s32). Gain = mantissa (bits 31..8)
+            // << shift (bits 7..0) in Q31, so 0x40000001 is unity (the caller
+            // skips that value). Reconstructed from the call site, not from
+            // the DSP templates: the arithmetic (rounding, saturation) is a
+            // best guess; it only shapes the emulated audio samples.
+            Kind::DspGain => {
+                let n = y as i32;
+                if n > 1 << 16 || self.memory.read32(self.threads[self.active_thread as usize].regs.pc + 0x28).ok() != Some(0x601C_6112) { return None; }
+                let (g, sh) = ((x & !0xFF) as i32 as i64, (x & 0xFF).min(31));
+                for i in 0..2 * n.max(0) as u32 {
+                    let v = m.rd(r + 4 * i) as i32 as i64;
+                    let p = ((v * g) << sh) >> 31;
+                    m.wr(r + 4 * i, p.clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32);
+                }
+                Out { d0: None, d1: None, writes: m.w, cycles: 40 + 4 * n.max(0) as u32 }
+            }
+            // Audio DSP kernel we cannot run: return at once (D0Re0 = 0,
+            // buffers left untouched). Avoids the stop on the first DSP
+            // template instruction; the processed audio is not modelled.
+            Kind::DspSkip => {
+                if env_on!("METAEMU_NO_DSP_SKIP") { return None; }
+                Out { d0: Some(0), d1: None, writes: vec![], cycles: 200 }
+            }
             // BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num, BN_ULONG w)
             Kind::BnMulAddWords | Kind::BnMulWords => {
                 let (n, w) = (y as i32, a[3] as u64);
@@ -235,7 +276,7 @@ impl MetaCpu {
     fn hle_scan(&mut self) {
         self.hle.scans += 1;
         fn scan_words(base: u32, rd: impl Fn(usize) -> u32, n: usize, found: &mut Vec<(u32, Kind, &'static [u32])>) {
-            let mut firsts: Vec<u32> = SIGS.iter().map(|s| s.1[0]).collect();
+            let mut firsts: Vec<u32> = SIGS.iter().map(|s| s.1[0]).chain([DSP_PROLOGUE[0]]).collect();
             firsts.sort_unstable();
             firsts.dedup();
             for i in 0..n.saturating_sub(16) {
@@ -245,6 +286,11 @@ impl MetaCpu {
                     if sig[0] == w0 && sig.iter().enumerate().all(|(k, &w)| rd(i + k) == w) {
                         found.push((base + 4 * i as u32, kind, sig));
                     }
+                }
+                if w0 == DSP_PROLOGUE[0] && rd(i + 1) == DSP_PROLOGUE[1] && rd(i + 2) == DSP_PROLOGUE[2]
+                    && (3..20).any(|k| is_dsp_insn(rd(i + k)))
+                {
+                    found.push((base + 4 * i as u32, Kind::DspSkip, DSP_PROLOGUE));
                 }
             }
         }

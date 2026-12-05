@@ -433,6 +433,9 @@ fn run_flash_rom(
     println!("Using REAL ROM boot code at 0x80005000");
 
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
+    if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
+        if let Ok(raw) = std::fs::read(flash_path) { metaemu_core::hwdetect::report_flash(&raw); }
+    }
     let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str)?;
     println!("Flash boot (ROM path): CPU initialized");
     if let Some(cfg) = net { metaemu_netbridge::attach(&cpu, cfg)?; }
