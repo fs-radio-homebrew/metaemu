@@ -76,7 +76,7 @@ impl Skin {
             let l = r.label.to_ascii_lowercase();
             let encoder = r.panel_encoder.or(if l.contains("volume") { Some(1) } else { Some(0) });
             let ladder = r.panel_press.as_deref().and_then(parse_ladder).or_else(|| ladder_for_name(&r.label));
-            skin.controls.push(SkinControl { id: r.label.clone(), keycode: String::new(), ladder, encoder,
+            skin.controls.push(SkinControl { id: r.label.clone(), keycode: r.press_keycode.clone().unwrap_or_default(), ladder, encoder,
                 shape: LedShape::Circle { cx: r.cx, cy: r.cy, r: r.r } });
         }
         for c in &skin.controls {
@@ -220,6 +220,9 @@ struct RotaryJson {
     /// Optional explicit press action ("ladder:<ch>:<index>").
     #[serde(default)]
     panel_press: Option<String>,
+    /// Keyboard key that presses the knob (written by metaemu-skinmap).
+    #[serde(default)]
+    press_keycode: Option<String>,
 }
 
 /// Something the user can click on the skin.
