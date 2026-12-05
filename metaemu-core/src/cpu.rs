@@ -1364,7 +1364,7 @@ impl MetaCpu {
             }
             return Ok((ITC_ROUTE + 0x20, 0));
         }
-        let ptbi = self.rd32(gbp_t.wrapping_sub(324));
+        let ptbi = self.itc_ptbi(gbp_t);
         let idx = op.wrapping_sub(4);
         if ptbi == 0 || idx > 0x1F { return Ok((0, 0xFFFF_FFFF)); }
         let hfn = self.rd32(ptbi + 16 + 4 * idx);
@@ -1376,6 +1376,20 @@ impl MetaCpu {
         if trace { eprintln!("[ITC]   T{} handler {:08x} -> {:08x} {:08x}", t, hfn, res.0, res.1); }
         self.itc_notify(t);
         Ok(res)
+    }
+
+    /// TBI pointer of a thread (`[GbP-324]` on 0037/0286). Later kernels
+    /// (0067 V2.11.13c) have 6 more words below GbP: same field at `[GbP-348]`.
+    /// Pick the slot whose fnSigs (+16..+44) look like handler addresses.
+    fn itc_ptbi(&self, gbp: u32) -> u32 {
+        let code = |v: u32| v == 0 || (0x8000_0000..0xC000_0000).contains(&v);
+        for off in [324u32, 348] {
+            let p = self.rd32(gbp.wrapping_sub(off));
+            if !(0x8000_0000..0xC000_0000).contains(&p) { continue; }
+            let h: Vec<u32> = (0..8).map(|i| self.rd32(p + 16 + 4 * i)).collect();
+            if h.iter().all(|&v| code(v)) && h.iter().any(|&v| v != 0) { return p; }
+        }
+        0
     }
 
     /// Bind an op-4 open from thread `s` (args `a`) to the target's receive
@@ -1411,7 +1425,7 @@ impl MetaCpu {
         let rtok = self.rd32(hr + 16);
         // Open reply (op 5) to the opener's fnSigs[1].
         let gbp_s = self.threads[s].regs.a1[0];
-        let ptbi = self.rd32(gbp_s.wrapping_sub(324));
+        let ptbi = self.itc_ptbi(gbp_s);
         let hfn = self.rd32(ptbi + 20);
         let id5 = ((s as u32) << 26) | 0x0100_0100 | (5 << 10) | 1;
         if trace { eprintln!("[ITC]   open: bound T{} handle {:08x} key {:08x} (tok {:08x}); reply op5 via {:08x} insn={}", t, hr, key, rtok, hfn, self.instruction_count); }
