@@ -32,6 +32,9 @@ macro_rules! env_val { ($n:literal) => {{
     V.get_or_init(|| std::env::var($n).ok()).as_ref()
 }} }
 
+#[path = "hle.rs"]
+mod hle;
+
 pub const NUM_HW_THREADS: usize = 4;
 
 const TRACE_LEN: usize = 4096;
@@ -246,6 +249,8 @@ pub struct MetaCpu {
     /// METAEMU_CALLWATCH: entries still waiting for their return.
     pub call_pending: Vec<PendingCall>,
     pub uxx_rq: u32,
+    /// Native replacements of hot leaf routines (hle.rs).
+    hle: hle::HleState,
 }
 
 /// Line buffer for METAEMU_TRACE_STRINGS serial byte capture.
@@ -426,6 +431,7 @@ impl MetaCpu {
             pinned: None,
             call_pending: Vec::new(),
             uxx_rq: 0x8000_0000,
+            hle: Default::default(),
             pc_write_log: std::env::var("METAEMU_TRACE_PC").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()).map(|p| (p, Vec::new())),
             stop_rom: std::env::var("METAEMU_STOP_ROM").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()),
         }
@@ -970,53 +976,9 @@ impl MetaCpu {
                 }
             }
         }
-        // ROM API slots 0x270..0x27C (__divsi3/__udivsi3/__modsi3/__umodsi3):
-        // computed natively. The clean-room ROM does a 32-step shift/subtract
-        // loop (~400 insns per call) that dominates bignum work such as the
-        // OpenSSL RSA key generation. Results match rom_api.c exactly,
-        // including division by zero. METAEMU_NO_DIV_HLE=1 disables it.
-        if (0x8000_226C..=0x8000_2278).contains(&pc) && pc & 3 == 0 && !env_on!("METAEMU_NO_DIV_HLE") {
-            let r = self.active_regs();
-            let (n, d) = (r.d1[3], r.d0[3]);
-            let udm = |n: u32, d: u32| if d == 0 { (u32::MAX, n) } else { (n / d, n % d) };
-            let (sn, sd) = (n as i32, d as i32);
-            r.d0[0] = match pc {
-                0x8000_226C => { // __divsi3
-                    let q = udm(sn.unsigned_abs(), sd.unsigned_abs()).0;
-                    if (sn < 0) != (sd < 0) { q.wrapping_neg() } else { q }
-                }
-                0x8000_2270 => udm(n, d).0, // __udivsi3
-                0x8000_2274 => { // __modsi3: sign follows the dividend
-                    let m = udm(sn.unsigned_abs(), sd.unsigned_abs()).1;
-                    if sn < 0 { m.wrapping_neg() } else { m }
-                }
-                _ => udm(n, d).1, // __umodsi3
-            };
-            r.pc = r.d1[4];
-            // Charge a nominal cost so the timebase still advances.
-            self.pending_cycles = 40;
-            self.instruction_count += 1;
-            self.cycle_count += 40;
-            return Ok(StopReason::None);
-        }
-        // libgcc __muldi3 (64x64 -> 64) built from 16-bit MULDs, ~37 insns per
-        // call; called by the OpenSSL BN_ULLONG word routines (RSA keygen) and
-        // a 64-bit LCG. a = D1Ar1:D0Ar2, b = D1Ar3:D0Ar4 (hi:lo), result
-        // D1Re0:D0Re0. Located by address and verified by its code words.
-        if pc == 0x8002_D200 && !env_on!("METAEMU_NO_MUL_HLE")
-            && self.rd32(pc) == 0xB928_01E8 && self.rd32(pc + 0x1C) == 0x6401_0664 && self.rd32(pc + 0x90) == 0xA320_08A0
-        {
-            let r = self.active_regs();
-            let a = (r.d1[3] as u64) << 32 | r.d0[3] as u64;
-            let b = (r.d1[2] as u64) << 32 | r.d0[2] as u64;
-            let p = a.wrapping_mul(b);
-            r.d0[0] = p as u32; r.d1[0] = (p >> 32) as u32;
-            r.pc = r.d1[4];
-            self.pending_cycles = 37;
-            self.instruction_count += 1;
-            self.cycle_count += 37;
-            return Ok(StopReason::None);
-        }
+        // HLE of hot arithmetic leaf routines (ROM division, libgcc, OpenSSL
+        // bn_asm): see hle.rs.
+        if let Some(r) = self.hle_step(t, pc) { return Ok(r); }
         // ROM API slot 0x280: inter-thread channel transport (see itc_request).
         if pc == 0x8000_227C && !env_on!("METAEMU_NO_ITC") {
             let (r0, r1) = self.itc_request(t)?;

@@ -159,6 +159,20 @@ The emulator supports numerous environment variables for debugging, tracing, and
 - `METAEMU_TIMER_TICK=<n>` - Timer tick value
 - `METAEMU_NO_IDLE_SKIP=1` - Don't skip idle cycles
 
+#### HLE of hot leaf routines (`metaemu-core/src/hle.rs`, on by default)
+The 0286 core generates a 2048-bit RSA key at boot (`fsRsaGenerateKeyTask`).
+Profiling showed that the key generation is almost entirely software arithmetic
+in these routines, so the emulator runs them natively:
+the clean-room ROM `__divsi3/__udivsi3/__modsi3/__umodsi3`, libgcc `__muldi3/__umoddi3`,
+the OpenSSL `bn_asm.c` word routines (`bn_mul_add_words`, `bn_mul_words`, `bn_sqr_words`,
+`bn_add_words`, `bn_sub_words`, `bn_mul_comba8`, `bn_sqr_comba8`, `bn_sqr_comba4`) and
+the TXTIMER `udelay()` busy-wait. Firmware routines are found by scanning RAM for their
+prologue code words (`[HLE] <name> at <addr>`), so other firmware simply keeps emulating them.
+Key generation needs ~35x fewer instructions than before (about 2 M instead of 79 M per prime candidate).
+- `METAEMU_NO_HLE=1` - Disable all HLE (`METAEMU_NO_DIV_HLE`, `METAEMU_NO_BN_HLE`, `METAEMU_NO_DELAY_HLE` disable one group)
+- `METAEMU_HLE_VERIFY=1` - Don't short-circuit: compute the result at entry, run the guest code and compare registers and memory at return (`[HLE-VERIFY] ... MISMATCH`)
+- `METAEMU_HLE_QUIET=1` - Don't log the located routines
+
 ### ROM & Interrupts
 - `METAEMU_ROM_TRACE=1` - Trace ROM calls
 - `METAEMU_STOP_ROM=<vec>` - Stop at ROM vector (hex)

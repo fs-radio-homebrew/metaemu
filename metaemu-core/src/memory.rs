@@ -438,6 +438,11 @@ impl Memory {
             .map(|(_, r)| r)
     }
 
+    /// Live RAM contents (base, bytes) of the writable fast-path regions.
+    pub fn ram_slices(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.ram_regions.iter().map(|(b, _, d)| (*b, d.as_slice()))
+    }
+
     /// List all regions
     pub fn regions(&self) -> impl Iterator<Item = &MemRegion> {
         self.regions.values()

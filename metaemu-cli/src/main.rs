@@ -649,6 +649,7 @@ fn dump_mem_env(cpu: &MetaCpu) {
             println!("  T{} {:08X} {:>10}  {:08X} {}", t, pc, n, w, name);
         }
     }
+    if let Some(r) = cpu.hle_report() { eprint!("{}", r); }
     if let Some(r) = cpu.probe_report() { eprint!("{}", r); }
     if let Some(r) = cpu.callwatch_report() { eprint!("{}", r); }
     // METAEMU_LCD_DUMP=file.pgm: save the front-panel framebuffer (128x64) at exit.
