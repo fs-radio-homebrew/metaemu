@@ -2083,6 +2083,30 @@ impl MetaCpu {
         }))
     }
 
+    /// Plug the SDIO WiFi (sd8782) into `backend`. Returns the function the
+    /// backend must call whenever it has frames for the radio, or None if
+    /// this board has no WiFi chip.
+    pub fn attach_wifi(&self, backend: Arc<dyn crate::peripherals::ksz8851::EthBackend>) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        let p = self.memory.get_peripheral(crate::peripherals::blk02062::BLK02062_BASE)?;
+        let mut mmc = p.lock().unwrap();
+        let blk = mmc.as_any_mut().downcast_mut::<crate::peripherals::blk02062::Blk02062>()?;
+        let dev = blk.sdio_dev.as_mut()?;
+        dev.backend = Some(backend);
+        // Mark firmware as ready so the RX path is active.
+        dev.fw_ready = true;
+        eprintln!("[WIFI] sd8782 attached to network backend");
+        Some(Arc::new({
+            let p = p.clone();
+            move || {
+                if let Some(mut mmc) = p.lock().ok() {
+                    if let Some(blk) = mmc.as_any_mut().downcast_mut::<crate::peripherals::blk02062::Blk02062>() {
+                        blk.poll_net();
+                    }
+                }
+            }
+        }))
+    }
+
     /// Write the current flash to `path` if it differs from the file there.
     /// Atomic (temp file + rename). Returns Ok(true) if the file was written.
     pub fn save_flash(&self, path: &std::path::Path) -> anyhow::Result<bool> {

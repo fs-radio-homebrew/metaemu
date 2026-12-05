@@ -613,6 +613,7 @@ fn main() -> anyhow::Result<()> {
     let mut net = false;
     let mut net_verbose = false;
     let mut net_fwd: Vec<String> = Vec::new();
+    let mut wifi = false;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
@@ -635,6 +636,9 @@ fn main() -> anyhow::Result<()> {
         } else if a == "--save-flash" {
             save_to = it.next().map(PathBuf::from);
         } else if a == "--net" {
+            net = true;
+        } else if a == "--wifi" {
+            wifi = true;
             net = true;
         } else if a == "--net-verbose" {
             net_verbose = true;
@@ -746,7 +750,11 @@ fn main() -> anyhow::Result<()> {
     if net {
         let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
         let st = lock_emu(&app.emu);
-        metaemu_netbridge::attach(&st.cpu, metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })?;
+        if wifi {
+            metaemu_netbridge::attach_wifi(&st.cpu, metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })?;
+        } else {
+            metaemu_netbridge::attach(&st.cpu, metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })?;
+        }
     }
     let res = app.run();
     app.emu.quit.store(true, Ordering::Release);
@@ -881,6 +889,9 @@ OPTIONS
                 helper (Linux and Windows). Radio 10.0.2.15 (DHCP), gateway/DNS
                 10.0.2.2; connecting to 10.0.2.2 from the radio reaches the host's
                 127.0.0.1. Select "Wired" in the radio's network settings.
+  --wifi        connect the WiFi SDIO port (Marvell sd8782) to the host network
+                instead of Ethernet. Same user-mode NAT virtual network; select
+                "Wireless" in the radio's network settings.
   --net-fwd <rule>  forward a host port to the radio (implies --net), repeatable:
                 [tcp|udp:][hostaddr:]hostport:radioport (hostaddr default 127.0.0.1)
                 e.g. --net-fwd 8080:80 -> http://127.0.0.1:8080/ is the radio's port 80
@@ -938,6 +949,8 @@ ENVIRONMENT VARIABLES
   METAEMU_TRACE_TXMASKI=1      TXMASKI changes
   METAEMU_TRACE_COND=1         skipped conditional instructions
   METAEMU_TRACE_BOOTFN=1       imageB boot function names
+  METAEMU_TRACE_SD8782=1      SDIO WiFi (sd8782) register access trace
+  METAEMU_TRACE_SDIO=1        SDIO card interrupt trace
   METAEMU_TRACE_MOV / _COPYFUNC / _SCB / _BLK02062   targeted traces
   METAEMU_KICK_TRACE=1         thread KICK writes
   METAEMU_SWAP_DBG=1           SWAP instruction details
@@ -959,6 +972,7 @@ ENVIRONMENT VARIABLES
 
 EXAMPLES
   metaemu-ui "backup 580.bin"                 normal boot, skin auto (0286)
+  metaemu-ui --wifi "backup 580.bin"          boot with WiFi networking
   metaemu-ui --dfu "backup 580.bin"           USB DFU recovery via key combination
   METAEMU_SPEED=0 metaemu-ui dump.bin 3       unthrottled, zoom 3
 "#);

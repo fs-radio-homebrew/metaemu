@@ -166,9 +166,24 @@ pub fn attach(cpu: &metaemu_core::MetaCpu, cfg: NetConfig) -> Result<()> {
     let nb = Arc::new(NetBridge::start(cfg.clone())?);
     let kick = cpu.attach_ethernet(nb.clone()).ok_or_else(|| anyhow!("net: this board has no emulated Ethernet controller"))?;
     nb.set_notify(move || kick());
-    println!("[NET] user-mode network: radio {} gateway/DNS {} (host = {})", GUEST_IP, GATEWAY_IP, GATEWAY_IP);
+    println!("[NET] user-mode network (ethernet): radio {} gateway/DNS {} (host = {})", GUEST_IP, GATEWAY_IP, GATEWAY_IP);
     for f in &cfg.forwards {
         println!("[NET]   forward {} {} -> radio port {}", if f.proto == Proto::Tcp { "tcp" } else { "udp" }, f.host, f.guest_port);
+    }
+    Ok(())
+}
+
+/// Start the user-mode network and plug it into the emulated WiFi SDIO port
+/// (sd8782) of `cpu`. Same virtual network as `attach`, just a different
+/// transport. Fails if a forwarded port cannot be bound or the board has no
+/// WiFi chip.
+pub fn attach_wifi(cpu: &metaemu_core::MetaCpu, cfg: NetConfig) -> Result<()> {
+    let nb = Arc::new(NetBridge::start(cfg.clone())?);
+    let kick = cpu.attach_wifi(nb.clone()).ok_or_else(|| anyhow!("wifi: this board has no emulated WiFi controller"))?;
+    nb.set_notify(move || kick());
+    println!("[WIFI] user-mode network (sd8782 WiFi): radio {} gateway/DNS {} (host = {})", GUEST_IP, GATEWAY_IP, GATEWAY_IP);
+    for f in &cfg.forwards {
+        println!("[WIFI]   forward {} {} -> radio port {}", if f.proto == Proto::Tcp { "tcp" } else { "udp" }, f.host, f.guest_port);
     }
     Ok(())
 }

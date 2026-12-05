@@ -35,6 +35,7 @@ pub mod usb_ci;
 mod sysctl;
 pub mod scb;
 pub mod blk02062;
+pub mod sd8782;
 pub use sysctl::SysCtrl;
 pub use usb_ci::UsbCi;
 pub mod gpio_bank;
@@ -229,7 +230,13 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB0_BASE, irq.clone(), scb::SCB0_IRQ))), // SCB/I2C port 0 (core, logical IRQ 5 = line 9)
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB1_BASE, irq.clone(), scb::SCB1_IRQ))), // SCB/I2C port 1 (logical IRQ 4)
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB2_BASE, irq.clone(), scb::SCB2_IRQ))), // SCB/I2C port 2 (logical IRQ 14, 0286 audio 0xB0)
-        Arc::new(Mutex::new(blk02062::Blk02062::new(blk02062::BLK02062_BASE))), // 0x02062000 DesignWare MMC/SD host (self-clearing reset bits)
+        {
+            let mut mmc = blk02062::Blk02062::new(blk02062::BLK02062_BASE);
+            mmc.irq = Some(irq.clone());
+            mmc.irq_num = 20; // logical IRQ 16 + 4 = line 20
+            mmc.attach_sdio(sd8782::Sd8782::new());
+            Arc::new(Mutex::new(mmc))
+        }, // 0x02062000 DesignWare MMC/SD host + SDIO WiFi (sd8782)
     ];
 
     if profile == PeripheralProfile::All {

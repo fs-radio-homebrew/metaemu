@@ -109,6 +109,11 @@ enum Commands {
         /// Log network connections, DHCP and DNS
         #[arg(long)]
         net_verbose: bool,
+
+        /// Connect the WiFi SDIO port (sd8782) to the host network
+        /// (user-mode NAT, same virtual network as --net)
+        #[arg(long)]
+        wifi: bool,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -162,12 +167,12 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose } => {
-            let net = if net || !net_fwd.is_empty() {
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi } => {
+            let net = if net || !net_fwd.is_empty() || wifi {
                 let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
                 Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
             } else { None };
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net)
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -428,6 +433,7 @@ fn run_flash_rom(
     dump_regs: bool,
     save_flash: Option<PathBuf>,
     net: Option<metaemu_netbridge::NetConfig>,
+    wifi: bool,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -438,7 +444,13 @@ fn run_flash_rom(
     }
     let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str)?;
     println!("Flash boot (ROM path): CPU initialized");
-    if let Some(cfg) = net { metaemu_netbridge::attach(&cpu, cfg)?; }
+    if let Some(cfg) = net {
+        if wifi {
+            metaemu_netbridge::attach_wifi(&cpu, cfg)?;
+        } else {
+            metaemu_netbridge::attach(&cpu, cfg)?;
+        }
+    }
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);
