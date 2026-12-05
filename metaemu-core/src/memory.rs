@@ -111,6 +111,12 @@ pub struct Memory {
     pub led_watches: Vec<LedWatch>,
     /// PCM output of the emulated audio path (DSP/I2S), drained by the UI.
     pub audio: crate::audio::AudioBus,
+    /// Peripherals that master the bus (polled by `poll_masters`).
+    masters: Vec<Arc<Mutex<dyn Peripheral>>>,
+    /// MMIO peripherals not yet classified as bus master or not. Classified
+    /// lazily: `add_region` may be called while the caller holds the
+    /// peripheral's lock (loader), so it must not lock it again.
+    master_candidates: Vec<Arc<Mutex<dyn Peripheral>>>,
 }
 
 /// Watches 32-bit writes to `addr`; `level` is `(val & mask) != 0` of the last
@@ -131,6 +137,8 @@ impl Clone for Memory {
             ram_regions: self.ram_regions.clone(),
             led_watches: self.led_watches.clone(),
             audio: self.audio.clone(),
+            masters: self.masters.clone(),
+            master_candidates: self.master_candidates.clone(),
         }
     }
 }
@@ -141,6 +149,8 @@ impl Memory {
             ram_regions: Vec::new(),
             led_watches: Vec::new(),
             audio: crate::audio::AudioBus::new(),
+            masters: Vec::new(),
+            master_candidates: Vec::new(),
         }
     }
 
@@ -162,6 +172,11 @@ impl Memory {
         // Peripheral MMIO windows must be split out of the RAM fast path, or
         // every access would hit the backing store instead of the device.
         let is_ram = region.perms.write && region.peripheral.is_none();
+        if let Some(p) = &region.peripheral {
+            if !self.master_candidates.iter().chain(self.masters.iter()).any(|m| Arc::ptr_eq(m, p)) {
+                self.master_candidates.push(p.clone());
+            }
+        }
         if region.peripheral.is_some() {
             if let Some(pos) = self.ram_regions.iter().position(|(b, sz, _)| base < b + sz && base + size > *b) {
                 self.ram_regions.remove(pos);
@@ -180,6 +195,23 @@ impl Memory {
         }
 
         self.regions.insert(base, region);
+    }
+
+    /// Run the periodic work of all bus-master peripherals.
+    pub fn poll_masters(&mut self) {
+        if !self.master_candidates.is_empty() {
+            for p in std::mem::take(&mut self.master_candidates) {
+                let m = match p.try_lock() { Ok(g) => Some(g.is_bus_master()), Err(_) => None };
+                match m {
+                    Some(true) => self.masters.push(p),
+                    Some(false) => {}
+                    None => self.master_candidates.push(p), // busy: retry next poll
+                }
+            }
+        }
+        if self.masters.is_empty() { return; }
+        let masters = self.masters.clone();
+        for m in masters { m.lock().unwrap().bus_poll(self); }
     }
 
     /// Get a peripheral by its base address

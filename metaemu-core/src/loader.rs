@@ -49,13 +49,13 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
 /// `METAEMU_BOOT_IMAGE`) and jumps to the stage2 loader, which selects image A
 /// or image B. No register presets, code patches, preloads or vector-table
 /// injection by the emulator.
-pub fn create_cpu_from_flash_lle(flash_path: &str) -> Result<MetaCpu> {
-    create_cpu_from_flash_lle_mode(flash_path, crate::peripherals::boot_image_a_from_env())
+pub fn create_cpu_from_flash_lle(flash_path: &str, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
+    create_cpu_from_flash_lle_mode(flash_path, crate::peripherals::boot_image_a_from_env(), usb_dir)
 }
 
 /// Alias of [`create_cpu_from_flash_lle`] (the ROM path is the only path).
-pub fn create_cpu_from_flash_lle_rom(flash_path: &str) -> Result<MetaCpu> {
-    create_cpu_from_flash_lle(flash_path)
+pub fn create_cpu_from_flash_lle_rom(flash_path: &str, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
+    create_cpu_from_flash_lle(flash_path, usb_dir)
 }
 
 /// Clean-room replacement boot ROM image (build: `make -C rom`).
@@ -64,7 +64,7 @@ const CLEANROOM_ROM: &[u8] = include_bytes!("../../rom/rom.bin");
 const ROM_RESET_PC: u32 = 0x8000_5000;
 
 /// Full-LLE boot with an explicit boot-strap selection (`image_a` = USB DFU).
-pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result<MetaCpu> {
+pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
     println!("=== FULL LLE flash boot: {} (image {}) ===", flash_path, if image_a { "A/DFU" } else { "B" });
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
@@ -106,6 +106,11 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
         memory.add_region(crate::memory::MemRegion::mmio(
             pl.base_addr(), pl.size(), pl.name().to_string(), p.clone()
         ));
+    }
+
+    // USB stick (FAT32 view of a host directory) on the EHCI host port.
+    if let Some(usb_dir) = &usb_dir {
+        crate::peripherals::attach_usb_stick(&peripherals, usb_dir);
     }
 
     // Core-memory port: give it access to SRAM/DDR and a physical read hook.
@@ -157,12 +162,12 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool) -> Result
 }
 
 /// Create a MetaCpu configured for 0286 (DigitRadio 580) from RAM image
-pub fn create_cpu_0286(map_path: &str) -> Result<MetaCpu> {
+pub fn create_cpu_0286(map_path: &str, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
     let mut memory = Memory::new();
     load_core_image(&mut memory, map_path)?;
 
     let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
-    let peripherals = create_peripherals_0286(None);
+    let peripherals = create_peripherals_0286(None, usb_dir);
 
     for p in &peripherals {
         let p_locked = p.lock().unwrap();

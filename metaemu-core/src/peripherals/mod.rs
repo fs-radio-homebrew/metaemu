@@ -36,6 +36,7 @@ mod sysctl;
 pub mod scb;
 pub mod blk02062;
 pub mod sd8782;
+pub mod usb_host_fat32;
 pub use sysctl::SysCtrl;
 pub use usb_ci::UsbCi;
 pub mod gpio_bank;
@@ -120,6 +121,12 @@ pub trait Peripheral: Send + Sync {
     fn irq_line(&mut self, _irq: u32) { }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
     fn dma_complete(&mut self, _job: &DmaJob) {}
+    /// Bus masters (e.g. the EHCI host) are polled periodically with direct
+    /// access to RAM through [`crate::memory::Memory::poll_masters`].
+    fn is_bus_master(&self) -> bool { false }
+    /// Periodic bus-master work. Only RAM may be touched (`get_slice*`):
+    /// the peripheral is locked while this runs.
+    fn bus_poll(&mut self, _mem: &mut crate::memory::Memory) {}
 }
 
 impl Peripheral for FsbShare {
@@ -261,7 +268,10 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
     peripherals
 }
 
-pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>>) -> Vec<Arc<Mutex<dyn Peripheral>>> {
+pub fn create_peripherals_0286(
+    irq_share: Option<Arc<Mutex<SystemIrqController>>>,
+    usb_dir: Option<std::path::PathBuf>,
+) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
@@ -291,6 +301,10 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
         // 0286 uses USB host (Jungo stack), not USB device
     ];
 
+    if let Some(usb_dir) = usb_dir {
+        attach_usb_stick(&peripherals, &usb_dir);
+    }
+
     if std::env::var_os("METAEMU_IRQ_SELFTEST").is_some() {
         peripherals.push(Arc::new(Mutex::new(IrqSelfTest::new())));
     }
@@ -318,4 +332,24 @@ pub fn create_peripherals_0286(irq_share: Option<Arc<Mutex<SystemIrqController>>
 pub fn trace_mmio() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
+}
+
+/// Plug a USB stick serving `usb_dir` into the root port of the ChipIdea
+/// controller (EHCI host mode) found in `peripherals`. Returns false if the
+/// directory is missing or the board has no such controller.
+pub fn attach_usb_stick(peripherals: &[Arc<Mutex<dyn Peripheral>>], usb_dir: &std::path::Path) -> bool {
+    if !usb_dir.is_dir() {
+        eprintln!("[USB] WARNING: USB directory does not exist: {}", usb_dir.display());
+        return false;
+    }
+    for p in peripherals {
+        let mut pl = p.lock().unwrap();
+        if let Some(ci) = pl.as_any_mut().downcast_mut::<UsbCi>() {
+            ci.attach_device(usb_host_fat32::MscDevice::new(usb_dir.to_path_buf()));
+            eprintln!("[USB] mass-storage stick on the host port: {}", usb_dir.display());
+            return true;
+        }
+    }
+    eprintln!("[USB] WARNING: no USB host controller on this board model");
+    false
 }

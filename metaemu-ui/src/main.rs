@@ -173,14 +173,16 @@ impl EmulatorApp {
     pub fn new_flash(flash_path: PathBuf, scale: u32) -> anyhow::Result<Self> {
         println!("metaemu-ui: Flash Boot mode");
         let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
-        let cpu = create_cpu_from_flash_lle(flash_str)?;
+        let usb_dir = std::env::var("METAEMU_USB_DIR").ok().map(PathBuf::from);
+        let cpu = create_cpu_from_flash_lle(flash_str, usb_dir)?;
         Self::new_internal(cpu, scale)
     }
 
     /// Create from raw flash dump (AT45DB) with a skin background.
     pub fn new_flash_skin(flash_path: PathBuf, scale: u32, skin_path: String) -> anyhow::Result<Self> {
         let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
-        let cpu = create_cpu_from_flash_lle(flash_str)?;
+        let usb_dir = std::env::var("METAEMU_USB_DIR").ok().map(PathBuf::from);
+        let cpu = create_cpu_from_flash_lle(flash_str, usb_dir)?;
         Self::new_internal_skin(cpu, scale, Some(skin_path))
     }
 
@@ -648,6 +650,12 @@ fn main() -> anyhow::Result<()> {
         } else if a == "--dfu-strap" {
             // Emulator shortcut: boot image A directly via the boot straps.
             std::env::set_var("METAEMU_BOOT_IMAGE", "A");
+        } else if a == "--usb-dir" {
+            // USB Host Mass Storage: serve files from a local directory
+            match it.next() {
+                Some(dir) => std::env::set_var("METAEMU_USB_DIR", dir),
+                None => anyhow::bail!("--usb-dir needs a directory path")
+            }
         } else {
             positional.push(a.clone());
         }

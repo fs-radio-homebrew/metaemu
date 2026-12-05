@@ -44,19 +44,72 @@ const DCCPARAMS: u32 = (1 << 7) | 4; // DC, DEN=4
 const CAPLENGTH: u32 = 0x0100_0040;  // HCIVERSION 0x0100, CAPLENGTH 0x40
 const DCIVERSION: u32 = 0x0001;
 
+// Host-mode (EHCI) registers and bits.
+pub const HCSPARAMS: u32 = 0x104;
+pub const HCCPARAMS: u32 = 0x108;
+pub const FRINDEX: u32 = 0x14C;
+pub const PERIODICLISTBASE: u32 = 0x154;
+pub const ASYNCLISTADDR: u32 = 0x158;
+pub const USBMODE: u32 = 0x1A8;
+const CMD_RS: u32 = 1 << 0;
+const CMD_RST: u32 = 1 << 1;
+const CMD_PSE: u32 = 1 << 4;
+const CMD_ASE: u32 = 1 << 5;
+const CMD_IAA: u32 = 1 << 6;
+pub const STS_USBINT: u32 = 1 << 0;
+pub const STS_ERR: u32 = 1 << 1;
+pub const STS_AAI: u32 = 1 << 5;
+const STS_HCH: u32 = 1 << 12;
+const STS_PS: u32 = 1 << 14;
+const STS_AS: u32 = 1 << 15;
+const PS_CCS: u32 = 1 << 0;
+const PS_CSC: u32 = 1 << 1;
+const PS_PE: u32 = 1 << 2;
+const PS_PEC: u32 = 1 << 3;
+const PS_OCC: u32 = 1 << 5;
+const PS_PR: u32 = 1 << 8;
+const PS_HSP: u32 = 1 << 9;
+const PS_PP: u32 = 1 << 12;
+const PS_PFSC: u32 = 1 << 24;
+const PS_PSPD_SHIFT: u32 = 26;
+/// One root port, port power control (ChipIdea host).
+const HCSPARAMS_VAL: u32 = 0x0000_0011;
+/// Programmable frame list, async park capable.
+const HCCPARAMS_VAL: u32 = 0x0000_0006;
+/// HWHOST (0x008): host capable, 1 port.
+const HWHOST: u32 = 0x0000_0001;
+// qTD token bits.
+const QTD_ACTIVE: u32 = 1 << 7;
+const QTD_HALTED: u32 = 1 << 6;
+const QTD_XACT: u32 = 1 << 3;
+const QTD_IOC: u32 = 1 << 15;
+const QTD_DT: u32 = 1 << 31;
+/// Polls (~1024 instructions each) between port power and connect.
+const CONNECT_DELAY: u32 = 64;
+
+use super::usb_host_fat32::{MscDevice, UsbResult};
+
 pub struct UsbCi {
     base: u32,
     regs: Vec<u32>, // word-indexed, 0x1000 bytes
     irq: Option<Arc<Mutex<SystemIrqController>>>,
+    /// Device plugged into the host root port (USB stick).
+    pub device: Option<MscDevice>,
+    connect_timer: u32,
+    port_reset: u32,
+    trace: bool,
 }
 
 impl UsbCi {
     pub fn new(base: u32) -> Self {
-        let mut s = Self { base, regs: vec![0; 0x400], irq: None };
+        let trace = std::env::var_os("METAEMU_TRACE_EHCI").is_some();
+        let mut s = Self { base, regs: vec![0; 0x400], irq: None, device: None, connect_timer: 0, port_reset: 0, trace };
         s.reset_ctrl();
         s
     }
     pub fn with_irq(mut self, irq: Arc<Mutex<SystemIrqController>>) -> Self { self.irq = Some(irq); self }
+    /// Plug a mass-storage stick into the host root port.
+    pub fn attach_device(&mut self, dev: MscDevice) { self.device = Some(dev); self.connect_timer = 0; }
     /// Register access for the bus-side (host) model.
     pub fn r(&self, o: u32) -> u32 { self.regs[(o / 4) as usize] }
     pub fn w(&mut self, o: u32, v: u32) { self.regs[(o / 4) as usize] = v; }
@@ -72,17 +125,218 @@ impl UsbCi {
         for o in (0x140..0x200).step_by(4) { self.w(o, 0); }
         self.w(0x140, 0x0008_0000); // USBCMD: ITC = 8 microframes
         self.w(0x184, 0x0000_0000); // PORTSC1: not connected
+        self.connect_timer = 0;
+        self.port_reset = 0;
+        self.update_irq();
     }
+    pub fn host_mode(&self) -> bool { self.r(USBMODE) & 3 == 3 }
+
+    fn host_status(&self) -> u32 {
+        let cmd = self.r(USBCMD);
+        let mut v = self.r(USBSTS) & !(STS_HCH | STS_PS | STS_AS | (1 << 13));
+        if cmd & CMD_RS == 0 { v |= STS_HCH; }
+        if cmd & CMD_PSE != 0 { v |= STS_PS; }
+        if cmd & CMD_ASE != 0 { v |= STS_AS; }
+        v
+    }
+
+    fn port_write(&mut self, val: u32) {
+        let old = self.r(PORTSC1);
+        let w1c = val & (PS_CSC | PS_PEC | PS_OCC);
+        let ro = PS_CCS | PS_CSC | PS_PEC | PS_OCC | PS_HSP | (3 << PS_PSPD_SHIFT) | (3 << 10);
+        let mut v = (old & ro & !w1c) | (val & !ro);
+        // PE can only be cleared by software.
+        v = if val & PS_PE == 0 { v & !PS_PE } else { v | (old & PS_PE) };
+        if v & PS_PP == 0 { v &= !(PS_PE | PS_PR); }
+        if val & PS_PR != 0 && old & PS_PR == 0 {
+            v &= !PS_PE;
+            self.port_reset = 4;
+            if self.trace { eprintln!("[EHCI] port reset start"); }
+        }
+        self.w(PORTSC1, v);
+    }
+
+    /// Finish a port reset: the ChipIdea clears PR by itself and enables the port.
+    fn port_tick(&mut self) {
+        if self.port_reset == 0 { return; }
+        self.port_reset -= 1;
+        if self.port_reset != 0 { return; }
+        let mut v = self.r(PORTSC1) & !PS_PR;
+        if v & PS_CCS != 0 {
+            let hs = v & PS_PFSC == 0;
+            v |= PS_PE;
+            v &= !(3 << PS_PSPD_SHIFT | PS_HSP);
+            if hs { v |= 2 << PS_PSPD_SHIFT | PS_HSP; }
+            if let Some(d) = self.device.as_mut() { d.bus_reset(hs); }
+            if self.trace { eprintln!("[EHCI] port reset done: enabled, {} speed", if hs { "high" } else { "full" }); }
+        }
+        self.w(PORTSC1, v);
+    }
+
+    fn host_poll(&mut self, mem: &mut crate::memory::Memory) {
+        let cmd = self.r(USBCMD);
+        if cmd & CMD_RS == 0 { return; }
+        let fr = (self.r(FRINDEX) + 8) & 0x3FFF;
+        self.w(FRINDEX, fr);
+        self.port_tick();
+        // Hot-plug: connect once the port is powered.
+        let ps = self.r(PORTSC1);
+        if self.device.is_some() && ps & PS_CCS == 0 && ps & PS_PP != 0 {
+            self.connect_timer += 1;
+            if self.connect_timer >= CONNECT_DELAY {
+                if self.trace { eprintln!("[EHCI] device connected"); }
+                self.w(PORTSC1, ps | PS_CCS | PS_CSC);
+                self.raise(STS_PCI);
+            }
+        }
+        if cmd & CMD_IAA != 0 {
+            self.w(USBCMD, cmd & !CMD_IAA);
+            self.raise(STS_AAI);
+        }
+        if cmd & CMD_ASE != 0 { self.run_async(mem); }
+    }
+
+    fn run_async(&mut self, mem: &mut crate::memory::Memory) {
+        let head = self.r(ASYNCLISTADDR) & !0x1F;
+        if head == 0 { return; }
+        let mut qh = head;
+        let mut sts = 0;
+        for _ in 0..64 {
+            sts |= self.process_qh(mem, qh);
+            let Some(link) = rd32(mem, qh) else { break };
+            if link & 1 != 0 { break; }
+            qh = link & !0x1F;
+            if qh == head { break; }
+        }
+        if sts != 0 { self.raise(sts); }
+    }
+
+    /// Execute the qTD chain of one queue head; returns USBSTS bits to raise.
+    fn process_qh(&mut self, mem: &mut crate::memory::Memory, qh: u32) -> u32 {
+        let mut sts = 0;
+        for _ in 0..32 {
+            let Some(mut token) = rd32(mem, qh + 0x18) else { return sts };
+            if token & QTD_ACTIVE == 0 {
+                if token & QTD_HALTED != 0 { return sts; }
+                let next = rd32(mem, qh + 0x10).unwrap_or(1);
+                if next & 1 != 0 { return sts; }
+                let qtd = next & !0x1F;
+                let ch = rd32(mem, qh + 4).unwrap_or(0);
+                let mut ov = [0u32; 8];
+                for (i, w) in ov.iter_mut().enumerate() { *w = rd32(mem, qtd + 4 * i as u32).unwrap_or(0); }
+                if ch & (1 << 14) == 0 { // DTC=0: toggle kept in the QH
+                    ov[2] = (ov[2] & !QTD_DT) | (token & QTD_DT);
+                }
+                if ov[2] & QTD_ACTIVE == 0 { return sts; }
+                wr32(mem, qh + 0x0C, qtd);
+                for (i, w) in ov.iter().enumerate() { wr32(mem, qh + 0x10 + 4 * i as u32, *w); }
+                token = ov[2];
+            }
+            match self.execute(mem, qh, token) {
+                None => return sts, // NAK: retry on the next poll
+                Some((new_token, short)) => {
+                    wr32(mem, qh + 0x18, new_token);
+                    let qtd = rd32(mem, qh + 0x0C).unwrap_or(0) & !0x1F;
+                    if qtd != 0 { wr32(mem, qtd + 8, new_token); }
+                    if new_token & QTD_HALTED != 0 {
+                        return sts | STS_ERR | if new_token & QTD_IOC != 0 { STS_USBINT } else { 0 };
+                    }
+                    if new_token & QTD_IOC != 0 || short { sts |= STS_USBINT; }
+                    if short {
+                        let alt = rd32(mem, qh + 0x14).unwrap_or(1);
+                        if alt & 1 == 0 { wr32(mem, qh + 0x10, alt); }
+                    }
+                }
+            }
+        }
+        sts
+    }
+
+    /// One qTD (overlay in the QH) against the device. None = NAK.
+    fn execute(&mut self, mem: &mut crate::memory::Memory, qh: u32, token: u32) -> Option<(u32, bool)> {
+        let ch = rd32(mem, qh + 4).unwrap_or(0);
+        let (addr, ep) = ((ch & 0x7F) as u8, ((ch >> 8) & 0xF) as u8);
+        let maxpkt = ((ch >> 16) & 0x7FF).max(1);
+        let pid = (token >> 8) & 3;
+        let total = ((token >> 16) & 0x7FFF) as usize;
+        let cpage = (token >> 12) & 7;
+        let mut pages = [0u32; 5];
+        for (i, p) in pages.iter_mut().enumerate() { *p = rd32(mem, qh + 0x1C + 4 * i as u32).unwrap_or(0); }
+        let offset = pages[0] & 0xFFF;
+        let bus_addr = |k: usize| -> u32 {
+            let pos = offset as usize + k;
+            let page = (cpage as usize + pos / 4096).min(4);
+            (pages[page] & !0xFFF) + (pos % 4096) as u32
+        };
+        let enabled = self.r(PORTSC1) & PS_PE != 0;
+        let fail = |t: u32| Some((((t & !QTD_ACTIVE) | QTD_HALTED | QTD_XACT) & !(3 << 10), false));
+        let Some(dev) = self.device.as_mut().filter(|d| enabled && d.address == addr) else {
+            if self.trace { eprintln!("[EHCI] qh {:#x}: no device at addr {} (enabled={})", qh, addr, enabled); }
+            return fail(token);
+        };
+        let res = match pid {
+            2 | 0 => {
+                let mut data = vec![0u8; total];
+                for (k, b) in data.iter_mut().enumerate() { *b = rd8(mem, bus_addr(k)); }
+                if pid == 2 { dev.setup(&data) } else { dev.transfer(ep, false, &data, total) }
+            }
+            1 => dev.transfer(ep, true, &[], total),
+            _ => return fail(token),
+        };
+        if self.trace {
+            eprintln!("[EHCI] qh {:#x} dev{} ep{} {} len={} -> {}", qh, addr, ep,
+                ["OUT", "IN", "SETUP", "?"][pid as usize], total,
+                match &res { UsbResult::Ok(d) => format!("ok {}", if pid == 1 { d.len() } else { total }), UsbResult::Nak => "NAK".into(), UsbResult::Stall => "STALL".into() });
+        }
+        match res {
+            UsbResult::Nak => None,
+            UsbResult::Stall => Some(((token & !QTD_ACTIVE) | QTD_HALTED, false)),
+            UsbResult::Ok(d) => {
+                let moved = if pid == 1 {
+                    let n = d.len().min(total);
+                    for (k, b) in d[..n].iter().enumerate() { wr8(mem, bus_addr(k), *b); }
+                    n
+                } else { total };
+                let packets = ((moved as u32 + maxpkt - 1) / maxpkt).max(1);
+                let mut t = (token & !QTD_ACTIVE & !(0x7FFF << 16)) | (((total - moved) as u32) << 16);
+                if pid == 2 { t |= QTD_DT; } else if packets & 1 == 1 { t ^= QTD_DT; }
+                Some((t, pid == 1 && moved < total))
+            }
+        }
+    }
+}
+
+fn rd32(mem: &crate::memory::Memory, a: u32) -> Option<u32> {
+    mem.get_slice(a, 4).ok().map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+fn wr32(mem: &mut crate::memory::Memory, a: u32, v: u32) {
+    if let Ok(s) = mem.get_slice_mut(a, 4) { s.copy_from_slice(&v.to_le_bytes()); }
+}
+fn rd8(mem: &crate::memory::Memory, a: u32) -> u8 { mem.get_slice(a, 1).map(|s| s[0]).unwrap_or(0) }
+fn wr8(mem: &mut crate::memory::Memory, a: u32, v: u8) {
+    if let Ok(s) = mem.get_slice_mut(a, 1) { s[0] = v; }
 }
 
 impl Peripheral for UsbCi {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let o = (addr - self.base) & !3;
+        let host = self.host_mode();
         let v = match o {
+            0x008 => HWHOST,
             0x00C => HWDEVICE,
             0x100 => CAPLENGTH,
+            HCSPARAMS => HCSPARAMS_VAL,
+            HCCPARAMS => HCCPARAMS_VAL,
             0x120 => DCIVERSION,
             0x124 => DCCPARAMS,
+            USBSTS if host => self.host_status(),
+            FRINDEX if host && self.r(USBCMD) & CMD_RS != 0 => {
+                // The frame counter runs while the controller runs.
+                let v = self.r(FRINDEX);
+                self.w(FRINDEX, (v + 1) & 0x3FFF);
+                v
+            }
+            PORTSC1 if host => { self.port_tick(); self.r(PORTSC1) }
             _ => self.r(o),
         };
         if trace_mmio() { eprintln!("[USBCI] R {:#05x} -> {:#x}", o, v); }
@@ -91,14 +345,18 @@ impl Peripheral for UsbCi {
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = (addr - self.base) & !3;
         if trace_mmio() { eprintln!("[USBCI] W {:#05x} <- {:#x}", o, val); }
+        if self.trace && self.host_mode() && matches!(o, 0x140 | 0x148 | 0x158 | 0x184) {
+            eprintln!("[EHCI] W {:#05x} <- {:#x}", o, val);
+        }
         match o {
-            0x00C | 0x100 | 0x120 | 0x124 => {} // read-only
+            0x008 | 0x00C | 0x100 | HCSPARAMS | HCCPARAMS | 0x120 | 0x124 => {} // read-only
             0x140 => {
-                if val & 2 != 0 { self.reset_ctrl(); self.w(0x140, val & !2); } // RST completes at once
+                if val & CMD_RST != 0 { self.reset_ctrl(); self.w(0x140, val & !CMD_RST); } // RST completes at once
                 else { self.w(0x140, val); }
             }
             0x144 | 0x1AC | 0x1BC => { let v = self.r(o) & !val; self.w(o, v); self.update_irq(); } // W1C
             0x148 => { self.w(o, val); self.update_irq(); }
+            PORTSC1 if self.host_mode() => self.port_write(val),
             // ENDPTPRIME: priming completes at once -> ENDPTSTAT (the bus model
             // then executes the endpoint's dTD list). Reads back 0.
             // Without a connected host (PORTSC.CCS=0) nothing is primed.
@@ -113,4 +371,8 @@ impl Peripheral for UsbCi {
     fn size(&self) -> u32 { 0x1000 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    fn is_bus_master(&self) -> bool { true }
+    fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
+        if self.host_mode() { self.host_poll(mem); }
+    }
 }

@@ -857,6 +857,7 @@ impl MetaCpu {
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
+        if self.instruction_count & 0x3FF == 0 { self.memory.poll_masters(); }
         if let Some(p) = self.pinned {
             self.active_thread = p;
         } else {

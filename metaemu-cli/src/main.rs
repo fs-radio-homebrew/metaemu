@@ -114,6 +114,11 @@ enum Commands {
         /// (user-mode NAT, same virtual network as --net)
         #[arg(long)]
         wifi: bool,
+
+        /// Serve a local directory as a USB mass storage device (FAT32)
+        /// with MP3 files. Default: ./usb
+        #[arg(long, value_name = "DIR")]
+        usb_dir: Option<PathBuf>,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -167,12 +172,12 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi } => {
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir } => {
             let net = if net || !net_fwd.is_empty() || wifi {
                 let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
                 Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
             } else { None };
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi)
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi, usb_dir)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -196,7 +201,7 @@ fn run_core(
     let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
     let mut cpu = match core {
         "0037" => create_cpu_0037(map_str)?,
-        "0286" => create_cpu_0286(map_str)?,
+        "0286" => create_cpu_0286(map_str, None)?,
         _ => anyhow::bail!("Unknown core: {}", core),
     };
 
@@ -282,7 +287,7 @@ fn run_flash(
     println!("=== metaemu: Flash Boot Mode from {} ===", flash_path.display());
 
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
-    let mut cpu = metaemu_core::create_cpu_from_flash_lle(flash_str)?;
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle(flash_str, None)?;
     println!("Flash boot: CPU initialized (LLE)");
 
     for bp in breakpoints {
@@ -434,6 +439,7 @@ fn run_flash_rom(
     save_flash: Option<PathBuf>,
     net: Option<metaemu_netbridge::NetConfig>,
     wifi: bool,
+    usb_dir: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -442,7 +448,10 @@ fn run_flash_rom(
     if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
         if let Ok(raw) = std::fs::read(flash_path) { metaemu_core::hwdetect::report_flash(&raw); }
     }
-    let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str)?;
+    if let Some(ref dir) = usb_dir {
+        eprintln!("[CLI] USB Host Mass Storage: serving files from {}", dir.display());
+    }
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str, usb_dir.clone())?;
     println!("Flash boot (ROM path): CPU initialized");
     if let Some(cfg) = net {
         if wifi {
@@ -623,7 +632,7 @@ fn run_dfu(flash: &PathBuf, download: Option<PathBuf>, upload: Option<PathBuf>, 
         None => None,
     };
     let flash_str = flash.to_str().ok_or_else(|| anyhow::anyhow!("invalid path"))?;
-    let mut cpu = metaemu_core::create_cpu_from_flash_lle_mode(flash_str, true)?;
+    let mut cpu = metaemu_core::create_cpu_from_flash_lle_mode(flash_str, true, None)?;
     let mut host = UsbHost { verbose, ..Default::default() };
     let t0 = std::time::Instant::now();
     host.attach(&mut cpu)?;
