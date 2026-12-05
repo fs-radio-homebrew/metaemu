@@ -132,6 +132,9 @@ struct SurfaceDef {
     rotary: Option<RotaryKeys>,
     /// Present for GPIO-driven LEDs (saved in the `leds` array).
     led: Option<LedProps>,
+    /// JSON fields this editor does not manage (e.g. the emulator's "panel",
+    /// "panel_press", "panel_encoder"): kept verbatim on save.
+    extra: serde_json::Map<String, Value>,
 }
 
 /// LED properties: the GPIO address it follows plus any other JSON fields
@@ -591,7 +594,7 @@ impl App {
                     ccw: "pagedown".into(),
                     press: "insert".into(),
                 });
-                e.surfaces.push(SurfaceDef { shape, function: String::new(), keycode: None, rotary, led: None });
+                e.surfaces.push(SurfaceDef { shape, function: String::new(), keycode: None, rotary, led: None, extra: Default::default() });
                 e.selected = Some(e.surfaces.len() - 1);
                 e.status = if is_rotary {
                     "rotary added; F = label, K = press, W = cw, E = ccw".into()
@@ -608,6 +611,7 @@ impl App {
                     keycode: None,
                     rotary: None,
                     led: Some(LedProps { address: "0x02000004".into(), extra: serde_json::Map::new() }),
+                    extra: Default::default(),
                 });
                 e.selected = Some(e.surfaces.len() - 1);
                 e.status = "led added (addr 0x02000004); F = label, K = gpio address".into();
@@ -1042,6 +1046,7 @@ impl Editor {
                             cw_keycode: Some(rk.cw.clone()),
                             ccw_keycode: Some(rk.ccw.clone()),
                             press_keycode: Some(rk.press.clone()),
+                            extra: s.extra.clone(),
                         });
                     }
                 }
@@ -1049,6 +1054,7 @@ impl Editor {
                     button_id: s.function.clone(),
                     keycode: s.keycode.clone().unwrap_or_default(),
                     shape: Some(s.shape.to_json()),
+                    extra: s.extra.clone(),
                 }),
             }
         }
@@ -1103,6 +1109,9 @@ struct ButtonDef {
     keycode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     shape: Option<ShapeJson>,
+    /// Fields not managed here (e.g. "panel": "ladder:<ch>:<index>").
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1125,6 +1134,9 @@ struct RotaryJson {
     ccw_keycode: Option<String>,
     #[serde(default)]
     press_keycode: Option<String>,
+    /// Fields not managed here ("panel_press", "panel_encoder", ...).
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 /// Load an existing `<id>.json` if present.
@@ -1152,6 +1164,7 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                 keycode: (!b.keycode.is_empty()).then_some(b.keycode),
                 rotary: None,
                 led: None,
+                extra: b.extra,
             }),
             None => preserved.push(b),
         }
@@ -1170,6 +1183,7 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                         press: r.press_keycode.unwrap_or_else(|| "insert".into()),
                     }),
                     led: None,
+                    extra: r.extra,
                 });
             }
         }
@@ -1192,6 +1206,7 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                 keycode: None,
                 rotary: None,
                 led: Some(LedProps { address, extra }),
+                extra: Default::default(),
             });
         }
     }
@@ -1355,4 +1370,18 @@ fn draw_icon(canvas: &mut Canvas<Window>, tool: Tool, cx: i32, cy: i32, color: C
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_fields_survive_roundtrip() {
+        let r: RotaryJson = serde_json::from_str(r#"{"cx":1,"cy":2,"r":3,"label":"select","press_keycode":"insert","panel_press":"ladder:1:1","panel_encoder":0}"#).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["panel_press"], "ladder:1:1");
+        assert_eq!(v["panel_encoder"], 0);
+        let b: ButtonDef = serde_json::from_str(r#"{"button_id":"Menu","keycode":"m","panel":"ladder:1:2"}"#).unwrap();
+        assert_eq!(serde_json::to_value(&b).unwrap()["panel"], "ladder:1:2");
+    }
 }
