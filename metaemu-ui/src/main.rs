@@ -904,6 +904,8 @@ OPTIONS
                 [tcp|udp:][hostaddr:]hostport:radioport (hostaddr default 127.0.0.1)
                 e.g. --net-fwd 8080:80 -> http://127.0.0.1:8080/ is the radio's port 80
   --net-verbose log network connections, DHCP and DNS
+  --usb-dir <dir>  serve a local directory as USB mass storage (FAT32)
+                with MP3 files. Default: ./usb. Same as METAEMU_USB_DIR=<dir>
   -h, --help    this help
 
 CONTROLS
