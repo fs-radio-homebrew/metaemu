@@ -240,7 +240,15 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         {
             let mut mmc = blk02062::Blk02062::new(blk02062::BLK02062_BASE);
             mmc.irq = Some(irq.clone());
-            mmc.irq_num = 20; // logical IRQ 16 + 4 = line 20
+            // The dw_mmc host drives one of the enabled system-IRQ lines
+            // (37/38/81, routed to META trigger 4 / thread 0). The old
+            // assumption (logical 16 = line 20) is never enabled by the
+            // firmware, so commands never completed. Default to line 38,
+            // override with METAEMU_MMC_IRQ (e.g. 37 or 81).
+            mmc.irq_num = std::env::var("METAEMU_MMC_IRQ").ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(38);
+            eprintln!("[MMC] irq line {}", mmc.irq_num);
             mmc.attach_sdio(sd8782::Sd8782::new());
             Arc::new(Mutex::new(mmc))
         }, // 0x02062000 DesignWare MMC/SD host + SDIO WiFi (sd8782)

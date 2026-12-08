@@ -90,9 +90,17 @@ impl SystemIrqController {
             let irq = mask.trailing_zeros();
             mask &= mask - 1;
             let trig = self.vector[irq as usize] & 0xF;
+            if sysirq_trace() {
+                eprintln!("[SYSIRQ] deliver IRQ {} (level={} pending={} trig={} routed={})", irq,
+                    (self.level >> irq) & 1 != 0, (self.pending >> irq) & 1 != 0, trig,
+                    (self.vector[irq as usize] & 0xF), );
+            }
             if !(4..8).contains(&trig) { continue; }
             let thread = (trig - 4) as usize;
             if thread >= threads.len() || !threads[thread].running { continue; }
+            if sysirq_trace() {
+                eprintln!("[SYSIRQ]   -> to trigger {} on thread {}", trig, thread);
+            }
             // External triggers are interrupt-level triggers (TXSTATI).
             threads[thread].regs.tr[2] |= 1u32 << trig;
             delivered += 1;
@@ -126,14 +134,17 @@ impl Peripheral for SystemIrqController {
                 let bank = ((addr - 0x0482_0030) / 8) as usize;
                 self.level_sense = (self.level_sense & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
                 self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+                if sysirq_trace() { eprintln!("[SYSIRQ] bank{} lvl/en <- {:#010x} (en {:#034x})", bank, val, self.enabled); }
             }
             0x0482_0050..=0x0482_0068 => {
                 let bank = ((addr - 0x0482_0050) / 8) as usize;
                 self.enabled = (self.enabled & !(0xFFFFFFFFu128 << (bank * 32))) | ((val as u128) << (bank * 32));
+                if sysirq_trace() { eprintln!("[SYSIRQ] bank{} en <- {:#010x} (en {:#034x})", bank, val, self.enabled); }
             }
             a if Self::vec_irq(a).is_some() => {
                 let irq = Self::vec_irq(a).unwrap();
                 self.vector[irq] = val;
+                if sysirq_trace() { eprintln!("[SYSIRQ] IRQ {} routed to trig {} (thr {})", irq, val & 0xF, (val & 0xF).wrapping_sub(4)); }
                 debug!("IRQ {} routed to trigger {} (thread {})", irq, val & 0xF, (val & 0xF).wrapping_sub(4));
             }
             a => { self.scratch.insert(a, val); }
@@ -147,4 +158,10 @@ impl Peripheral for SystemIrqController {
     fn size(&self) -> u32 { 0x3800 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+}
+
+/// `METAEMU_TRACE_SYSIRQ=1`: log IRQ enable / route writes and deliveries.
+fn sysirq_trace() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_SYSIRQ").is_some())
 }

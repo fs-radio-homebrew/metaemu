@@ -99,6 +99,38 @@ const STATUS_FIFO_EMPTY: u32 = 1 << 18;
 const STATUS_DATA_BUSY: u32 = 1 << 24;
 const STATUS_DMA_REQ: u32 = 1 << 31;
 
+// ---- IDMAC (internal DMA) status bits ----------------------------------
+
+/// IDSTS[0] = TI, transfer complete.
+const IDSTS_TI: u32 = 1 << 0;
+
+/// Upper bound on descriptors walked in a single IDMAC chain (a runaway
+/// pointer is treated as the end of the transfer rather than an infinite loop).
+const IDMAC_MAX_DESCRIPTORS: u32 = 4096;
+
+/// Read one 16-byte IDMAC descriptor at `addr`, returning
+/// `(des0, is_last, buffer_size, buffer_addr, next_addr)`.
+/// Layout: DES0 = flags, DES1 = length, DES2 = buffer, DES3 = next.
+fn idmac_desc(
+    mem: &crate::memory::Memory,
+    addr: u32,
+) -> Option<(u32, bool, usize, u32, u32)> {
+    let des0 = mem.read32(addr.wrapping_add(0x0)).ok()?;
+    let size = mem.read32(addr.wrapping_add(0x4)).ok()? as usize;
+    let buf = mem.read32(addr.wrapping_add(0x8)).ok()?;
+    let next = mem.read32(addr.wrapping_add(0xC)).ok()?;
+    // Last descriptor: LD bit in the ring format (bit 20) or the
+    // single-shot format (bit 5).
+    let last = (des0 & (1 << 20)) != 0 || (des0 & (1 << 5)) != 0;
+    Some((des0, last, size, buf, next))
+}
+
+/// Clear the OWN bit(s) on a consumed descriptor so the driver can reuse it.
+fn idmac_clear_own(mem: &mut crate::memory::Memory, addr: u32, des0: u32) {
+    let cleared = des0 & !(1u32 << 31) & !(1u32 << 0);
+    let _ = mem.write32(addr.wrapping_add(0x0), cleared);
+}
+
 /// DesignWare MMC/SD host controller with optional SDIO device.
 pub struct Blk02062 {
     base: u32,
@@ -120,6 +152,19 @@ pub struct Blk02062 {
     pub irq: Option<std::sync::Arc<std::sync::Mutex<crate::peripherals::SystemIrqController>>>,
     /// IRQ line number for this host controller.
     pub irq_num: u32,
+    /// IDMAC descriptor list address (DBADDR). A non-zero value arms the
+    /// internal-DMA path: CMD53 data transfers then walk the descriptors from
+    /// this address on the guest bus instead of using the PIO FIFO.
+    dbaddr: u32,
+    /// IDMAC interrupt enable register (IDINTEN).
+    idinten: u32,
+    /// IDMAC status register (IDSTS), write-1-to-clear.
+    idsts: u32,
+    /// True while an IDMAC descriptor walk is pending (performed in
+    /// [`Blk02062::bus_poll`]).
+    dma_active: bool,
+    /// Direction of the active IDMAC transfer: false = card->host (read).
+    dma_write: bool,
 }
 
 impl Blk02062 {
@@ -136,7 +181,19 @@ impl Blk02062 {
             data_write: false,
             irq: None,
             irq_num: 0,
+            dbaddr: 0,
+            idinten: 0,
+            idsts: 0,
+            dma_active: false,
+            dma_write: false,
         }
+    }
+
+    /// Whether the controller is in IDMAC (internal-DMA) mode: true once the
+    /// driver has programmed a descriptor list base (DBADDR != 0). In this
+    /// mode CMD53 bulk data flows through the DMA engine instead of the FIFO.
+    fn dma_mode(&self) -> bool {
+        self.dbaddr != 0
     }
 
     /// Attach an SDIO WiFi device to this host.
@@ -172,6 +229,10 @@ impl Blk02062 {
         if let Some(irq) = &self.irq {
             let active = self.regs[MINTSTS / 4] & self.regs[INTMASK / 4] != 0;
             irq.lock().unwrap().set_level(self.irq_num, active);
+            if mmc_irq_trace() {
+                eprintln!("[MMC] IRQ line {} <- {} (MINTSTS={:#x} INTMASK={:#x})",
+                    self.irq_num, active, self.regs[MINTSTS / 4], self.regs[INTMASK / 4]);
+            }
         }
     }
 
@@ -315,6 +376,23 @@ impl Blk02062 {
             dev.cmd53_start(rw, func, addr, count, block_mode, op_inc);
         }
 
+        // IDMAC path: when the driver armed a descriptor list (DBADDR != 0)
+        // the bulk data moves through the internal DMA controller, walked in
+        // [`Blk02062::bus_poll`], and *not* through the PIO FIFO.
+        if self.dma_mode() && total_bytes > 0 {
+            self.dma_active = true;
+            self.dma_write = rw;
+            if self.trace {
+                eprintln!(
+                    "[MMC] CMD53 IDMAC {} {}B via descriptor list @{:#010x}",
+                    if rw { "TX(host->card)" } else { "RX(card->host)" },
+                    total_bytes, self.dbaddr
+                );
+            }
+            // Completion (INT_DTO) is raised by bus_poll once the walk is done.
+            return;
+        }
+
         if rw {
             // Write (host -> card): the host will write data to the FIFO or
             // DMA will feed it. We signal TXDR (FIFO needs data).
@@ -390,6 +468,79 @@ impl Blk02062 {
         self.raise_int(INT_DTO);
     }
 
+    /// Walk one IDMAC descriptor chain, moving up to `data_byte_count` bytes
+    /// between guest RAM (descriptors rooted at `dbaddr`) and the SDIO card.
+    /// Only called from [`Blk02062::bus_poll`] while a DMA transfer is pending.
+    fn dma_walk(&mut self, mem: &mut crate::memory::Memory) {
+        if !self.dma_active {
+            return;
+        }
+        let total = self.data_byte_count as usize;
+
+        // Card->host (read): pull the whole transfer from the chip once, then
+        // scatter it across the descriptor buffers in RAM.
+        let mut whole: Vec<u8> = Vec::new();
+        if !self.dma_write {
+            if let Some(dev) = self.sdio_dev.as_mut() {
+                whole = dev.cmd53_read(total);
+            }
+            whole.truncate(total);
+        }
+
+        let mut desc = self.dbaddr;
+        let mut done = 0usize;
+        let mut guard = 0u32;
+        while done < total && guard < IDMAC_MAX_DESCRIPTORS {
+            guard += 1;
+            let (des0, last, size, buf, next) = match idmac_desc(mem, desc) {
+                Some(v) => v,
+                None => break,
+            };
+            if size == 0 {
+                break;
+            }
+            let take = size.min(total - done);
+            if self.dma_write {
+                // host->card: feed the RAM buffer into the chip.
+                match mem.get_slice(buf, take) {
+                    Ok(s) => {
+                        if let Some(dev) = self.sdio_dev.as_mut() {
+                            dev.cmd53_feed(s);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            } else {
+                // card->host: write the chip bytes into the RAM buffer.
+                let part = &whole[done..done + take];
+                if mem.write_bytes(buf, part).is_err() {
+                    break;
+                }
+            }
+            self.data_bytes_done += take as u32;
+            done += take;
+            // The DMA engine clears OWN on each consumed descriptor.
+            idmac_clear_own(mem, desc, des0);
+            if last || next == 0 || done >= total {
+                break;
+            }
+            desc = next;
+        }
+
+        if done >= total {
+            self.idsts |= IDSTS_TI; // Transfer Interrupt (IDMAC complete)
+            self.dma_active = false;
+            // Raises INT_DTO and (for a write) delivers the TX data to the
+            // chip, or (for a read) consumes the RX frame.
+            self.finish_data_xfer();
+            if self.trace {
+                eprintln!("[MMC] IDMAC transfer complete ({}B, IDSTS={:#x})", total, self.idsts);
+            }
+        } else if self.trace {
+            eprintln!("[MMC] IDMAC partial transfer {}/{}B (guard={}, desc={:#010x})", done, total, guard, desc);
+        }
+    }
+
     fn reg_read(&self, off: usize) -> u32 {
         let idx = off / 4;
         match off {
@@ -408,6 +559,9 @@ impl Blk02062 {
                 if self.data_xfer_active { s |= STATUS_DATA_BUSY; }
                 s
             }
+            DBADDR => self.dbaddr,
+            IDINTEN => self.idinten,
+            IDSTS => self.idsts,
             CDETECT => {
                 // Card detect: 0 = card present (active low on the pin).
                 if self.sdio_dev.is_some() { 0 } else { 1 }
@@ -436,13 +590,19 @@ impl Blk02062 {
             }
             CMD => {
                 self.regs[idx] = val;
-                if val & 0x01 != 0 {
-                    // Bit 0 = start command.
-                    self.execute_cmd();
-                }
                 if val & 0x02 != 0 {
-                    // Bit 1 = update clock registers only (no command).
+                    // Bit 1 = update clock registers only (no command). Ack so
+                    // the driver does not wait for a response that never comes.
                     self.raise_int(INT_CMD_DONE);
+                } else if (val & 0x01) != 0 || (val & 0x8000_0000) != 0 {
+                    // The DesignWare host starts a command on the CMD write
+                    // itself. The model's original start bit (bit 0) is one
+                    // trigger; but real commands also set the response-interrupt
+                    // flag (bit 31), observed on the very first SDIO command
+                    // the WLAN driver sends (e.g. CMD0 reset + CMDARG=0).
+                    // Without this the command never executes and the driver
+                    // blocks before DMA/scan.
+                    self.execute_cmd();
                 }
             }
             RINTSTS => {
@@ -451,9 +611,18 @@ impl Blk02062 {
                 self.regs[MINTSTS / 4] &= !val;
                 self.update_irq();
             }
+            DBADDR => {
+                self.dbaddr = val;
+                self.regs[idx] = val;
+            }
+            IDINTEN => {
+                self.idinten = val;
+                self.regs[idx] = val;
+            }
             IDSTS => {
-                // Write 1 to clear (same pattern).
-                self.regs[idx] &= !val;
+                // Write 1 to clear.
+                self.idsts &= !val;
+                self.regs[idx] = self.idsts;
             }
             DATA | DATA_1 | DATA_2 | DATA_3 => {
                 // FIFO write: push a word.
@@ -503,9 +672,25 @@ impl Peripheral for Blk02062 {
     fn size(&self) -> u32 { 0x300 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+    /// The dw_mmc internal DMA controller masters the bus when a descriptor
+    /// list is armed, so it is polled for pending IDMAC walks.
+    fn is_bus_master(&self) -> bool { true }
+
+    fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
+        if !self.dma_active {
+            return;
+        }
+        self.dma_walk(mem);
+    }
 }
 
 fn trace_extra() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_SDIO").is_some())
+}
+
+/// `METAEMU_TRACE_MMCIRQ=1`: log MMC interrupt line assertions.
+fn mmc_irq_trace() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMCIRQ").is_some())
 }
