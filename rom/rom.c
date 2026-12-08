@@ -87,8 +87,27 @@ static const unsigned short crc_tab[256] = {
 	0x6e17, 0x7e36, 0x4e55, 0x5e74, 0x2e93, 0x3eb2, 0x0ed1, 0x1ef0
 };
 
-/* rom_crc16 is provided in assembly (rom_crc16.S): metag-gcc 4.2.4
- * mis-compiles the loop into a TXSTAT poll. */
+/* CRC-16/CCITT-FALSE (poly 0x1021, MSB first, no reflection, no xorout),
+ * contract: crc16(buf=D1Ar1, len=D0Ar2, init=D1Ar3) -> D0Re0. Residue over a
+ * whole AT45 record (incl. its CRC field) = BLK_CRC_RESIDUE 0x1D0F.
+ * Implemented in C: the current metag-gcc (IMG-1.4.0.700) generates a correct
+ * finite loop for it (verified: 0x29B1 for "123456789", no TXSTAT poll). The
+ * historical "loop -> TXSTAT poll" miscompile that pushed this to rom_crc16.S
+ * is gone, so the assembly workaround was retired (see rom/Makefile). */
+u32 rom_crc16(const u8 *buf, u32 len, unsigned short init)
+{
+	u32 crc = init;
+	u32 i, b;
+	for (i = 0; i < len; i++) {
+		crc ^= (u32)buf[i] << 8;
+		for (b = 0; b < 8; b++) {
+			crc <<= 1;
+			if (crc & 0x10000u) crc ^= 0x1021u;
+		}
+		crc = (crc << 16) >> 16;
+	}
+	return crc;
+}
 
 /* CRC over a whole block including its stored u16 check value: every
  * boot-script record and payload block in the flash leaves this residue. */
