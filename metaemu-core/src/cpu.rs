@@ -1163,15 +1163,25 @@ impl MetaCpu {
         let us = self.cycle_frac / self.cpu_mhz;
         self.cycle_frac -= us * self.cpu_mhz;
         self.advance_timers(us);
-        // Preemptive scheduling: if a timer interrupt fires on a non-active
-        // thread, force a context switch to that thread (TBI preemption).
+        // Preemptive scheduling: if an interrupt trigger (timer or external)
+        // fires on a non-active thread, force a context switch to that thread
+        // (TBI preemption).
         for t in 0..NUM_HW_THREADS {
             if self.threads[t].running && !self.threads[t].halted {
                 let r = &self.threads[t].regs;
-                if (r.tr[2] & r.tr[3] & 1) != 0 && t != self.active_thread as usize {
-                    // Timer interrupt on non-active thread: force context switch
+                // Check for any interrupt-level trigger (bits 4-7 = external IRQs,
+                // bit 0 = timer). Mask with tr[3] to respect per-thread enable.
+                let pend_i = (r.tr[2] & r.tr[3] & 0xF0) != 0;
+                // Also check timer interrupt (bit 0) separately since it uses
+                // a different mask bit in tr[3].
+                let pend_timer = (r.tr[2] & r.tr[3] & 1) != 0;
+                if (pend_i || pend_timer) && t != self.active_thread as usize {
+                    // Interrupt trigger on non-active thread: force context switch
                     self.active_thread = t as u8;
-                    if env_on!("METAEMU_TRACE_PREEMPT") { eprintln!("[PREEMPT] timer interrupt on T{} -> switch to T{}", t, t); }
+                    if env_on!("METAEMU_TRACE_PREEMPT") {
+                        let kind = if pend_i { "IRQ" } else { "timer" };
+                        eprintln!("[PREEMPT] {} interrupt on T{} -> switch to T{}", kind, t, t);
+                    }
                     return;
                 }
             }
@@ -1259,6 +1269,10 @@ impl MetaCpu {
         let me = self.active_thread as usize;
         let r = &mut self.threads[me].regs;
         let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
+        if env_on!("METAEMU_TRACE_TRIG") && (pend != 0 || r.istat || me == 0) {
+            eprintln!("TRIG check T{} istat={} waiting={} wait_i={} pend={:04x} mask={:04x} tr2={:04x} tr3={:04x} pc={:08x} insn={}",
+                me, r.istat, r.waiting, r.wait_i, pend, r.tr[3], r.tr[2] & 0xFFFF, r.tr[3] & 0xFFFF, r.pc, self.instruction_count);
+        }
         if r.istat || pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);
@@ -1266,9 +1280,9 @@ impl MetaCpu {
         let bit = 31 - pend.leading_zeros();
         r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
         if env_on!("METAEMU_TRACE_TRIG") {
-            eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", self.active_thread, bit, r.pc, pend, r.tr[3], self.instruction_count);
+            eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", me, bit, r.pc, pend, r.tr[3], self.instruction_count);
         }
-        debug!("T{} trigger {} -> {:#010x}", self.active_thread, bit, r.pc);
+        debug!("T{} trigger {} -> {:#010x}", me, bit, r.pc);
     }
 
     /// Simple round-robin between running hardware threads.
