@@ -34,7 +34,7 @@ pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
 pub mod scb;
-pub mod blk02062;
+pub mod dw_mmc;
 pub mod sd8782;
 pub mod usb_host_fat32;
 pub use sysctl::SysCtrl;
@@ -238,7 +238,7 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB1_BASE, irq.clone(), scb::SCB1_IRQ))), // SCB/I2C port 1 (logical IRQ 4)
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB2_BASE, irq.clone(), scb::SCB2_IRQ))), // SCB/I2C port 2 (logical IRQ 14, 0286 audio 0xB0)
         {
-            let mut mmc = blk02062::Blk02062::new(blk02062::BLK02062_BASE);
+            let mut mmc = dw_mmc::Blk02062::new(dw_mmc::BLK02062_BASE);
             mmc.irq = Some(irq.clone());
             // The dw_mmc host drives one of the enabled system-IRQ lines
             // (37/38/81, routed to META trigger 4 / thread 0). The old

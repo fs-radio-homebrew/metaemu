@@ -315,7 +315,7 @@ impl Sd8782 {
             );
         }
         // Compute the total byte count from the caller's perspective.
-        // The blk02062 host already computed `total_bytes`; we just need to
+        // The dw_mmc host already computed `total_bytes`; we just need to
         // know whether this is a read or write and where.
         self.xfer = Some(Cmd53Xfer {
             write: rw,

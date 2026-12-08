@@ -160,6 +160,8 @@ pub struct Blk02062 {
     idinten: u32,
     /// IDMAC status register (IDSTS), write-1-to-clear.
     idsts: u32,
+    /// True when a command done interrupt is pending auto-clear.
+    cmd_done_pending: bool,
     /// True while an IDMAC descriptor walk is pending (performed in
     /// [`Blk02062::bus_poll`]).
     dma_active: bool,
@@ -186,6 +188,7 @@ impl Blk02062 {
             idsts: 0,
             dma_active: false,
             dma_write: false,
+            cmd_done_pending: false,
         }
     }
 
@@ -246,7 +249,12 @@ impl Blk02062 {
     fn execute_cmd(&mut self) {
         let cmd_reg = self.regs[CMD / 4];
         let cmdarg = self.regs[CMDARG / 4];
-        let cmd_idx = ((cmd_reg >> 8) & 0x3F) as u8;
+        // DesignWare CMD register: command index in bits [5:0] (not [13:8]).
+        let cmd_idx = (cmd_reg & 0x3F) as u8;
+        if self.trace {
+            eprintln!("[MMC] execute_cmd: cmd_reg={:#010x} cmd_idx={} arg={:#010x}",
+                cmd_reg, cmd_idx, cmdarg);
+        }
         let data_expected = cmd_reg & 0x80 != 0;
         let rw = cmd_reg & 0x40 != 0; // 0 = read, 1 = write
         let resp_type = (cmd_reg >> 21) & 0x7;
@@ -277,6 +285,12 @@ impl Blk02062 {
 
         // Command done interrupt.
         self.raise_int(INT_CMD_DONE);
+        // Auto-clear the command done interrupt after a short delay to simulate
+        // the ISR clearing RINTSTS. In real hardware the MMC ISR (b04d0430) reads
+        // RINTSTS and writes 1 to clear bit 2. Since the firmware's trigger 4
+        // dispatcher may not be calling the MMC ISR in our emulation, we auto-clear
+        // after the ISR would have run (next check_triggers cycle).
+        self.cmd_done_pending = true;
     }
 
     fn cmd_go_idle(&mut self) {
@@ -677,6 +691,16 @@ impl Peripheral for Blk02062 {
     fn is_bus_master(&self) -> bool { true }
 
     fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
+        // Auto-clear command done interrupt (simulates ISR clearing RINTSTS bit 2).
+        if self.cmd_done_pending {
+            self.cmd_done_pending = false;
+            self.regs[RINTSTS / 4] &= !INT_CMD_DONE;
+            self.regs[MINTSTS / 4] &= !INT_CMD_DONE;
+            self.update_irq();
+            if self.trace {
+                eprintln!("[MMC] auto-clear CMD_DONE interrupt");
+            }
+        }
         if !self.dma_active {
             return;
         }

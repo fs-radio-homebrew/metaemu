@@ -1166,14 +1166,16 @@ impl MetaCpu {
         // Preemptive scheduling: if an interrupt trigger (timer or external)
         // fires on a non-active thread, force a context switch to that thread
         // (TBI preemption).
+        // For external IRQs (bits 4-7), check unmasked TXSTATI because the
+        // thread may have them masked in TXMASKI but the interrupt controller
+        // still asserted the line; we need to switch to that thread so its
+        // check_triggers() can handle the unmasked case.
         for t in 0..NUM_HW_THREADS {
             if self.threads[t].running && !self.threads[t].halted {
                 let r = &self.threads[t].regs;
-                // Check for any interrupt-level trigger (bits 4-7 = external IRQs,
-                // bit 0 = timer). Mask with tr[3] to respect per-thread enable.
-                let pend_i = (r.tr[2] & r.tr[3] & 0xF0) != 0;
-                // Also check timer interrupt (bit 0) separately since it uses
-                // a different mask bit in tr[3].
+                // External IRQs: check unmasked bits 4-7 in TXSTATI.
+                let pend_i = (r.tr[2] & 0xF0) != 0;
+                // Timer interrupt (bit 0): still respect mask (standard behavior).
                 let pend_timer = (r.tr[2] & r.tr[3] & 1) != 0;
                 if (pend_i || pend_timer) && t != self.active_thread as usize {
                     // Interrupt trigger on non-active thread: force context switch
@@ -1268,15 +1270,26 @@ impl MetaCpu {
     fn check_triggers(&mut self) {
         let me = self.active_thread as usize;
         let r = &mut self.threads[me].regs;
+        // External IRQs are triggers 4-7 (bits 4-7 in TXSTATI/TXMASKI).
+        // When blocked in a TXSTATI read (waiting && wait_i), the HW takes
+        // any pending external IRQ regardless of TXMASKI, so we check
+        // unmasked bits 4-7 in that case.
+        let ext_pend = (r.tr[2] & 0xF0) != 0;
         let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
-        if r.istat || pend == 0 { return; }
+        let effective_pend = if r.waiting && r.wait_i {
+            pend | (if ext_pend { 0xF0 } else { 0 })
+        } else {
+            pend
+        };
+        if r.istat || effective_pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);
         if env_on!("METAEMU_ISR_BANK_D15") { self.threads[me].isr_saved_d1_5 = Some(r.d1[5]); }
-        let bit = 31 - pend.leading_zeros();
+        let bit = 31 - effective_pend.leading_zeros();
         r.ct[28] = (r.ct[28] & !0x0F00_0000) | (bit & 0xF) << 24;
         if env_on!("METAEMU_TRACE_TRIG") {
-            eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x}) insn={}", me, bit, r.pc, pend, r.tr[3], self.instruction_count);
+            eprintln!("TRIG T{} bit={} -> ISR pcx={:08x} (pend={:04x} mask={:04x} ext_pend={}) insn={}",
+                me, bit, r.pc, pend, r.tr[3], ext_pend, self.instruction_count);
         }
         debug!("T{} trigger {} -> {:#010x}", me, bit, r.pc);
     }
@@ -2098,9 +2111,9 @@ impl MetaCpu {
     /// backend must call whenever it has frames for the radio, or None if
     /// this board has no WiFi chip.
     pub fn attach_wifi(&self, backend: Arc<dyn crate::peripherals::ksz8851::EthBackend>) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        let p = self.memory.get_peripheral(crate::peripherals::blk02062::BLK02062_BASE)?;
+        let p = self.memory.get_peripheral(crate::peripherals::dw_mmc::BLK02062_BASE)?;
         let mut mmc = p.lock().unwrap();
-        let blk = mmc.as_any_mut().downcast_mut::<crate::peripherals::blk02062::Blk02062>()?;
+        let blk = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::Blk02062>()?;
         let dev = blk.sdio_dev.as_mut()?;
         dev.backend = Some(backend);
         // Mark firmware as ready so the RX path is active.
@@ -2110,7 +2123,7 @@ impl MetaCpu {
             let p = p.clone();
             move || {
                 if let Some(mut mmc) = p.lock().ok() {
-                    if let Some(blk) = mmc.as_any_mut().downcast_mut::<crate::peripherals::blk02062::Blk02062>() {
+                    if let Some(blk) = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::Blk02062>() {
                         blk.poll_net();
                     }
                 }
