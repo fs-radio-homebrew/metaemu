@@ -9,6 +9,7 @@ mod spi1;
 pub mod ksz8851;
 mod fsb;
 mod fsb_msg;
+mod fsb_port;
 mod at45_slave;
 pub(crate) mod system_irq;
 mod irq;
@@ -40,11 +41,14 @@ pub mod usb_host_fat32;
 pub use sysctl::SysCtrl;
 pub use usb_ci::UsbCi;
 pub mod gpio_bank;
+mod fpmcu;
+mod spdif;
 
 pub use uart::*;
 pub use display::*;
 pub use spi1::*;
 pub use fsb::*;
+pub use fsb_port::*;
 pub use fsfs::*;
 pub use fsb_msg::*;
 pub use at45_slave::*;
@@ -67,6 +71,8 @@ pub use adc::*;
 pub use debug_uart::*;
 pub use usb::*;
 pub use emu_strap::*;
+pub use fpmcu::*;
+pub use spdif::*;
 
 use crate::memory::MemRegion;
 use std::sync::{Arc, Mutex};
@@ -280,7 +286,7 @@ pub fn create_peripherals_0286(
     irq_share: Option<Arc<Mutex<SystemIrqController>>>,
     usb_dir: Option<std::path::PathBuf>,
 ) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use crate::peripherals::{DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, At45Flash, IrqSelfTest, CoreMemPort, scb};
+    use crate::peripherals::{DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, At45Flash, IrqSelfTest, CoreMemPort, scb, Fpmcu, SpdifTx, FsbPort};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
@@ -309,6 +315,13 @@ pub fn create_peripherals_0286(
         // SCB/I2C ports for 0286 audio
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB1_BASE, irq.clone(), scb::SCB1_IRQ))), // SCB1: PT2314 @0x88, STA333 @0x38
         Arc::new(Mutex::new(scb::Scb::new(scb::SCB2_BASE, irq.clone(), scb::SCB2_IRQ))), // SCB2: DEV_B0 @0xB0
+        // FSB Class-20/43 ports (DSP interface)
+        Arc::new(Mutex::new(FsbPort::new(FSB_PORT20_BASE, "FSB Port 20", irq.clone(), FSB_PORT_IRQ20))),
+        Arc::new(Mutex::new(FsbPort::new(FSB_PORT43_BASE, "FSB Port 43", irq.clone(), FSB_PORT_IRQ43))),
+        // CD MCU UART (FPMCU) at UART0 0x02043100, IRQ 17
+        Arc::new(Mutex::new(Fpmcu::new(FPMCU_BASE, irq.clone(), FPMCU_IRQ))),
+        // S/PDIF Transmitter at 0x02050000
+        Arc::new(Mutex::new(SpdifTx::new(SPDIF_BASE, irq.clone(), SPDIF_IRQ))),
         // 0286 uses USB host (Jungo stack), not USB device
     ];
 

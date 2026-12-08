@@ -149,6 +149,10 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] emulate networking to host (wifi)
 - [ ] emulate enetworking to host (eth)
 
+- [ ] Autodetect radio/hardware map
+- [ ] radio.json potrebbe contenere la configurazione
+- [ ] usare yaml per radio.json, potrebbe risultare più leggibile e manutenibile
+- [x] Implementare DFU boot mode "just for fun".
 
 ---
 
@@ -169,7 +173,6 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 - [ ] Route audio output verso Windows/Linux.
 - [ ] Leggere un MP3 per emulare radio FM/DAB.
-- [ ] Implementare DFU boot mode "just for fun".
 
 ## Strumenti / CI — FATTO
 
