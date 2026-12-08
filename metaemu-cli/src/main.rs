@@ -473,6 +473,27 @@ fn run_flash_rom(
     println!("Initial state (at ROM boot entry):");
     print_regs(&cpu);
 
+    // METAEMU_PANEL=insn:action[,insn:action...] : inject front-panel events
+    // headlessly (same paths the GUI uses: panel_ladder / panel_encoder).
+    // actions: e+ e- = encoder 0 detents, sel = select press (ladder ch1 idx 3),
+    //          selrel = release select, menu = ladder ch1 idx1, mode = ch1 idx0,
+    //          alarm = ladder ch2 idx3, back = ladder ch2 idx0.
+    let mut panel_script: Vec<(u64, Vec<String>)> = std::env::var("METAEMU_PANEL").ok()
+        .map(|v| v.split(',').filter_map(|tok| {
+            let (insn, act) = tok.split_once(':')?;
+            let i = insn.trim().parse::<u64>().ok()?;
+            let acts = act.split('|').map(|s| s.trim().to_string()).collect::<Vec<_>>();
+            Some((i, acts))
+        }).collect())
+        .unwrap_or_default();
+    panel_script.sort_by_key(|(i, _)| *i);
+    eprintln!("[PANEL-CLI DEBUG] parsed {} events:", panel_script.len());
+    for (i, acts) in &panel_script {
+        eprintln!("  @{} -> {:?}", i, acts);
+    }
+    use std::collections::VecDeque;
+    let mut panel_script: VecDeque<(u64, Vec<String>)> = panel_script.into();
+
     let mut executed = 0u64;
     loop {
         if max_instr > 0 && executed >= max_instr {
@@ -481,8 +502,34 @@ Reached max instructions ({})", max_instr);
             break;
         }
 
+                // Fire panel events at the correct CPU instruction count
+        let ic = cpu.instruction_count;
+        if !panel_script.is_empty() {
+            eprintln!("[PANEL-CLI DEBUG] ic={} next_fire={} remaining={}", ic, panel_script.front().unwrap().0, panel_script.len());
+        }
+        while let Some(&(fire_at, _)) = panel_script.front() {
+            if fire_at > ic { break; }
+            eprintln!("[PANEL-CLI] FIRING @ {} (ic={})", fire_at, ic);
+            let (_, acts) = panel_script.pop_front().unwrap();
+            use metaemu_core::peripherals::emu_strap::{panel_encoder, panel_ladder};
+            for a in &acts {
+                match a.as_str() {
+                    "e+" => { panel_encoder(0, 1); println!("[PANEL-CLI] e+ @ {}", ic); }
+                    "e-" => { panel_encoder(0, -1); println!("[PANEL-CLI] e- @ {}", ic); }
+                    "sel" => { panel_ladder(1, Some(3)); println!("[PANEL-CLI] sel @ {}", ic); }
+                    "selrel" => { panel_ladder(1, None); }
+                    "menu" => { panel_ladder(1, Some(1)); println!("[PANEL-CLI] menu @ {}", ic); }
+                    "mode" => { panel_ladder(1, Some(0)); println!("[PANEL-CLI] mode @ {}", ic); }
+                    "alarm" => { panel_ladder(2, Some(3)); println!("[PANEL-CLI] alarm @ {}", ic); }
+                    "back" => { panel_ladder(2, Some(0)); println!("[PANEL-CLI] back @ {}", ic); }
+                    _ => {}
+                }
+            }
+            if acts.iter().any(|x| x == "sel") { panel_ladder(1, None); }
+        }
+
         let reason = cpu.step()?;
-        executed += 1;
+        executed += 1;        executed += 1;
 
         match reason {
             StopReason::None => {}

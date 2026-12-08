@@ -29,7 +29,7 @@ mod adc;
 mod debug_uart;
 mod fsfs;
 mod usb;
-mod emu_strap;
+pub mod emu_strap;
 pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
