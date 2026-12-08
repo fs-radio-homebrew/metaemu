@@ -1269,10 +1269,6 @@ impl MetaCpu {
         let me = self.active_thread as usize;
         let r = &mut self.threads[me].regs;
         let pend = ((r.tr[2] & r.tr[3]) | (r.tr[2] & 4)) & 0xFFFF;
-        if env_on!("METAEMU_TRACE_TRIG") && (pend != 0 || r.istat || me == 0) {
-            eprintln!("TRIG check T{} istat={} waiting={} wait_i={} pend={:04x} mask={:04x} tr2={:04x} tr3={:04x} pc={:08x} insn={}",
-                me, r.istat, r.waiting, r.wait_i, pend, r.tr[3], r.tr[2] & 0xFFFF, r.tr[3] & 0xFFFF, r.pc, self.instruction_count);
-        }
         if r.istat || pend == 0 { return; }
         r.istat = true;
         std::mem::swap(&mut r.pc, &mut r.pcx);

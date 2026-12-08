@@ -487,10 +487,6 @@ fn run_flash_rom(
         }).collect())
         .unwrap_or_default();
     panel_script.sort_by_key(|(i, _)| *i);
-    eprintln!("[PANEL-CLI DEBUG] parsed {} events:", panel_script.len());
-    for (i, acts) in &panel_script {
-        eprintln!("  @{} -> {:?}", i, acts);
-    }
     use std::collections::VecDeque;
     let mut panel_script: VecDeque<(u64, Vec<String>)> = panel_script.into();
 
@@ -504,12 +500,8 @@ Reached max instructions ({})", max_instr);
 
                 // Fire panel events at the correct CPU instruction count
         let ic = cpu.instruction_count;
-        if !panel_script.is_empty() {
-            eprintln!("[PANEL-CLI DEBUG] ic={} next_fire={} remaining={}", ic, panel_script.front().unwrap().0, panel_script.len());
-        }
         while let Some(&(fire_at, _)) = panel_script.front() {
             if fire_at > ic { break; }
-            eprintln!("[PANEL-CLI] FIRING @ {} (ic={})", fire_at, ic);
             let (_, acts) = panel_script.pop_front().unwrap();
             use metaemu_core::peripherals::emu_strap::{panel_encoder, panel_ladder};
             for a in &acts {
