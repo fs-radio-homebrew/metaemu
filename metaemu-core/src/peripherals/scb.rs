@@ -1,6 +1,9 @@
-//! SCB (I2C master) port 0 at 0x02045400 — minimal model, inferred from the
-//! 0037 kernel driver (handler 0x8003B0D8, see sdk/docs/IRQ_MAP.md and
-//! metaemu/docs/IMAGEB_FULL_LLE.md). Logical IRQ 5.
+//! SCB (I2C master) ports — minimal model with I2C slave device support.
+//!
+//! Ports:
+//!   SCB0: 0x02045400 (logical IRQ 5 -> line 9) — core I2C
+//!   SCB1: 0x02043000 (logical IRQ 4 -> line 8) — audio: PT2314 @0x88, STA333 @0x38
+//!   SCB2: 0x02043700 (logical IRQ 14 -> line 18) — 0286 front-panel: AW9523 @0xB0
 //!
 //! Register use observed in the driver (offsets from the base):
 //!   +0x00 control (bit0 enable, bits 1-2 mode, 0x20/0x40 set during setup)
@@ -10,12 +13,12 @@
 //!   +0x44..+0x68 per-source registers read by the handler for status bits
 //!                0,1,3,5,6,7,8,9,10,11 (modelled as clear-on-read)
 //!   +0x6C bit0 start / flush, +0x70 bit0 busy, +0x78 RX FIFO level
-//! Model: a 0->1 edge of +0x6C bit0 completes the transfer at once (slave ACK,
-//! no data) and raises status bit 0x200 (handler -> 0x8003AF90 -> completion
-//! callback). Writing +0x6C = 0 (end of a flush) clears the status.
-//! Semantics are a hypothesis; METAEMU_TRACE_SCB=1 logs every access.
+//! Model: a 0->1 edge of +0x6C bit0 (or mask bit 0x200 with start armed)
+//! completes the transfer at once, routing the TX data to the addressed
+//! I2C slave, and raising status bit 0x200.
+//! METAEMU_TRACE_SCB=1 logs every access.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use crate::peripherals::{Peripheral, SystemIrqController};
 
@@ -23,7 +26,7 @@ pub const SCB0_BASE: u32 = 0x0204_5400;
 /// System IRQ controller line (HW line = logical IRQ + 4; logical 5 -> line 9).
 pub const SCB0_IRQ: u32 = 9;
 /// SCB port 1 (0x02043000, logical IRQ 4) and port 2 (0x02043700, logical
-/// IRQ 14; 0286 audio device 0xB0 sits on it, transfer via 0x80037DFC).
+/// IRQ 14; 0286 front-panel GPIO expander 0xB0 sits on it).
 pub const SCB1_BASE: u32 = 0x0204_3000;
 pub const SCB1_IRQ: u32 = 8;
 pub const SCB2_BASE: u32 = 0x0204_3700;
@@ -35,6 +38,227 @@ pub const SCB2_IRQ: u32 = 18;
 /// waiting semaphore). Bit 0x80 (-> 0x8003AEF0) is a different event.
 const ST_DONE: u32 = 0x200;
 
+// ========================================================================
+// I2C Slave Device Models
+// ========================================================================
+
+trait I2cSlave: Send + Sync {
+    fn address(&self) -> u8;
+    fn write(&mut self, data: &[u8]) -> Result<(), String>;
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String>;
+    fn name(&self) -> &str;
+}
+
+/// PT2314/TDA7313-style Audio Processor at 0x88 (SCB1)
+///
+/// Command format (from firmware / datasheet):
+///   00vvvvvv = volume (0 = 0 dB, 63 = max attenuation)
+///   010lggss = input select: ss=input, gg=gain, l=1 loudness OFF
+///   0110cccc = bass (cccc: 0..7 = +0..+14dB, 8..15 = -2..-16dB)
+///   0111cccc = treble (same encoding)
+///   110xxxxx = speaker attenuator left (0x1F = mute)
+///   111xxxxx = speaker attenuator right (0x1F = mute)
+struct Pt2314 {
+    volume: u8,           // 0..63
+    input_sel: u8,        // 0..3 (ss bits)
+    input_gain: u8,       // 0..3 (gg bits)
+    loudness_off: bool,   // l bit
+    bass: i8,             // -14..+14 in 2dB steps
+    treble: i8,
+    spk_att_l: u8,        // 0..31
+    spk_att_r: u8,
+}
+
+impl Pt2314 {
+    fn new() -> Self {
+        Self { volume: 0, input_sel: 0, input_gain: 0, loudness_off: false,
+               bass: 0, treble: 0, spk_att_l: 0, spk_att_r: 0 }
+    }
+    fn parse_cmd(&mut self, cmd: u8) {
+        match cmd >> 5 {
+            0b000 => self.volume = cmd & 0x3F,                              // volume
+            0b010 => { self.loudness_off = cmd & 0x10 != 0;                // input select
+                       self.input_gain = (cmd >> 2) & 3; self.input_sel = cmd & 3; }
+            0b011 => {                                                      // tone
+                let code = cmd & 0xF;
+                let db = if code & 8 != 0 { -(((code & 7) as i8) + 1) * 2 } else { (code & 7) as i8 * 2 };
+                if cmd & 0x10 == 0 { self.bass = db; } else { self.treble = db; }
+            }
+            0b110 => self.spk_att_l = cmd & 0x1F,                           // spk att L
+            0b111 => self.spk_att_r = cmd & 0x1F,                           // spk att R
+            _ => {}
+        }
+    }
+}
+
+impl I2cSlave for Pt2314 {
+    fn address(&self) -> u8 { 0x88 }
+    fn write(&mut self, data: &[u8]) -> Result<(), String> { for &b in data { self.parse_cmd(b); } Ok(()) }
+    fn read(&mut self, _buf: &mut [u8]) -> Result<usize, String> { Ok(0) } // write-only
+    fn name(&self) -> &str { "PT2314" }
+}
+
+/// STA333-class DDX Amplifier at 0x38 (SCB1)
+///
+/// Register file 0x00..0x3F. Coefficient blocks (18 bytes each) written
+/// through register 0x16: first write to 0x16 selects block index (0..7),
+/// subsequent 17 bytes fill the block. Firmware init writes 61 register
+/// pairs + 8 coefficient blocks.
+struct Sta333 {
+    regs: [u8; 0x40],
+    coef_blocks: [[u8; 18]; 8],
+    pending_coef_idx: Option<usize>,
+    pending_coef_data: Vec<u8>,
+}
+
+impl Sta333 {
+    fn new() -> Self {
+        let mut s = Self { regs: [0; 0x40], coef_blocks: [[0; 18]; 8],
+                           pending_coef_idx: None, pending_coef_data: Vec::new() };
+        // Reset defaults from firmware init (0xB06C941A)
+        s.regs[0x07] = 0xFE; s.regs[0x00] = 0x63; s.regs[0x01] = 0xA0; s.regs[0x02] = 0x9F;
+        s.regs[0x03] = 0x50; s.regs[0x04] = 0xC2; s.regs[0x05] = 0xDC; s.regs[0x06] = 0x1F;
+        s
+    }
+}
+
+impl I2cSlave for Sta333 {
+    fn address(&self) -> u8 { 0x38 }
+    fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() < 2 { return Ok(()); }
+        let reg = data[0]; let val = data[1];
+        if (reg as usize) < self.regs.len() { self.regs[reg as usize] = val; }
+        // Coefficient block write via reg 0x16
+        if reg == 0x16 {
+            self.pending_coef_idx = Some((val as usize) & 7);
+            self.pending_coef_data.clear();
+        } else if let Some(idx) = self.pending_coef_idx {
+            if self.pending_coef_data.len() < 17 {
+                self.pending_coef_data.push(val);
+                if self.pending_coef_data.len() == 17 {
+                    let mut block = [0u8; 18];
+                    block[0] = 0x16; block[1] = val;
+                    block[2..].copy_from_slice(&self.pending_coef_data);
+                    self.coef_blocks[idx] = block;
+                    self.pending_coef_idx = None;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        if buf.is_empty() { return Ok(0); }
+        let reg = buf[0];
+        if (reg as usize) < self.regs.len() { buf[0] = self.regs[reg as usize]; Ok(1) } else { Ok(0) }
+    }
+    fn name(&self) -> &str { "STA333" }
+}
+
+/// Awinic AW9523 GPIO Expander / LED Driver at 0xB0 (7-bit 0x58) on SCB2
+///
+/// Firmware init sequence (0xB0453248):
+///   7F/00 (retried up to 50× until ACK)      -> SW_RSTN (Software Reset)
+///   11/10                                     -> CTL (Global Control): bit 4 = P0 Push-Pull
+///   12/FF                                     -> P0_LED_MODE: all 8 pins = GPIO mode (1=GPIO, 0=LED)
+///   13/FF                                     -> P1_LED_MODE: all 8 pins = GPIO mode
+///   04/00                                     -> P0_CONFIG: all 8 pins = Output (0=out, 1=in)
+///   05/00                                     -> P1_CONFIG: all 8 pins = Output
+///
+/// AW9523 Register Map (original, non-B):
+///   0x00: P0_INPUT          0x01: P1_INPUT
+///   0x02: P0_OUTPUT         0x03: P1_OUTPUT
+///   0x04: P0_CONFIG         0x05: P1_CONFIG
+///   0x06: P0_PULLUP         0x07: P1_PULLUP
+///   0x08: P0_OPENDRAIN      0x09: P1_OPENDRAIN
+///   0x0A: P0_INTMASK        0x0B: P1_INTMASK
+///   0x0C: P0_INTSTAT        0x0D: P1_INTSTAT
+///   0x0E: P0_LED_MODE       0x0F: P1_LED_MODE
+///   0x10: CTL (Global Ctrl) 0x11: GLOBAL_DIM
+///   0x12: P0_BLINK          0x13: P1_BLINK
+///   ...
+///   0x7F: SW_RSTN
+///
+/// Note: Firmware uses 0x11=CTL, 0x12=P0_LED_MODE, 0x13=P1_LED_MODE
+/// (offset by +1 vs some datasheets, but matches AW9523 behavior)
+struct Aw9523 {
+    regs: [u8; 0x80],  // 0x00..0x7F
+    reset_retries: u32,
+}
+
+impl Aw9523 {
+    fn new() -> Self {
+        let mut r = [0u8; 0x80];
+        // Power-on defaults
+        r[0x04] = 0xFF; // P0_CONFIG = all inputs
+        r[0x05] = 0xFF; // P1_CONFIG = all inputs
+        r[0x06] = 0x00; r[0x07] = 0x00; // Pullups disabled
+        r[0x08] = 0x00; r[0x09] = 0x00; // Open-drain disabled
+        r[0x0E] = 0x00; r[0x0F] = 0x00; // LED mode = all LED (default)
+        r[0x10] = 0x00; // CTL = default
+        r[0x7F] = 0x00; // SW_RSTN = 0 (reset state)
+        Self { regs: r, reset_retries: 0 }
+    }
+}
+
+impl I2cSlave for Aw9523 {
+    fn address(&self) -> u8 { 0xB0 } // 7-bit 0x58 + write bit
+    fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() < 2 { return Ok(()); }
+        let reg = data[0];
+        let val = data[1];
+        if self.trace_enabled() {
+            eprintln!("[AW9523@{:#04x}] Write reg {:#04x} <- {:#04x}", self.address(), reg, val);
+        }
+        match reg {
+            0x7F => { // SW_RSTN - Software Reset
+                if val == 0x00 {
+                    *self = Self::new(); // Full reset
+                    self.reset_retries = 0;
+                }
+            }
+            0x04 => self.regs[0x04] = val, // P0_CONFIG
+            0x05 => self.regs[0x05] = val, // P1_CONFIG
+            0x06 => self.regs[0x06] = val, // P0_PULLUP
+            0x07 => self.regs[0x07] = val, // P1_PULLUP
+            0x08 => self.regs[0x08] = val, // P0_OPENDRAIN
+            0x09 => self.regs[0x09] = val, // P1_OPENDRAIN
+            0x0A => self.regs[0x0A] = val, // P0_INTMASK
+            0x0B => self.regs[0x0B] = val, // P1_INTMASK
+            0x0E => self.regs[0x0E] = val, // P0_LED_MODE (datasheet)
+            0x0F => self.regs[0x0F] = val, // P1_LED_MODE (datasheet)
+            0x10 => self.regs[0x10] = val, // CTL (datasheet)
+            0x11 => self.regs[0x11] = val, // GLOBAL_DIM / CTL (firmware uses 0x11 as CTL)
+            0x12 => self.regs[0x12] = val, // P0_BLINK / P0_LED_MODE (firmware uses 0x12 as P0_LED_MODE)
+            0x13 => self.regs[0x13] = val, // P1_BLINK / P1_LED_MODE (firmware uses 0x13 as P1_LED_MODE)
+            0x7F => { /* SW_RSTN handled above */ }
+            _ => { self.regs[reg as usize] = val; }
+        }
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        if buf.is_empty() { return Ok(0); }
+        let reg = buf[0];
+        if (reg as usize) < self.regs.len() {
+            buf[0] = self.regs[reg as usize];
+            if self.trace_enabled() {
+                eprintln!("[AW9523@{:#04x}] Read reg {:#04x} -> {:#04x}", self.address(), reg, buf[0]);
+            }
+            Ok(1)
+        } else { Ok(0) }
+    }
+    fn name(&self) -> &str { "AW9523" }
+}
+
+impl Aw9523 {
+    fn trace_enabled(&self) -> bool {
+        std::env::var_os("METAEMU_TRACE_SCB").is_some()
+    }
+}
+
+// ========================================================================
+// SCB Controller with I2C Slave Registry
+// ========================================================================
+
 pub struct Scb {
     base: u32,
     regs: [u32; 0x40],
@@ -43,21 +267,63 @@ pub struct Scb {
     irq: Arc<Mutex<SystemIrqController>>,
     irq_num: u32,
     trace: bool,
+    /// Registered I2C slaves on this bus (by 8-bit address).
+    slaves: HashMap<u8, Box<dyn I2cSlave>>,
+    /// Pending TX data for the current transfer (written to +0x10? actually
+    /// the firmware writes TX data to a buffer; we model it as the bytes
+    /// written since the last start). The driver writes the slave address
+    /// to +0x3C and byte count to +0x38, then triggers via +0x6C.
+    tx_buffer: Vec<u8>,
+    /// Currently addressed slave (from +0x3C).
+    current_slave_addr: u8,
 }
 
 impl Scb {
     pub fn new(base: u32, irq: Arc<Mutex<SystemIrqController>>, irq_num: u32) -> Self {
+        let mut sl = HashMap::new();
+        // Populate default slaves per port
+        match base {
+            SCB1_BASE => {
+                sl.insert(0x88, Box::new(Pt2314::new()) as Box<dyn I2cSlave>);
+                sl.insert(0x38, Box::new(Sta333::new()) as Box<dyn I2cSlave>);
+            }
+            SCB2_BASE => {
+                sl.insert(0xB0, Box::new(Aw9523::new()) as Box<dyn I2cSlave>);
+            }
+            _ => {}
+        }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
-               trace: std::env::var_os("METAEMU_TRACE_SCB").is_some() }
+               trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
+               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0 }
     }
+
     fn update_irq(&self) {
         let active = self.status & self.regs[0x30 / 4] & 0xFFFF != 0;
         self.irq.lock().unwrap().set_level(self.irq_num, active);
     }
+
     /// Status bit for the per-source register at `off` (+0x44..+0x68).
     fn src_bit(off: u32) -> Option<u32> {
         Some(match off { 0x44 => 0, 0x48 => 1, 0x4C => 3, 0x50 => 5, 0x54 => 6,
                          0x58 => 7, 0x5C => 8, 0x60 => 9, 0x64 => 10, 0x68 => 11, _ => return None })
+    }
+
+    /// Execute an I2C transfer to the currently addressed slave.
+    /// The TX buffer contains the data bytes (first byte typically register address).
+    fn execute_transfer(&mut self) {
+        let addr = self.current_slave_addr;
+        let data = std::mem::take(&mut self.tx_buffer);
+        if self.trace {
+            eprintln!("[SCB@{:#010x}] I2C write to {:#04x}: {:02x?}", self.base, addr, data);
+        }
+        if let Some(slave) = self.slaves.get_mut(&addr) {
+            let _ = slave.write(&data);
+            // For reads, the slave would populate RX FIFO; not modelled yet.
+        } else if self.trace {
+            eprintln!("[SCB@{:#010x}] No slave at address {:#04x}", self.base, addr);
+        }
+        self.status |= ST_DONE;
+        self.update_irq();
     }
 }
 
@@ -67,7 +333,7 @@ impl Peripheral for Scb {
         let v = match off {
             0x10 => self.rx.pop_front().unwrap_or(0) as u32,
             0x2C => self.status,
-            0x70 => 0, // never busy
+            0x70 => 0, // never busy (instant complete)
             0x78 => self.rx.len() as u32,
             o => match Self::src_bit(o) {
                 Some(b) => { let s = (self.status >> b) & 1; self.status &= !(1 << b); s }
@@ -78,41 +344,50 @@ impl Peripheral for Scb {
         if off != 0x2C { self.update_irq(); }
         Ok(v)
     }
+
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let off = addr - self.base;
         if self.trace { eprintln!("[SCB] W +{:#04x} <- {:#x}", off, val); }
         let old = self.regs.get(off as usize / 4).copied().unwrap_or(0);
         if let Some(r) = self.regs.get_mut(off as usize / 4) { *r = val; }
         match off {
-            0x2C => self.status &= !val, // assume write-1-to-clear
-            // The driver chains transfers without toggling +0x6C (it stays 1):
-            // it programs count/address and re-enables 0x200 in the mask.
-            // Treat a 0 -> 1 edge of mask bit 0x200 as the next transfer start.
+            0x2C => self.status &= !val, // write-1-to-clear
+            // Mask bit 0x200 edge with start armed (+0x6C bit0 = 1)
             0x30 if old & ST_DONE == 0 && val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 => {
-                self.status |= ST_DONE;
+                // Capture the slave address and byte count for the transfer
+                self.current_slave_addr = (self.regs[0x3C / 4] & 0xFF) as u8;
+                let count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
                 if self.trace {
-                    eprintln!("[SCB] start (mask): count={} addr={:#x} -> done",
-                        (self.regs[0x38 / 4] & 0xFF) + 1, self.regs[0x3C / 4] & 0xFF);
+                    eprintln!("[SCB] start (mask): addr={:#04x} count={}", self.current_slave_addr, count);
                 }
+                self.execute_transfer();
             }
             0x6C => {
                 if old & 1 == 0 && val & 1 != 0 {
-                    // Start: complete immediately (ACK, no data).
-                    self.status |= ST_DONE;
+                    // Start: capture slave address and execute
+                    self.current_slave_addr = (self.regs[0x3C / 4] & 0xFF) as u8;
+                    let count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
                     if self.trace {
-                        eprintln!("[SCB] start: ctrl={:#x} count={} addr={:#x} -> done",
-                            self.regs[0], (self.regs[0x38 / 4] & 0xFF) + 1, self.regs[0x3C / 4] & 0xFF);
+                        eprintln!("[SCB] start: ctrl={:#x} count={} addr={:#x}",
+                            self.regs[0], count, self.current_slave_addr);
                     }
+                    self.execute_transfer();
                 } else if val & 1 == 0 {
                     self.status = 0; // end of a flush
                     self.rx.clear();
+                    self.tx_buffer.clear();
                 }
+            }
+            // TX data register - firmware writes bytes here before starting transfer
+            0x10 => {
+                self.tx_buffer.push(val as u8);
             }
             _ => {}
         }
         self.update_irq();
         Ok(())
     }
+
     fn name(&self) -> &str { "SCB (I2C)" }
     fn base_addr(&self) -> u32 { self.base }
     fn size(&self) -> u32 { 0x100 }

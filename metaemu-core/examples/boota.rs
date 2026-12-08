@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
     let max: u64 = a[2].parse()?;
     let va = u32::from_str_radix(a[3].trim_start_matches("0x"), 16)?;
     let len = u32::from_str_radix(a[4].trim_start_matches("0x"), 16)?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut n = 0u64;
     while n < max {
         if let Ok(r) = cpu.step() {

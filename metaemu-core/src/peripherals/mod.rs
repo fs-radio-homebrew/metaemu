@@ -280,7 +280,7 @@ pub fn create_peripherals_0286(
     irq_share: Option<Arc<Mutex<SystemIrqController>>>,
     usb_dir: Option<std::path::PathBuf>,
 ) -> Vec<Arc<Mutex<dyn Peripheral>>> {
-    use crate::peripherals::{Uart, DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, McpHostPort, At45Flash, IrqSelfTest, At45Slave, CoreMemPort};
+    use crate::peripherals::{DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, At45Flash, IrqSelfTest, CoreMemPort, scb};
     
     let flash_data = std::fs::read("../dump/ir-mmi-FS2026-0500-0286_V2.11.12.EX65933-1A22.isu.bin").unwrap_or_default();
     
@@ -306,6 +306,9 @@ pub fn create_peripherals_0286(
             Arc::new(Mutex::new(at45))
         }, // AT45 DataFlash at 0x02000000
         Arc::new(Mutex::new(AdcController::new(0x0204_7000))), // ADC/GPIO entropy at 0x02047000
+        // SCB/I2C ports for 0286 audio
+        Arc::new(Mutex::new(scb::Scb::new(scb::SCB1_BASE, irq.clone(), scb::SCB1_IRQ))), // SCB1: PT2314 @0x88, STA333 @0x38
+        Arc::new(Mutex::new(scb::Scb::new(scb::SCB2_BASE, irq.clone(), scb::SCB2_IRQ))), // SCB2: DEV_B0 @0xB0
         // 0286 uses USB host (Jungo stack), not USB device
     ];
 
