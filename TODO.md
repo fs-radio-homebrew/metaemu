@@ -19,6 +19,21 @@ Vedi `docs/MMIO_AUDIT_0037.md`. In sintesi: Timer e USB entrambi a
 `0x04820000` (IRQ sovrascritto), `0x02000004/08` (strobe/scratch) senza driver,
 ADC start su registro sbagliato, `GpioInputStatus` oscurato da `uct_reg`.
 
+### Collisioni residue 0037 ↔ 0286 (bloccano il profilo 0286 completo)
+
+| Base | 0037 (boot) | 0286 |
+|---|---|---|
+| `0x02050000` | GpioBanks (CS SPI / D-C LCD) | S/PDIF TX |
+| `0x02062000` | `dw_mmc::Blk02062` (SDIO) | DisplayController (NE8251) |
+| `0x04000000` | coremem RAM bank (16 MB) | MEOS FunctionTable |
+
+Il boot da flash ora sceglie il set per core (`boot_core_from_flash`: nome a
+0x10800, override `METAEMU_CORE`). Per 0286 parte dal set 0037 (unica catena
+ROM/stage2 validata) e aggiunge i blocchi con finestra libera
+(`FrontPanelSerial` 0x02040000, `AdcController` 0x02047000, `Fpmcu` 0x02043100,
+FSB port 20/43); i tre qui sopra vengono saltati con un messaggio
+`[PERIPHERALS] 0286: skip ...` finché la mappa non è risolta.
+
 ---
 
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
@@ -150,6 +165,9 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] emulate enetworking to host (eth)
 
 - [ ] Autodetect radio/hardware map
+- [x] **Selezione profilo periferiche per core nel boot da flash**: id dal nome
+  firmware a 0x10800 (`FS2026-0500-<id>`) → set 0286 (base 0037 + blocchi 0286
+  senza collisioni), override `METAEMU_CORE`. Prima era sempre 0037.
 - [ ] radio.json potrebbe contenere la configurazione
 - [ ] usare yaml per radio.json, potrebbe risultare più leggibile e manutenibile
 - [x] Implementare DFU boot mode "just for fun".

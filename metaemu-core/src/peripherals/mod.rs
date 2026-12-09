@@ -282,6 +282,88 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
     peripherals
 }
 
+/// Which device set the flash boot must use: the firmware customisation id
+/// from the flash name field (0x10800), overridable with `METAEMU_CORE`.
+/// Falls back to 0037 for donor dumps with a blank name field.
+pub fn boot_core_from_flash(flash: &[u8]) -> u32 {
+    if let Ok(v) = std::env::var("METAEMU_CORE") {
+        if let Ok(n) = v.trim().parse::<u32>() {
+            return n;
+        }
+    }
+    customisation_from_flash(flash).unwrap_or(37)
+}
+
+/// 0286 (DigitRadio 580) device set for the **flash LLE boot**.
+///
+/// The ROM + stage2 loadscript chain is only proven on the 0037 device set, so
+/// start from it and add the blocks the 580 actually drives whose address
+/// window is still free. Blocks that share a window with a boot device are
+/// reported and skipped until the mapping is resolved (TODO, "base
+/// collisions"): S/PDIF TX @0x02050000 (GPIO banks), OLED display controller
+/// @0x02062000 (MMC/SD host), MEOS function table @0x04000000 (coremem RAM).
+pub fn create_peripherals_0286_boot(
+    flash_data: Vec<u8>,
+    profile: PeripheralProfile,
+) -> Vec<Arc<Mutex<dyn Peripheral>>> {
+    use crate::peripherals::{
+        AdcController, DisplayController, Fpmcu, FrontPanelSerial, FsbPort, SpdifTx,
+        SystemIrqController, FPMCU_BASE, FPMCU_IRQ, FSB_PORT20_BASE, FSB_PORT43_BASE,
+        FSB_PORT_IRQ20, FSB_PORT_IRQ43, SPDIF_BASE, SPDIF_IRQ,
+    };
+
+    let mut peripherals = create_peripherals_0037_with(flash_data, profile);
+    let irq = peripherals
+        .iter()
+        .find_map(|p| p.lock().unwrap().irq_controller())
+        .unwrap_or_else(|| Arc::new(Mutex::new(SystemIrqController::new())));
+
+    let extras: Vec<(u32, Arc<Mutex<dyn Peripheral>>)> = vec![
+        // OLED front panel (3-lane serial, 128x64 SSD1309) + front keys.
+        (0x0204_0000, Arc::new(Mutex::new(FrontPanelSerial::new(0x0204_0000)))),
+        // AUX ADC (keys) and the FS1230 audio clock/PLL block, same window.
+        (0x0204_7000, Arc::new(Mutex::new(AdcController::new(0x0204_7000)))),
+        // CD MCU UART (CONFIG_CD), IRQ 17.
+        (FPMCU_BASE, Arc::new(Mutex::new(Fpmcu::new(FPMCU_BASE, irq.clone(), FPMCU_IRQ)))),
+        // FSB class-20/43 ports (audio DSP interface).
+        (FSB_PORT20_BASE, Arc::new(Mutex::new(FsbPort::new(FSB_PORT20_BASE, "FSB Port 20", irq.clone(), FSB_PORT_IRQ20)))),
+        (FSB_PORT43_BASE, Arc::new(Mutex::new(FsbPort::new(FSB_PORT43_BASE, "FSB Port 43", irq.clone(), FSB_PORT_IRQ43)))),
+        // Still blocked by a boot device (skipped below, reported).
+        (SPDIF_BASE, Arc::new(Mutex::new(SpdifTx::new(SPDIF_BASE, irq.clone(), SPDIF_IRQ)))),
+        (0x0206_2000, Arc::new(Mutex::new(DisplayController::new(0x0206_2000)))),
+    ];
+
+    // (base, size) of every device already mapped, so a new block cannot steal
+    // another device's window. A block nested *inside* another window (the ADC
+    // inside the front-panel window) is fine: region lookup picks the deepest
+    // base, so 0x02047000 wins over 0x02040000+0x10000.
+    let mut taken: Vec<(u32, u32)> = peripherals
+        .iter()
+        .map(|p| { let pl = p.lock().unwrap(); (pl.base_addr(), pl.size()) })
+        .collect();
+    let mut added = 0usize;
+    for (base, dev) in extras {
+        let (name, size) = { let pl = dev.lock().unwrap(); (pl.name().to_string(), pl.size()) };
+        let (a0, a1) = (base, base.saturating_add(size));
+        let clash = taken.iter().any(|&(b, s)| {
+            let (b0, b1) = (b, b.saturating_add(s));
+            if b0 == a0 { return true; } // same base: later insert would replace it
+            let nested = (a0 <= b0 && b1 <= a1) || (b0 <= a0 && a1 <= b1);
+            a0 < b1 && b0 < a1 && !nested
+        });
+        if clash {
+            eprintln!("[PERIPHERALS] 0286: skip {} at {:08X}+{:X} (window owned by a boot device)", name, base, size);
+            continue;
+        }
+        eprintln!("[PERIPHERALS] 0286: add {} at {:08X}+{:X}", name, base, size);
+        taken.push((base, size));
+        peripherals.push(dev);
+        added += 1;
+    }
+    eprintln!("[PERIPHERALS] 0286 boot profile: {} devices (+{} 0286 blocks)", peripherals.len(), added);
+    peripherals
+}
+
 pub fn create_peripherals_0286(
     _irq_share: Option<Arc<Mutex<SystemIrqController>>>,
     usb_dir: Option<std::path::PathBuf>,

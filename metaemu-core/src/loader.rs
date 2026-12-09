@@ -114,7 +114,16 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
     }
 
     let profile = crate::peripherals::PeripheralProfile::from_env();
-    let peripherals = crate::peripherals::create_peripherals_0037_with(flash.data.clone(), profile);
+    let peripherals = match crate::peripherals::boot_core_from_flash(&flash.data) {
+        286 => {
+            println!("[BOOT] core 0286 (DigitRadio 580) detected in the flash name field -> 0286 boot profile");
+            crate::peripherals::create_peripherals_0286_boot(flash.data.clone(), profile)
+        }
+        n => {
+            println!("[BOOT] core {} -> 0037 boot profile", n);
+            crate::peripherals::create_peripherals_0037_with(flash.data.clone(), profile)
+        }
+    };
     for p in &peripherals {
         let mut pl = p.lock().unwrap();
         if let Some(strap) = pl.as_any_mut().downcast_mut::<crate::peripherals::EmuStrap>() {

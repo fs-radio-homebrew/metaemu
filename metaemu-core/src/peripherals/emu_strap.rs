@@ -77,9 +77,20 @@ static DFU_CH1: AtomicU32 = AtomicU32::new(DFU_KEYS_CH1_0286 as u32);
 /// id (flash 0x10800 name "ir-mmi-FS2026-0500-<id>_..."): 0037 -> 238,
 /// anything else (0286 and unknown) -> 469.
 pub fn set_dfu_model_from_flash(flash: &[u8]) {
-    let name = flash.get(0x10800..0x10880).unwrap_or(&[]);
-    let is_0037 = name.windows(6).any(|w| w == b"-0037_");
+    let is_0037 = customisation_from_flash(flash) == Some(37);
     DFU_CH1.store(if is_0037 { DFU_KEYS_CH1_0037 } else { DFU_KEYS_CH1_0286 } as u32, Ordering::Relaxed);
+}
+
+/// Firmware customisation id from the flash name field (page 128, 0x10800):
+/// `ir-mmi-FS2026-0500-0286_V2.11.12...` -> `286`. This drives the per-core
+/// peripheral profile selection in the LLE boot. Returns `None` when the
+/// field is blank (donor dumps that never held an ISU name).
+pub fn customisation_from_flash(flash: &[u8]) -> Option<u32> {
+    let name = flash.get(0x10800..0x10880)?;
+    let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
+    let s = std::str::from_utf8(name).ok()?;
+    let rest = s.split("FS2026-0500-").nth(1)?;
+    rest.get(..4)?.parse().ok()
 }
 pub fn dfu_keys() -> (u16, u16) { (DFU_CH1.load(Ordering::Relaxed) as u16, DFU_KEYS_CH2) }
 
