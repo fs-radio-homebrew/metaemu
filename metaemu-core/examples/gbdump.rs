@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     let off: u32 = u32::from_str_radix(&a[2],16)?;
     let len: u32 = u32::from_str_radix(&a[3],16)?;
     let insns: u64 = a.get(4).map(|s| s.parse()).transpose()?.unwrap_or(2_000_000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let tgt = cpu.instruction_count + insns;
     while cpu.instruction_count < tgt {
         if let StopReason::InvalidInstruction(_) | StopReason::Exception(_) = cpu.step()? { break; }

@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
         }
         i += 2;
     }
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut printed = 0u64;
     let mut last_pc = [u32::MAX; 4];
     while cpu.instruction_count < max && printed < limit {

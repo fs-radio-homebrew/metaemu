@@ -4,7 +4,7 @@ fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let target = a.get(2).map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap()).unwrap_or(0xE000_0000);
     let hits: u32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut n = 0;
     let lim: u64 = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(50_000_000);
     for _ in 0..lim {

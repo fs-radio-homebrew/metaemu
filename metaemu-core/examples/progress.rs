@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let max: u64 = a[2].parse()?;
     let win: u64 = a.get(3).map(|s| s.parse()).transpose()?.unwrap_or(2_000_000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut seen: HashSet<u32> = HashSet::new();
     let mut last_new = (0u64, 0u32, 0usize);
     let mut hot: Vec<HashMap<u32, u64>> = vec![HashMap::new(); 4];

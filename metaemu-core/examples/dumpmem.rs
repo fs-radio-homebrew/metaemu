@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     }
     let va = u32::from_str_radix(a[2].trim_start_matches("0x"), 16)?;
     let len = u32::from_str_radix(a[3].trim_start_matches("0x"), 16)?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut out = Vec::with_capacity(len as usize);
     for i in 0..len {
         out.push(cpu.memory.read8(va.wrapping_add(i)).unwrap_or(0));

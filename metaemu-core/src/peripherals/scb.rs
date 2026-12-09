@@ -261,6 +261,15 @@ impl Aw9523 {
 // SCB Controller with I2C Slave Registry
 // ========================================================================
 
+/// The I2C devices the emulator can model. Which ones a bus carries is an
+/// OEM/board choice (see `config/<id>.yaml`, `board.audio`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScbSlave {
+    Pt2314,
+    Sta333,
+    Aw9523b,
+}
+
 pub struct Scb {
     base: u32,
     regs: [u32; 0x40],
@@ -281,6 +290,9 @@ pub struct Scb {
 }
 
 impl Scb {
+    /// Port with the default slave set derived from the base address. Kept for
+    /// the legacy hardcoded profiles; new code goes through [`Scb::with_devices`]
+    /// so the OEM slave list comes from `config/<id>.yaml`.
     pub fn new(base: u32, irq: Arc<Mutex<SystemIrqController>>, irq_num: u32) -> Self {
         let mut sl = HashMap::new();
         // Populate default slaves per port
@@ -293,6 +305,30 @@ impl Scb {
                 sl.insert(0xB0, Box::new(Aw9523::new()) as Box<dyn I2cSlave>);
             }
             _ => {}
+        }
+        Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
+               trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
+               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0 }
+    }
+
+    /// Port with exactly the slaves the board declares.
+    pub fn with_devices(
+        base: u32,
+        irq: Arc<Mutex<SystemIrqController>>,
+        irq_num: u32,
+        devices: &[(u8, ScbSlave)],
+    ) -> Self {
+        let mut sl: HashMap<u8, Box<dyn I2cSlave>> = HashMap::new();
+        for &(addr, dev) in devices {
+            let slave: Box<dyn I2cSlave> = match dev {
+                ScbSlave::Pt2314 => Box::new(Pt2314::new()),
+                ScbSlave::Sta333 => Box::new(Sta333::new()),
+                ScbSlave::Aw9523b => Box::new(Aw9523::new()),
+            };
+            sl.insert(addr, slave);
+        }
+        if std::env::var_os("METAEMU_TRACE_SCB").is_some() {
+            eprintln!("[SCB] 0x{:08X}: {} slave(s) from the board config", base, devices.len());
         }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),

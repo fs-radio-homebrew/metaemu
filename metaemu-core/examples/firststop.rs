@@ -4,7 +4,7 @@ use metaemu_core::cpu::StopReason;
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let max: u64 = a[2].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     while cpu.instruction_count < max {
         match cpu.step() {
             Ok(StopReason::None) => {}

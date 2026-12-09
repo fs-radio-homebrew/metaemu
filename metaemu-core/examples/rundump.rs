@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
     let n: u64 = a[2].parse()?;
     let va = u32::from_str_radix(a[3].trim_start_matches("0x"), 16)?;
     let len = u32::from_str_radix(a[4].trim_start_matches("0x"), 16)?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     for _ in 0..n { if cpu.step().is_err() { break; } }
     eprintln!("ran {} instr", cpu.instruction_count);
     let out: Vec<u8> = (0..len).map(|i| cpu.memory.read8(va.wrapping_add(i)).unwrap_or(0)).collect();

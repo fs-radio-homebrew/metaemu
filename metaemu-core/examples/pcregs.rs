@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
     let max: u64 = a[2].parse()?;
     let pc = u32::from_str_radix(a[3].trim_start_matches("0x"), 16)?;
     let th: usize = a[4].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     while cpu.instruction_count < max {
         let t = cpu.active_thread as usize;
         if t == th && cpu.threads[t].regs.pc == pc {

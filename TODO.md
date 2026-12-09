@@ -27,14 +27,30 @@ ADC start su registro sbagliato, `GpioInputStatus` oscurato da `uct_reg`.
 | `0x02062000` | `dw_mmc::Blk02062` (SDIO) | DisplayController (NE8251) |
 | `0x04000000` | coremem RAM bank (16 MB) | MEOS FunctionTable |
 
-Il boot da flash ora sceglie il set per core (`boot_core_from_flash`: nome a
-0x10800, override `METAEMU_CORE`). Per 0286 parte dal set 0037 (unica catena
-ROM/stage2 validata) e aggiunge i blocchi con finestra libera
-(`FrontPanelSerial` 0x02040000, `AdcController` 0x02047000, `Fpmcu` 0x02043100,
-FSB port 20/43); i tre qui sopra vengono saltati con un messaggio
-`[PERIPHERALS] 0286: skip ...` finché la mappa non è risolta.
+**Aggiornamento**: la mappa hardware ora è *dati*, non codice — `config/<id>.yaml`
+(vedi `config/README.md`). Il boot da flash carica `config/<id>.yaml` in base al
+nome a 0x10800 (`--hw FILE`, `--dump-hw`, `--autodetect-hw`; override
+`METAEMU_HW_CONFIG`, `METAEMU_HW_DIR`; `METAEMU_HW_CONFIG=none` = profilo legacy).
+I tre conflitti qui sopra sono documentati accanto alla voce in YAML: vince il
+dispositivo che la documentazione/firmware supporta (GPIO su 0x02050000, SDIO su
+0x02062000, RAM su 0x04000000) e l'altro resta omesso finché non arriva evidenza
+MMIO decisiva. Il profilo hardcoded resta come fallback quando manca il file.
+Parità verificata: 0037 e 0286 raggiungono lo stesso PC e lo stesso numero di
+accessi al blocco audio-clock (`METAEMU_WATCH=0x02047150:0x10`, 591 hit).
 
 ---
+
+## ✅ Config hardware per prodotto (fatto)
+
+- [x] `hw/` in metaemu-core: schema `config/<id>.yaml`, moduli `chorus` (FS1230),
+      `venice65` (FS2026-5), `board` (OEM), `autodetect`.
+- [x] Costruttori periferiche istanziati dal descrittore (`hw::build`), niente più
+      wiring hardcoded nel percorso di boot.
+- [x] Conflitti di indirizzo rilevati sulle finestre reali (`hw::window`) e
+      risolti in `--autodetect-hw` tenendo il primo dispositivo.
+- [x] Slave I2C dichiarati in `board.audio` (`Scb::with_devices`), non più dedotti
+      dall'indirizzo del port: `Scb::new` resta solo per il profilo legacy.
+- [x] `--hw`, `--dump-hw`, `--autodetect-hw` su `run-flash-rom`.
 
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 

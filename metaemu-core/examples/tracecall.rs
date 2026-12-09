@@ -13,7 +13,7 @@ fn main() -> anyhow::Result<()> {
     // Boot image selection: METAEMU_BOOT_IMAGE=A (DFU) or B (normal, default).
     let image_a = std::env::var("METAEMU_BOOT_IMAGE").map(|v| v.eq_ignore_ascii_case("a") || v.eq_ignore_ascii_case("dfu")).unwrap_or(false);
     // Use true LLE boot from the stage2_loader with AT45 access
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle_mode(&a[1], image_a)?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle_mode(&a[1], image_a, None)?;
     let mut last = [u32::MAX; 4];
     
     // OLED trace

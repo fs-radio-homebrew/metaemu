@@ -114,15 +114,33 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
     }
 
     let profile = crate::peripherals::PeripheralProfile::from_env();
-    let peripherals = match crate::peripherals::boot_core_from_flash(&flash.data) {
-        286 => {
-            println!("[BOOT] core 0286 (DigitRadio 580) detected in the flash name field -> 0286 boot profile");
-            crate::peripherals::create_peripherals_0286_boot(flash.data.clone(), profile)
+    let core_id = crate::peripherals::boot_core_from_flash(&flash.data);
+    // Preferred: the machine comes from config/<id>.yaml (data, not code).
+    let mut cfg_attached_usb = false;
+    let peripherals = match crate::hw::resolve(core_id) {
+        Some((path, cfg)) => {
+            println!("[BOOT] core {:04} -> hardware config {}", core_id, path.display());
+            match crate::hw::build(&cfg, flash.data.clone(), usb_dir.clone()) {
+                Ok(hw) => {
+                    cfg_attached_usb = hw.usb_attached;
+                    hw.peripherals
+                }
+                Err(e) => {
+                    eprintln!("[HW] {}: {}", path.display(), e);
+                    return Err(e);
+                }
+            }
         }
-        n => {
-            println!("[BOOT] core {} -> 0037 boot profile", n);
-            crate::peripherals::create_peripherals_0037_with(flash.data.clone(), profile)
-        }
+        None => match core_id {
+            286 => {
+                println!("[BOOT] core 0286 (DigitRadio 580) detected in the flash name field -> 0286 boot profile");
+                crate::peripherals::create_peripherals_0286_boot(flash.data.clone(), profile)
+            }
+            n => {
+                println!("[BOOT] core {} -> 0037 boot profile", n);
+                crate::peripherals::create_peripherals_0037_with(flash.data.clone(), profile)
+            }
+        },
     };
     for p in &peripherals {
         let mut pl = p.lock().unwrap();
@@ -136,7 +154,9 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
 
     // USB stick (FAT32 view of a host directory) on the EHCI host port.
     if let Some(usb_dir) = &usb_dir {
-        crate::peripherals::attach_usb_stick(&peripherals, usb_dir);
+        if !cfg_attached_usb {
+            crate::peripherals::attach_usb_stick(&peripherals, usb_dir);
+        }
     }
 
     // Core-memory port: give it access to SRAM/DDR and a physical read hook.

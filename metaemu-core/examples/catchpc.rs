@@ -5,7 +5,7 @@ fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let target = u32::from_str_radix(a[2].trim_start_matches("0x"), 16)?;
     let keep: usize = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(80);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut h: VecDeque<(usize, u32, u32)> = VecDeque::new();
     for i in 0..100_000_000u64 {
         let t = cpu.active_thread as usize;

@@ -2,7 +2,7 @@
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let n: u64 = a[2].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let t = std::time::Instant::now();
     let mut last = t;
     while cpu.instruction_count < n {

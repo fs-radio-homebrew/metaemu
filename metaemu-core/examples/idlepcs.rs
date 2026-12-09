@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 3 { anyhow::bail!("usage: idlepcs <flash.BIN> <out.txt> [insns]"); }
     let insns: u64 = a.get(3).map(|s| s.parse()).transpose()?.unwrap_or(2_000_000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut seen: HashSet<u32> = HashSet::new();
     let tgt = cpu.instruction_count + insns;
     while cpu.instruction_count < tgt {

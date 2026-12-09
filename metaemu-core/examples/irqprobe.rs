@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
     let irqs: Vec<u32> = a.get(2).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
         .unwrap_or_else(|| vec![5, 33, 34, 77, 9, 37, 38, 81]);
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(flash)?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(flash, None)?;
 
     // Let the kernel reach its idle state.
     let baseline = run(&mut cpu, 2_000_000)?;

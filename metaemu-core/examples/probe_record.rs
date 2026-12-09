@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
         i += 2;
     }
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle_mode(flash, false)?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle_mode(flash, false, None)?;
     
     // Target PCs to watch
     let target_pcs = [0xE0003290u32, 0xE00032A8, 0xE0003A6C];

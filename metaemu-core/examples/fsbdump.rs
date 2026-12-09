@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use metaemu_core::cpu::StopReason;
+use metaemu_core::Peripheral;
 
 fn settle(cpu: &mut metaemu_core::MetaCpu, insns: u64, seen: &mut HashSet<u32>) -> anyhow::Result<()> {
     let tgt = cpu.instruction_count + insns;
@@ -24,7 +25,7 @@ fn main() -> anyhow::Result<()> {
     if a.len() < 2 { anyhow::bail!("usage: fsbdump <flash.BIN> [insns]"); }
     let insns: u64 = a.get(2).map(|s| s.parse()).transpose()?.unwrap_or(2_000_000);
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let fsb = cpu.fsb.clone().ok_or_else(|| anyhow::anyhow!("no FSB engine"))?;
     let mut seen = HashSet::new();
     settle(&mut cpu, insns, &mut seen)?;
@@ -41,7 +42,7 @@ fn main() -> anyhow::Result<()> {
         }
         println!("ch{}: {}", ch, row.join("  "));
     }
-    println!("pending channels: {:?}", e.pending());
+    println!("pending channels: {:?}", e.pending_dma());
     drop(e);
 
     // Dump the class-20/43 port register windows and the engine neighbourhood.

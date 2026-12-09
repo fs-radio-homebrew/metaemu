@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let fsb = cpu.fsb.clone().ok_or_else(|| anyhow::anyhow!("no FSB engine"))?;
     let mut seen = HashSet::new();
     settle(&mut cpu, 2_000_000, &mut seen)?;

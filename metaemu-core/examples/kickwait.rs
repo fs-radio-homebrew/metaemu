@@ -8,7 +8,7 @@ fn main() -> anyhow::Result<()> {
     let trig = u32::from_str_radix(a.get(4).map(|s| s.as_str()).unwrap_or("80034084"), 16)?;
     let trig_t: usize = a.get(5).map(|s| s.parse()).transpose()?.unwrap_or(2);
     let maxp: usize = a.get(6).map(|s| s.parse()).transpose()?.unwrap_or(3000);
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     while cpu.instruction_count < start { if cpu.step().is_err() { break; } }
     let mut last = [0u32; 4]; let mut cnt = 0; let mut go = false;
     while cpu.instruction_count < start + n {

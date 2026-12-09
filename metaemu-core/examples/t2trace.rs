@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
     if a.len() < 3 { anyhow::bail!("usage: t2trace <flash.BIN> <max_insns> [target_pc]"); }
     let max: u64 = a[2].parse()?;
     let target: Option<u32> = a.get(3).map(|s| u32::from_str_radix(s.trim_start_matches("0x"),16)).transpose()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let tgt = cpu.instruction_count + max;
     let mut last_t = usize::MAX;
     let mut last_pc = 0u32;

@@ -9,7 +9,7 @@ fn main() -> anyhow::Result<()> {
         let f: Vec<&str> = l.splitn(4, ',').collect();
         if f.len() > 2 { if let Ok(v) = u32::from_str_radix(f[1].trim_start_matches("0x"), 16) { names.insert(v, f[2].to_string()); } }
     }
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     let mut seen = HashSet::new();
     while cpu.instruction_count < to {
         let t = cpu.active_thread as usize;

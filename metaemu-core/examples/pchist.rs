@@ -3,7 +3,7 @@
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let start: u64 = a[2].parse()?; let n: u64 = a[3].parse()?; let th: usize = a[4].parse()?;
-    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1])?;
+    let mut cpu = metaemu_core::loader::create_cpu_from_flash_lle(&a[1], None)?;
     while cpu.instruction_count < start { if cpu.step().is_err() { break; } }
     let mut h = std::collections::HashMap::<u32, u64>::new();
     while cpu.instruction_count < start + n {

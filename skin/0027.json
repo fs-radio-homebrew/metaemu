@@ -1,0 +1,240 @@
+{
+  "id": "0027",
+  "source_file": "0027.png",
+  "display_region": {
+    "x0": 0.40583333,
+    "y0": 0.5278481,
+    "x1": 0.6166667,
+    "y1": 0.70886075
+  },
+  "buttons": [
+    {
+      "button_id": "Power",
+      "keycode": "escape"
+    },
+    {
+      "button_id": "Preset1",
+      "keycode": "f1"
+    },
+    {
+      "button_id": "Preset2",
+      "keycode": "f2"
+    },
+    {
+      "button_id": "Preset3",
+      "keycode": "f3"
+    },
+    {
+      "button_id": "Preset4",
+      "keycode": "f4"
+    },
+    {
+      "button_id": "Preset5",
+      "keycode": "f5"
+    },
+    {
+      "button_id": "Menu",
+      "keycode": "m"
+    },
+    {
+      "button_id": "Info",
+      "keycode": "i"
+    },
+    {
+      "button_id": "Back",
+      "keycode": "backspace"
+    },
+    {
+      "button_id": "Up",
+      "keycode": "up"
+    },
+    {
+      "button_id": "Down",
+      "keycode": "down"
+    },
+    {
+      "button_id": "Left",
+      "keycode": "left"
+    },
+    {
+      "button_id": "Right",
+      "keycode": "right"
+    },
+    {
+      "button_id": "Select",
+      "keycode": "return"
+    },
+    {
+      "button_id": "Select",
+      "keycode": "space"
+    },
+    {
+      "button_id": "VolumeUp",
+      "keycode": "equals"
+    },
+    {
+      "button_id": "VolumeDown",
+      "keycode": "-"
+    },
+    {
+      "button_id": "Mute",
+      "keycode": "mute"
+    },
+    {
+      "button_id": "EncoderCw",
+      "keycode": "pageup"
+    },
+    {
+      "button_id": "EncoderCcw",
+      "keycode": "pagedown"
+    },
+    {
+      "button_id": "EncoderPress",
+      "keycode": "insert"
+    },
+    {
+      "button_id": "mode",
+      "keycode": "",
+      "shape": {
+        "x": 354,
+        "y": 451,
+        "w": 56,
+        "h": 25
+      }
+    },
+    {
+      "button_id": "menu",
+      "keycode": "",
+      "shape": {
+        "x": 355,
+        "y": 498,
+        "w": 55,
+        "h": 20
+      }
+    },
+    {
+      "button_id": "info",
+      "keycode": "",
+      "shape": {
+        "x": 355,
+        "y": 540,
+        "w": 56,
+        "h": 22
+      }
+    },
+    {
+      "button_id": "forward",
+      "keycode": "",
+      "shape": {
+        "x": 816,
+        "y": 407,
+        "w": 52,
+        "h": 23
+      }
+    },
+    {
+      "button_id": "back",
+      "keycode": "",
+      "shape": {
+        "x": 816,
+        "y": 449,
+        "w": 53,
+        "h": 23
+      }
+    },
+    {
+      "button_id": "preset",
+      "keycode": "",
+      "shape": {
+        "x": 814,
+        "y": 493,
+        "w": 54,
+        "h": 24
+      }
+    },
+    {
+      "button_id": "alarm",
+      "keycode": "",
+      "shape": {
+        "x": 815,
+        "y": 535,
+        "w": 54,
+        "h": 25
+      }
+    }
+  ],
+  "description": "",
+  "dimensions": {
+    "height": 514,
+    "width": 800
+  },
+  "encoder_ccw_keycode": 129,
+  "encoder_cw_keycode": 128,
+  "encoder_press_keycode": 130,
+  "insert_keycode": 131,
+  "key_mapping": {
+    "-": 65,
+    "backspace": 34,
+    "down": 49,
+    "equals": 64,
+    "escape": 1,
+    "f1": 16,
+    "f2": 17,
+    "f3": 18,
+    "f4": 19,
+    "f5": 20,
+    "i": 33,
+    "insert": 130,
+    "left": 50,
+    "m": 32,
+    "mute": 66,
+    "pagedown": 129,
+    "pageup": 128,
+    "return": 52,
+    "right": 51,
+    "space": 52,
+    "up": 48
+  },
+  "leds": [
+    {
+      "address": "0x02000004",
+      "id": "LED",
+      "shape": {
+        "cx": 309,
+        "cy": 559,
+        "r": 6
+      }
+    }
+  ],
+  "mute_keycode": 66,
+  "normalized_size": {
+    "height": 514,
+    "width": 800
+  },
+  "pixel_mode": "RGB",
+  "return_keycode": 52,
+  "rotary_buttons": [
+    {
+      "ccw_keycode": "pagedown",
+      "cw_keycode": "pageup",
+      "cx": 952,
+      "cy": 502,
+      "label": "select-snooze",
+      "press_keycode": "insert",
+      "r": 50
+    },
+    {
+      "ccw_keycode": "pagedown",
+      "cw_keycode": "pageup",
+      "cx": 267,
+      "cy": 500,
+      "label": "volume-standby",
+      "press_keycode": "insert",
+      "r": 46
+    }
+  ],
+  "space_keycode": 53,
+  "type": "panel",
+  "volume_down_keycode": 65,
+  "volume_up_keycode": 64
+}

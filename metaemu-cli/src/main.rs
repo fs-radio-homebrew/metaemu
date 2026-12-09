@@ -119,6 +119,20 @@ enum Commands {
         /// with MP3 files. Default: ./usb
         #[arg(long, value_name = "DIR")]
         usb_dir: Option<PathBuf>,
+
+        /// Hardware description YAML (default: config/<id>.yaml, then the
+        /// hardcoded per-core profile)
+        #[arg(long, value_name = "FILE")]
+        hw: Option<PathBuf>,
+
+        /// Derive config/<id>.yaml from the firmware signatures, save it and
+        /// boot with it
+        #[arg(long)]
+        autodetect_hw: bool,
+
+        /// Print the device map the hardware config produces, then exit
+        #[arg(long)]
+        dump_hw: bool,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -172,12 +186,12 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir } => {
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir, hw, autodetect_hw, dump_hw } => {
             let net = if net || !net_fwd.is_empty() || wifi {
                 let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
                 Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
             } else { None };
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi, usb_dir)
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi, usb_dir, hw, autodetect_hw, dump_hw)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -430,6 +444,54 @@ Executed: {} instructions", executed);
     Ok(())
 }
 
+/// Handle `--hw` / `--autodetect-hw` / `--dump-hw`: resolve (or generate) the
+/// machine description and export it to the loader through `METAEMU_HW_CONFIG`.
+fn prepare_hw(
+    flash_path: &PathBuf,
+    hw: Option<PathBuf>,
+    autodetect: bool,
+    dump: bool,
+) -> anyhow::Result<()> {
+    use metaemu_core::hw;
+
+    let raw = std::fs::read(flash_path)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {}", flash_path.display(), e))?;
+
+    let (path, cfg) = if autodetect {
+        let core = metaemu_core::hwdetect::extract_core(&raw).map(|(_, c)| c);
+        let cfg = hw::autodetect::detect(&raw, core.as_deref());
+        let path = hw::config_path(std::path::Path::new("."), &cfg.id);
+        hw::save(&cfg, &path)?;
+        println!("[HW] autodetected {} -> {}", cfg.id, path.display());
+        for c in hw::autodetect::conflicts(&cfg) {
+            println!("[HW] unresolved conflict: {}", c);
+        }
+        (path, cfg)
+    } else if let Some(p) = hw {
+        let cfg = hw::load(&p)?;
+        (p, cfg)
+    } else {
+        let id = metaemu_core::peripherals::boot_core_from_flash(&raw);
+        match hw::resolve(id) {
+            Some((p, c)) => (p, c),
+            None => {
+                if dump {
+                    println!("[HW] no config/<{:04}>.yaml found; the hardcoded profile is in use", id);
+                }
+                return Ok(());
+            }
+        }
+    };
+
+    if dump {
+        print!("{}", hw::describe(&cfg));
+        std::process::exit(0);
+    }
+    std::env::set_var("METAEMU_HW_CONFIG", &path);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_flash_rom(
     flash_path: &PathBuf,
     max_instr: u64,
@@ -440,6 +502,9 @@ fn run_flash_rom(
     net: Option<metaemu_netbridge::NetConfig>,
     wifi: bool,
     usb_dir: Option<PathBuf>,
+    hw: Option<PathBuf>,
+    autodetect_hw: bool,
+    dump_hw: bool,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -448,6 +513,7 @@ fn run_flash_rom(
     if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
         if let Ok(raw) = std::fs::read(flash_path) { metaemu_core::hwdetect::report_flash(&raw); }
     }
+    prepare_hw(flash_path, hw, autodetect_hw, dump_hw)?;
     if let Some(ref dir) = usb_dir {
         eprintln!("[CLI] USB Host Mass Storage: serving files from {}", dir.display());
     }
