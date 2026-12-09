@@ -37,6 +37,168 @@ struct Inner {
     pushed: u64,
 }
 
+/// Where the emulated PCM goes before it reaches the host sink.
+///
+/// The board config (`config/<id>.yaml`, `audio.output`) says which devices sit
+/// between the die's serial-audio PCM and the speaker:
+///
+/// * `audser`  — nothing modelled in between: the serialiser drives the sink
+///               (an external DAC or amplifier, out of emulator scope);
+/// * `pt2314`  — the PCM passes through the PT2314 audio processor model, so
+///               its volume/attenuation registers act on the host audio;
+/// * `sta333`  — same, through the STA333 DDX amplifier model;
+/// * `none`    — the product has no modelled audio path; PCM is discarded.
+///
+/// A list (`output: [pt2314, sta333]`) models the real signal chain, in order.
+#[derive(Clone)]
+pub enum AudioPath {
+    /// Capture straight to [`AudioBus`].
+    Bus(AudioBus),
+    /// Capture through these chip models, in signal order; the last one feeds
+    /// the bus.
+    Stages(Vec<AudioStage>),
+    /// No modelled output; captured PCM is dropped.
+    Off,
+}
+
+impl AudioPath {
+    /// Hand captured PCM to this path.
+    pub fn push(&self, samples: &[i16]) {
+        match self {
+            AudioPath::Bus(bus) => bus.push(samples),
+            AudioPath::Stages(stages) => match stages.split_last() {
+                None => {}
+                Some((last, chain)) => {
+                    let mut buf = samples.to_vec();
+                    for stage in chain {
+                        buf = stage.apply(&buf);
+                    }
+                    last.push(&buf);
+                }
+            },
+            AudioPath::Off => {}
+        }
+    }
+
+    /// True when the path has a host sink behind it.
+    pub fn is_connected(&self) -> bool {
+        !matches!(self, AudioPath::Off)
+    }
+
+    /// Human summary for `--dump-hw` and the boot log.
+    pub fn describe(&self) -> String {
+        match self {
+            AudioPath::Bus(_) => "audser -> host sink".to_string(),
+            AudioPath::Stages(s) if s.is_empty() => "host sink".to_string(),
+            AudioPath::Stages(s) => {
+                let names: Vec<&str> = s.iter().map(|x| x.name()).collect();
+                format!("audser -> {} -> host sink", names.join(" -> "))
+            }
+            AudioPath::Off => "none (PCM discarded)".to_string(),
+        }
+    }
+}
+
+impl Default for AudioPath {
+    fn default() -> Self {
+        AudioPath::Off
+    }
+}
+
+/// One controllable gain stage between the PCM source and the host sink.
+///
+/// It is created from the board config for the audio processor that the board
+/// declares as its output (PT2314, STA333, ...): the I2C model owns one clone
+/// and applies its volume/mute registers to it, the memory controller owns
+/// another and feeds it the PCM captured at the DMA, and the clone handed to
+/// the frontend drains the result through [`AudioBus`].
+#[derive(Clone)]
+pub struct AudioStage {
+    bus: AudioBus,
+    state: Arc<Mutex<StageState>>,
+    name: &'static str,
+}
+
+struct StageState {
+    /// Linear gain applied to every sample.
+    gain: f32,
+    muted: bool,
+}
+
+impl AudioStage {
+    pub fn new(bus: AudioBus, name: &'static str) -> Self {
+        Self { bus, state: Arc::new(Mutex::new(StageState { gain: 1.0, muted: false })), name }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn bus(&self) -> AudioBus {
+        self.bus.clone()
+    }
+
+    /// Set a linear gain (1.0 = unity).
+    pub fn set_gain(&self, gain: f32) {
+        let mut s = self.state.lock().unwrap();
+        s.gain = gain.clamp(0.0, 16.0);
+    }
+
+    /// Set the gain from an attenuation in dB (negative values attenuate).
+    pub fn set_gain_db(&self, db: f32) {
+        self.set_gain(10f32.powf(db / 20.0));
+    }
+
+    pub fn gain(&self) -> f32 {
+        self.state.lock().unwrap().gain
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.state.lock().unwrap().muted = muted;
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.state.lock().unwrap().muted
+    }
+
+    /// Apply the current gain/mute and forward the result to the host sink.
+    pub fn push(&self, samples: &[i16]) {
+        self.bus.push(&self.apply(samples));
+    }
+
+    /// Apply the current gain/mute and return the processed samples. Used to
+    /// chain stages: the output of one is the input of the next.
+    pub fn apply(&self, samples: &[i16]) -> Vec<i16> {
+        let (gain, muted) = {
+            let s = self.state.lock().unwrap();
+            (s.gain, s.muted)
+        };
+        if muted || gain == 0.0 {
+            // Keep the sink fed (and time-aligned) with silence instead of
+            // starving it and making the host backend stutter.
+            return vec![0i16; samples.len()];
+        }
+        if gain == 1.0 {
+            return samples.to_vec();
+        }
+        samples
+            .iter()
+            .map(|&s| (s as f32 * gain).round().clamp(-32768.0, 32767.0) as i16)
+            .collect()
+    }
+}
+
+impl std::fmt::Debug for AudioStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.state.lock().unwrap();
+        f.debug_struct("AudioStage")
+            .field("name", &self.name)
+            .field("gain", &s.gain)
+            .field("muted", &s.muted)
+            .finish()
+    }
+}
+
 #[derive(Clone)]
 pub struct AudioBus {
     inner: Arc<Mutex<Inner>>,
@@ -140,6 +302,28 @@ impl AudioBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_applies_gain_and_mute() {
+        let bus = AudioBus::new();
+        let stage = AudioStage::new(bus.clone(), "test");
+        // Unity gain: samples pass through unchanged.
+        stage.push(&[1000, -1000]);
+        assert_eq!(bus.drain(8), vec![1000, -1000]);
+        // -6 dB: about half, still stereo-aligned.
+        stage.set_gain_db(-6.0206);
+        stage.push(&[1000, -2000]);
+        assert_eq!(bus.drain(8), vec![500, -1000]);
+        // Mute: same number of samples, all zero (the sink must not starve).
+        stage.set_muted(true);
+        stage.push(&[1000, 2000]);
+        assert_eq!(bus.drain(8), vec![0, 0]);
+        // Clipping is saturated, never wrapped.
+        stage.set_muted(false);
+        stage.set_gain(8.0);
+        stage.push(&[8000, -8000]);
+        assert_eq!(bus.drain(8), vec![32767, -32768]);
+    }
 
     #[test]
     fn push_drain_and_overflow() {

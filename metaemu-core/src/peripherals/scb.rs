@@ -33,6 +33,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use crate::audio::AudioStage;
 use crate::peripherals::{Peripheral, SystemIrqController};
 
 pub const SCB0_BASE: u32 = 0x0204_5400;
@@ -75,6 +76,13 @@ trait I2cSlave: Send + Sync {
 ///   0111cccc = treble (same encoding)
 ///   110xxxxx = speaker attenuator left (0x1F = mute)
 ///   111xxxxx = speaker attenuator right (0x1F = mute)
+///
+/// When the board declares this chip as its audible output (`audio.output:
+/// pt2314`), the model also owns an [`AudioStage`]: the volume, speaker
+/// attenuation and input gain registers are applied to the PCM captured from
+/// the die serial port, so what the host hears follows the firmware's volume
+/// control. Bass/treble are modelled in the register file only (tone is a
+/// shelf filter, not a gain).
 struct Pt2314 {
     volume: u8,           // 0..63
     input_sel: u8,        // 0..3 (ss bits)
@@ -84,13 +92,34 @@ struct Pt2314 {
     treble: i8,
     spk_att_l: u8,        // 0..31
     spk_att_r: u8,
+    stage: Option<AudioStage>,
 }
 
 impl Pt2314 {
     fn new() -> Self {
         Self { volume: 0, input_sel: 0, input_gain: 0, loudness_off: false,
-               bass: 0, treble: 0, spk_att_l: 0, spk_att_r: 0 }
+               bass: 0, treble: 0, spk_att_l: 0, spk_att_r: 0, stage: None }
     }
+
+    fn with_stage(stage: AudioStage) -> Self {
+        let mut s = Self::new();
+        s.stage = Some(stage);
+        s.refresh_stage();
+        s
+    }
+
+    /// Datasheet steps: volume 1.25 dB, speaker attenuator 1.25 dB, input
+    /// gain 0/3.75/7.5/11.25 dB. Speaker attenuator 0x1F is mute.
+    fn refresh_stage(&self) {
+        let Some(stage) = &self.stage else { return };
+        let spk = (self.spk_att_l.min(30) as f32 + self.spk_att_r.min(30) as f32) / 2.0;
+        let db = self.input_gain as f32 * 3.75
+            - self.volume as f32 * 1.25
+            - spk * 1.25;
+        stage.set_gain_db(db);
+        stage.set_muted(self.spk_att_l == 0x1F || self.spk_att_r == 0x1F);
+    }
+
     fn parse_cmd(&mut self, cmd: u8) {
         match cmd >> 5 {
             0b000 => self.volume = cmd & 0x3F,                              // volume
@@ -105,6 +134,7 @@ impl Pt2314 {
             0b111 => self.spk_att_r = cmd & 0x1F,                           // spk att R
             _ => {}
         }
+        self.refresh_stage();
     }
 }
 
@@ -127,15 +157,27 @@ struct Sta333 {
     coef_blocks: [[u8; 18]; 8],
     pending_coef_idx: Option<usize>,
     pending_coef_data: Vec<u8>,
+    /// Present when the board declares this amplifier as its audible output.
+    /// The register file does not document a volume field we can trust, so the
+    /// stage forwards the PCM at unity gain; it is still the point where the
+    /// captured stream enters the host sink.
+    stage: Option<AudioStage>,
 }
 
 impl Sta333 {
     fn new() -> Self {
         let mut s = Self { regs: [0; 0x40], coef_blocks: [[0; 18]; 8],
-                           pending_coef_idx: None, pending_coef_data: Vec::new() };
+                           pending_coef_idx: None, pending_coef_data: Vec::new(),
+                           stage: None };
         // Reset defaults from firmware init (0xB06C941A)
         s.regs[0x07] = 0xFE; s.regs[0x00] = 0x63; s.regs[0x01] = 0xA0; s.regs[0x02] = 0x9F;
         s.regs[0x03] = 0x50; s.regs[0x04] = 0xC2; s.regs[0x05] = 0xDC; s.regs[0x06] = 0x1F;
+        s
+    }
+
+    fn with_stage(stage: AudioStage) -> Self {
+        let mut s = Self::new();
+        s.stage = Some(stage);
         s
     }
 }
@@ -249,7 +291,6 @@ impl I2cSlave for Aw9523 {
             0x11 => self.regs[0x11] = val, // GLOBAL_DIM / CTL (firmware uses 0x11 as CTL)
             0x12 => self.regs[0x12] = val, // P0_BLINK / P0_LED_MODE (firmware uses 0x12 as P0_LED_MODE)
             0x13 => self.regs[0x13] = val, // P1_BLINK / P1_LED_MODE (firmware uses 0x13 as P1_LED_MODE)
-            0x7F => { /* SW_RSTN handled above */ }
             _ => { self.regs[reg as usize] = val; }
         }
         Ok(())
@@ -310,6 +351,8 @@ pub struct Scb {
     armed: bool,
     /// Expected number of TX bytes (register +0x38 holds count - 1).
     pending_count: usize,
+    /// Gain stages of the chips this board declares in its audible path.
+    stages: Vec<AudioStage>,
 }
 
 impl Scb {
@@ -332,21 +375,37 @@ impl Scb {
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
-               armed: false, pending_count: 0 }
+               armed: false, pending_count: 0, stages: Vec::new() }
     }
 
     /// Port with exactly the slaves the board declares.
+    ///
+    /// `audio` names the slaves that carry the product's audible path (their
+    /// [`AudioStage`] is shared with the memory controller, which feeds them
+    /// the PCM captured from the die serial port, in signal order).
     pub fn with_devices(
         base: u32,
         irq: Arc<Mutex<SystemIrqController>>,
         irq_num: u32,
         devices: &[(u8, ScbSlave)],
+        audio: &[(u8, AudioStage)],
     ) -> Self {
         let mut sl: HashMap<u8, Box<dyn I2cSlave>> = HashMap::new();
+        let mut stages: Vec<AudioStage> = Vec::new();
         for &(addr, dev) in devices {
+            let stage = audio.iter().find(|(a, _)| *a == addr).map(|(_, s)| s.clone());
+            if let Some(s) = &stage {
+                stages.push(s.clone());
+            }
             let slave: Box<dyn I2cSlave> = match dev {
-                ScbSlave::Pt2314 => Box::new(Pt2314::new()),
-                ScbSlave::Sta333 => Box::new(Sta333::new()),
+                ScbSlave::Pt2314 => match stage {
+                    Some(st) => Box::new(Pt2314::with_stage(st)),
+                    None => Box::new(Pt2314::new()),
+                },
+                ScbSlave::Sta333 => match stage {
+                    Some(st) => Box::new(Sta333::with_stage(st)),
+                    None => Box::new(Sta333::new()),
+                },
                 ScbSlave::Aw9523b => Box::new(Aw9523::new()),
             };
             sl.insert(addr, slave);
@@ -357,7 +416,13 @@ impl Scb {
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
-               armed: false, pending_count: 0 }
+               armed: false, pending_count: 0, stages }
+    }
+
+    /// The gain stage of the audio processor with this model name, when the
+    /// board declares it in the audible path.
+    pub fn audio_stage_for(&self, name: &str) -> Option<AudioStage> {
+        self.stages.iter().find(|s| s.name() == name).cloned()
     }
 
     fn update_irq(&self) {
@@ -519,7 +584,7 @@ mod tests {
     fn deferred_tx_delivers_bytes_to_7bit_slave() {
         // SCB1 bus with a PT2314 at 8-bit 0x88 (7-bit 0x44).
         let irq = irq();
-        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x88, ScbSlave::Pt2314)]);
+        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x88, ScbSlave::Pt2314)], &[]);
 
         // Slave address written 7-bit (0x44 for the 0x88 device) into +0x04.
         scb.write32(scb.base + 0x04, 0x44).unwrap();
@@ -542,7 +607,7 @@ mod tests {
     #[test]
     fn deferred_tx_flush_delivers_pending_bytes() {
         let irq = irq();
-        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x38, ScbSlave::Sta333)]);
+        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x38, ScbSlave::Sta333)], &[]);
         // 8-bit address via +0x3C (STA333 = 0x38); count - 1 = 3 -> 4 bytes.
         addr_bytes(&mut scb, 0x38);
         scb.write32(scb.base + 0x38, 3).unwrap();
@@ -558,5 +623,64 @@ mod tests {
         assert_ne!(scb.status & ST_DONE, 0);
         let st = scb.slaves.get(&0x38).unwrap().as_any().downcast_ref::<Sta333>().unwrap();
         assert_eq!(st.regs[0x00], 0x63, "flushed bytes must reach the slave");
+    }
+
+    /// `audio.output: pt2314` puts the chip in the PCM path: the volume and
+    /// speaker-attenuation registers the firmware writes must change what the
+    /// host sink receives.
+    #[test]
+    fn pt2314_stage_applies_firmware_volume_to_captured_pcm() {
+        use crate::audio::{AudioBus, AudioPath, AudioStage};
+
+        let irq = irq();
+        let bus = AudioBus::new();
+        let stage = AudioStage::new(bus.clone(), "pt2314");
+        let mut scb = Scb::with_devices(
+            SCB1_BASE,
+            irq.clone(),
+            SCB1_IRQ,
+            &[(0x88, ScbSlave::Pt2314)],
+            &[(0x88, stage.clone())],
+        );
+        assert!(scb.audio_stage_for("pt2314").is_some(), "the board declared this chip as its output");
+        let path = AudioPath::Stages(vec![scb.audio_stage_for("pt2314").unwrap()]);
+
+        // Volume 0 is 0 dB: the captured samples pass untouched.
+        path.push(&[1000, -1000]);
+        assert_eq!(bus.drain(8), vec![1000, -1000]);
+
+        // The driver drops start (flush) and raises it again for each transfer.
+        fn send(scb: &mut Scb, cmd: u32) {
+            scb.write32(scb.base + 0x04, 0x44).unwrap();
+            scb.write32(scb.base + 0x6C, 0).unwrap();
+            scb.write32(scb.base + 0x38, 0).unwrap();
+            scb.write32(scb.base + 0x6C, 1).unwrap();
+            scb.write32(scb.base + 0x10, cmd).unwrap();
+        }
+
+        // Volume command 0x0C: 12 steps x 1.25 dB = -15 dB.
+        send(&mut scb, 0x0C);
+        assert!((stage.gain() - 0.1778).abs() < 0.001, "gain = {}", stage.gain());
+
+        // Speaker attenuator 0x1F on both channels (0b110xxxxx / 0b111xxxxx).
+        send(&mut scb, 0xDF);
+        send(&mut scb, 0xFF);
+        assert!(stage.is_muted(), "speaker attenuation 31 dB must mute the host sink");
+        path.push(&[1000, -1000]);
+        assert_eq!(bus.drain(8), vec![0, 0], "a muted chain keeps the sink fed with silence");
+        let _ = irq;
+    }
+
+    /// A bus whose chip is not in the board's audible path still models the
+    /// registers, but has no stage (so PCM never leaks into the host sink).
+    #[test]
+    fn chip_outside_the_audio_path_has_no_stage() {
+        use crate::audio::AudioBus;
+
+        let irq = irq();
+        let stage = crate::audio::AudioStage::new(AudioBus::new(), "pt2314");
+        let scb = Scb::with_devices(SCB1_BASE, irq, SCB1_IRQ, &[(0x88, ScbSlave::Pt2314)], &[]);
+        assert!(scb.audio_stage_for("pt2314").is_none());
+        let _ = stage;
     }
 }

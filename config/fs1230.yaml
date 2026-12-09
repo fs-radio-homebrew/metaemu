@@ -30,6 +30,17 @@ devices:
   - { kind: usb_ci,         base: 0x0200C000, name: usb }
   - { kind: emu_strap,      base: 0x03FFF000, name: emu_strap }  # stand-in for the BOOT pins
 
+  # --- serial audio port: sound output (die) --------------------------------
+  # Class-38 serial audio port (I2S/DSP serialiser) at 0x02003000, logical IRQ
+  # 60 (sdk fs1230/audser). Only the control/status registers live here: the
+  # PCM samples the firmware sends to the DAC are DMA'd from RAM by the FSB
+  # engine (base 0x02001000) into this block, so the memory layer captures
+  # those transfers and feeds the host audio bus. A product that has no
+  # audible output path still has the block; it simply never starts it.
+  # 0286 does not use it for audio (it drives a PT2314 over I2C) — declaring it
+  # is harmless because the firmware never starts the port.
+  - { kind: audser,         base: 0x02003000, name: audser0, irq: 60 }
+
   # --- UART0: class-12 16550 (die) -----------------------------------------
   # The boot console is the class-12 16550 UART0 at 0x02043100, word-stride
   # MMIO (low byte), 20 MHz, default 115200 (sdk fs1230/uart/uart16550.c).

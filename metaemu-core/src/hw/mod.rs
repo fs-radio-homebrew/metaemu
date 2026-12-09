@@ -60,9 +60,98 @@ pub struct HwConfig {
     /// (kept so the file stays a complete inventory).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared: Vec<String>,
+    /// Where this product's audio actually comes out (see [`AudioCfg`]).
+    #[serde(default, skip_serializing_if = "is_default_audio")]
+    pub audio: AudioCfg,
     /// Directory the file was read from; layer files are searched next to it.
     #[serde(skip)]
     pub dir: Option<PathBuf>,
+}
+
+fn is_default_audio(a: &AudioCfg) -> bool {
+    a.outputs() == [AudioOutput::Audser]
+}
+
+/// The audible path of the product: `audio:` in `config/<id>.yaml`.
+///
+/// `output` names the devices between the die's serial-audio PCM and the
+/// speaker, in signal order. That decides what the emulator wires to the host
+/// sink (SDL):
+///
+/// ```yaml
+/// audio:
+///   output: audser            # serialiser -> external DAC/amp (default)
+///   output: sta333            # I2S -> STA333 DDX amplifier
+///   output: [pt2314, sta333]  # PT2314 volume/tone, then the DDX amplifier
+///   output: none              # nothing modelled: captured PCM is discarded
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct AudioCfg {
+    #[serde(default)]
+    pub output: OutputList,
+}
+
+impl AudioCfg {
+    pub fn outputs(&self) -> Vec<AudioOutput> {
+        self.output.as_vec()
+    }
+}
+
+/// `output:` accepts one device name or a list of them.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum OutputList {
+    One(AudioOutput),
+    Many(Vec<AudioOutput>),
+}
+
+impl Default for OutputList {
+    fn default() -> Self {
+        OutputList::One(AudioOutput::Audser)
+    }
+}
+
+impl OutputList {
+    pub fn as_vec(&self) -> Vec<AudioOutput> {
+        match self {
+            OutputList::One(o) => vec![*o],
+            OutputList::Many(v) => v.clone(),
+        }
+    }
+}
+
+/// Which device feeds the host audio sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioOutput {
+    /// The die serial audio port (class 38 @0x02003000) drives the sink.
+    #[default]
+    Audser,
+    /// PT2314/TDA7313 audio processor on the SCB bus.
+    Pt2314,
+    /// STA333 (DDX) digital amplifier on the SCB bus.
+    Sta333,
+    /// No modelled output path.
+    None,
+}
+
+impl AudioOutput {
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioOutput::Audser => "audser",
+            AudioOutput::Pt2314 => "pt2314",
+            AudioOutput::Sta333 => "sta333",
+            AudioOutput::None => "none",
+        }
+    }
+    /// The I2C device this output sits behind, if any.
+    pub fn scb_device(self) -> Option<ScbDevice> {
+        match self {
+            AudioOutput::Pt2314 => Some(ScbDevice::Pt2314),
+            AudioOutput::Sta333 => Some(ScbDevice::Sta333),
+            _ => None,
+        }
+    }
 }
 
 /// Which Frontier Silicon parts the product is built from.
@@ -181,12 +270,23 @@ pub struct DevCfg {
 }
 
 /// One I2C device behind an SCB port.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScbDevice {
     Pt2314,
     Sta333,
     Aw9523b,
+}
+
+impl ScbDevice {
+    /// Config name, also the label of the audio stage this chip owns.
+    pub fn label(self) -> &'static str {
+        match self {
+            ScbDevice::Pt2314 => "pt2314",
+            ScbDevice::Sta333 => "sta333",
+            ScbDevice::Aw9523b => "aw9523b",
+        }
+    }
 }
 
 impl From<ScbDevice> for scb::ScbSlave {
@@ -270,6 +370,7 @@ pub enum DevKind {
     Adc,
     Fpmcu,
     FsbPort,
+    Audser,
     IrqSelfTest,
 }
 
@@ -299,6 +400,7 @@ impl DevKind {
             DevKind::LcdPanel => "LCD panel mirror",
             DevKind::DisplayCtrl => "display controller",
             DevKind::Adc => "ADC/aux inputs",
+            DevKind::Audser => "serial audio port (class 38)",
             DevKind::Fpmcu => "front MCU UART",
             DevKind::FsbPort => "FSB port",
             DevKind::IrqSelfTest => "IRQ self test",
@@ -605,11 +707,18 @@ pub struct Ctx {
     spi1: Option<Arc<Mutex<Spi1Bus>>>,
     spim0: Option<Arc<Mutex<Spi1Bus>>>,
     pub gpio_irq: Arc<Mutex<GpioIrq>>,
+    /// Shared audio output bus (connected to host SDL audio)
+    pub audio: Arc<crate::audio::AudioBus>,
+    /// Devices the board config declares between PCM and the speaker, in
+    /// signal order (`audio.output`).
+    pub audio_outputs: Vec<AudioOutput>,
 }
 
 impl Ctx {
     pub fn new(flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Self {
         let irq = Arc::new(Mutex::new(SystemIrqController::new()));
+        let audio = Arc::new(crate::audio::AudioBus::new());
+        irq.lock().unwrap().set_audio(audio.clone());
         let irq_share = Arc::new(Mutex::new(IrqShare(irq.clone())));
         let gpio_irq = Arc::new(Mutex::new(GpioIrq::new(Some(irq.clone()))));
         Self {
@@ -622,6 +731,8 @@ impl Ctx {
             spi1: None,
             spim0: None,
             gpio_irq,
+            audio,
+            audio_outputs: vec![AudioOutput::default()],
         }
     }
 
@@ -678,6 +789,8 @@ pub struct Hardware {
     pub peripherals: Vec<Arc<Mutex<dyn Peripheral>>>,
     pub irq: Arc<Mutex<SystemIrqController>>,
     pub fsb: Option<Arc<Mutex<FsbEngine>>>,
+    /// Where captured PCM goes (bus, an audio-processor stage, or nowhere).
+    pub audio_path: crate::audio::AudioPath,
     /// True when the USB host stick was attached here (so the caller does not
     /// attach a second one).
     pub usb_attached: bool,
@@ -691,6 +804,7 @@ pub fn plan_all(cfg: &HwConfig) -> Result<Vec<DevCfg>> {
 /// Build the device set described by `cfg`.
 pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result<Hardware> {
     let mut ctx = Ctx::new(flash, usb_dir);
+    ctx.audio_outputs = cfg.audio.outputs();
     let plan = plan_all(cfg)?;
     check_conflicts(&plan)?;
 
@@ -725,7 +839,48 @@ pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result
         cfg.soc.model,
         cfg.soc.module,
     );
-    Ok(Hardware { peripherals, irq: ctx.irq.clone(), fsb: ctx.fsb, usb_attached })
+
+    // Audio: the board says which devices sit between the PCM and the speaker.
+    let outputs = ctx.audio_outputs.clone();
+    let audio_path = if outputs.iter().any(|o| *o == AudioOutput::None) {
+        crate::audio::AudioPath::Off
+    } else {
+        let mut stages: Vec<crate::audio::AudioStage> = Vec::new();
+        for out in &outputs {
+            match out.scb_device() {
+                None => {}
+                Some(_) => {
+                    let stage = peripherals.iter().find_map(|p| {
+                        let mut pl = p.lock().unwrap();
+                        pl.as_any_mut()
+                            .downcast_mut::<scb::Scb>()
+                            .and_then(|s| s.audio_stage_for(out.label()))
+                    });
+                    match stage {
+                        Some(stage) => stages.push(stage),
+                        None => eprintln!(
+                            "[HW] audio.output: {} is declared but not present on an SCB bus",
+                            out.label()
+                        ),
+                    }
+                }
+            }
+        }
+        if stages.is_empty() {
+            crate::audio::AudioPath::Bus((*ctx.audio).clone())
+        } else {
+            crate::audio::AudioPath::Stages(stages)
+        }
+    };
+    eprintln!("[HW] audio path: {}", audio_path.describe());
+
+    Ok(Hardware {
+        peripherals,
+        irq: ctx.irq.clone(),
+        fsb: ctx.fsb,
+        audio_path,
+        usb_attached,
+    })
 }
 
 /// MMIO window size per model (mirrors each `Peripheral::size()`), used to
@@ -740,6 +895,7 @@ pub fn window(kind: DevKind) -> u32 {
         DevKind::GpioBanks => 0x8000,
         DevKind::GpioInputStatus => 0x1000,
         DevKind::Adc => 0x1000,
+        DevKind::Audser => 0x1000,
         DevKind::Fsb | DevKind::Fsfs | DevKind::LcdPanel => 0x1000,
         DevKind::DebugUart => 0x8,
         DevKind::EmuStrap => 0x4,
@@ -816,7 +972,25 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
                 .iter()
                 .map(|s| (s.addr as u8, s.dev.into()))
                 .collect();
-            Arc::new(Mutex::new(scb::Scb::with_devices(base, ctx.irq.clone(), irq, &slaves)))
+            // The board's audible path may run through one or more of these
+            // chips: give each of them a gain stage the memory controller can
+            // feed with the PCM captured from the die serial port.
+            let audio: Vec<(u8, crate::audio::AudioStage)> = ctx
+                .audio_outputs
+                .iter()
+                .filter_map(|out| out.scb_device())
+                .filter_map(|dev| {
+                    d.slaves.iter().find(|s| s.dev == dev).map(|s| {
+                        let stage = crate::audio::AudioStage::new((*ctx.audio).clone(), dev.label());
+                        eprintln!(
+                            "[HW] audio: 0x{:08X} slave 0x{:02X} ({}) is in the audible path",
+                            base, s.addr, stage.name()
+                        );
+                        (s.addr as u8, stage)
+                    })
+                })
+                .collect();
+            Arc::new(Mutex::new(scb::Scb::with_devices(base, ctx.irq.clone(), irq, &slaves, &audio)))
         }
         DevKind::Sdio => {
             let mut mmc = dw_mmc::Blk02062::new(base);
@@ -842,6 +1016,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
         DevKind::DisplayCtrl => Arc::new(Mutex::new(DisplayController::new(base))),
         DevKind::Adc => Arc::new(Mutex::new(AdcController::new(base))),
         DevKind::Fpmcu => Arc::new(Mutex::new(Fpmcu::new(base, ctx.irq.clone(), irq))),
+        DevKind::Audser => Arc::new(Mutex::new(Audser::new(base, ctx.irq.clone(), irq, ctx.audio.clone()))),
         DevKind::FsbPort => {
             let name: &'static str = Box::leak(
                 d.name.clone().unwrap_or_else(|| format!("FSB port 0x{:08X}", base)).into_boxed_str(),
@@ -863,6 +1038,8 @@ pub fn describe(cfg: &HwConfig) -> String {
         cfg.soc.model,
         if cfg.soc.module.is_empty() { "-" } else { &cfg.soc.module },
     ));
+    let out: Vec<&str> = cfg.audio.outputs().iter().map(|o| o.label()).collect();
+    text.push_str(&format!("audio   : {}\n", out.join(" -> ")));
     match resolve_plan(cfg) {
         Ok(r) => {
             text.push_str("layers  :");
@@ -933,4 +1110,57 @@ pub fn map_of(cfg: &HwConfig) -> BTreeMap<u32, String> {
         m.insert(d.base, d.kind.label().to_string());
     }
     m
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_from(yaml: &str) -> HwConfig {
+        serde_yaml_ng::from_str(yaml).expect("config parses")
+    }
+
+    /// `audio.output` must accept one device name, a list (signal chain), and
+    /// default to the bare serialiser when the product says nothing.
+    #[test]
+    fn audio_output_accepts_scalar_and_list() {
+        let none = cfg_from("id: \"0000\"\nsoc: { model: fs1230 }\n");
+        assert_eq!(none.audio.outputs(), vec![AudioOutput::Audser], "default: serialiser to the sink");
+
+        let one = cfg_from("id: \"0000\"\nsoc: { model: fs1230 }\naudio: { output: pt2314 }\n");
+        assert_eq!(one.audio.outputs(), vec![AudioOutput::Pt2314]);
+
+        let chain = cfg_from("id: \"0000\"\nsoc: { model: fs1230 }\naudio: { output: [pt2314, sta333] }\n");
+        assert_eq!(chain.audio.outputs(), vec![AudioOutput::Pt2314, AudioOutput::Sta333]);
+
+        let off = cfg_from("id: \"0000\"\nsoc: { model: fs1230 }\naudio: { output: none }\n");
+        assert_eq!(off.audio.outputs(), vec![AudioOutput::None]);
+    }
+
+    /// The shipped products declare their real audible path, and every stage is
+    /// backed by a chip the board actually carries on a bus.
+    #[test]
+    fn shipped_products_declare_an_implemented_audio_chain() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("config");
+        // 0037 plays through the serialiser, 0286 through its I2C audio chain.
+        let want = [
+            ("0037", vec![AudioOutput::Audser]),
+            ("0286", vec![AudioOutput::Pt2314, AudioOutput::Sta333]),
+        ];
+        for (id, expected) in want {
+            let cfg = load(&dir.join(format!("{}.yaml", id))).expect("product config loads");
+            let outs = cfg.audio.outputs();
+            assert_eq!(outs, expected, "{}: audible path", id);
+            let plan = plan_all(&cfg).expect("device map resolves");
+            for out in outs {
+                // Every audio processor in the path must be a chip the board
+                // really carries on an SCB bus (`audser` needs no slave).
+                if let Some(dev) = out.scb_device() {
+                    let present = plan.iter().any(|d| {
+                        d.kind == DevKind::Scb && d.slaves.iter().any(|s| s.dev == dev)
+                    });
+                    assert!(present, "{}: {} is in the audio path but not on any SCB bus", id, out.label());
+                }
+            }
+        }
+    }
 }

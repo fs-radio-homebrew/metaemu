@@ -75,6 +75,7 @@ and the files spell that out in comments and in `declared`.
 | `lcd_panel` | bit-bang/SPI LCD mirror | `0x1000` |
 | `display_ctrl` | display controller | `0x100` |
 | `adc` | ADC/aux inputs + FS1230 audio clock/PLL | `0x1000` |
+| `audser` | serial audio port (class 38, PCM out) | `0x1000` |
 | `fpmcu` | front MCU UART (CD mechanism) | `0x100` |
 | `fsb_port` | one FSB port | `0x100` |
 | `function_table` / `meos_thread_control` / `scheduler_kick` | MEOS hooks | `0x100` |
@@ -120,12 +121,35 @@ not, and why 0037 is `fs2026-5-WB`.
 not model yet (tuners, Bluetooth stack, audio DSP). It keeps the file an honest
 inventory instead of silently dropping hardware. `--dump-hw` prints it.
 
+## `audio`: what feeds the host sink
+
+`audio.output` names the devices between the die's serial-audio PCM and the
+speaker, **in signal order**. It decides what the emulator wires to the host
+sound card (SDL) and is the only place a product states its audible path:
+
+```yaml
+audio:
+  output: [pt2314, sta333]     # PCM -> PT2314 -> STA333 -> speaker
+```
+
+| value | meaning |
+|---|---|
+| `audser` (default) | nothing modelled in between; the serialiser drives the sink |
+| `pt2314` | through the PT2314 model: its volume/attenuation/gain registers act on the host audio |
+| `sta333` | through the STA333 DDX amplifier model (no documented volume yet: unity gain) |
+| `none` | no modelled audio path, captured PCM is discarded |
+
+A list chains the stages in order (`crate::audio::AudioPath::Stages`); the same
+stage object is shared by the I2C chip model and the memory controller, so the
+firmware's volume control changes what is played. `--dump-hw` shows the chain as
+`audio   : pt2314 -> sta333`.
+
 ## Products
 
-| id | product | module | board |
-|---|---|---|---|
-| `0037` | Roberts iStream2 | `fs2026-5-WB` | LCD `0x03FFE000`, ADC, I2C codecs |
-| `0286` | TechniSat DigitRadio 580 | `fs2026-5-WEB` | NE8251 OLED `0x02040000`, ADC, FPM CU, 2 FSB ports, I2C codecs |
+| id | product | module | board | audio |
+|---|---|---|---|---|
+| `0037` | Roberts iStream2 | `fs2026-5-WB` | LCD `0x03FFE000`, ADC, I2C codecs | `audser` (I2S out) |
+| `0286` | TechniSat DigitRadio 580 | `fs2026-5-WEB` | NE8251 OLED `0x02040000`, ADC, FPM CU, 2 FSB ports, I2C codecs | `pt2314 -> sta333` |
 
 Address decisions that are still open (kept here instead of hidden in code):
 

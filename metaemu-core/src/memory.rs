@@ -110,7 +110,10 @@ pub struct Memory {
     /// toggles 0x02000004). Observed by the UI to animate skin LEDs.
     pub led_watches: Vec<LedWatch>,
     /// PCM output of the emulated audio path (DSP/I2S), drained by the UI.
-    pub audio: crate::audio::AudioBus,
+    pub audio: Arc<crate::audio::AudioBus>,
+    /// Where captured PCM actually goes: the bus, an audio-processor stage
+    /// declared by the board (`audio.output`), or nowhere.
+    pub audio_path: crate::audio::AudioPath,
     /// Peripherals that master the bus (polled by `poll_masters`).
     masters: Vec<Arc<Mutex<dyn Peripheral>>>,
     /// MMIO peripherals not yet classified as bus master or not. Classified
@@ -137,6 +140,7 @@ impl Clone for Memory {
             ram_regions: self.ram_regions.clone(),
             led_watches: self.led_watches.clone(),
             audio: self.audio.clone(),
+            audio_path: self.audio_path.clone(),
             masters: self.masters.clone(),
             master_candidates: self.master_candidates.clone(),
         }
@@ -144,11 +148,31 @@ impl Clone for Memory {
 }
 impl Memory {
     pub fn new() -> Self {
+        Self::with_audio(Arc::new(crate::audio::AudioBus::new()))
+    }
+
+    /// Create a Memory with a specific AudioBus (shared with peripherals)
+    pub fn with_audio(audio: Arc<crate::audio::AudioBus>) -> Self {
+        Self::with_audio_path(crate::audio::AudioPath::Bus((*audio).clone()))
+    }
+
+    /// Create a Memory that hands captured PCM to `path` (bus, chip stage, or
+    /// nowhere — see [`crate::audio::AudioPath`]).
+    pub fn with_audio_path(path: crate::audio::AudioPath) -> Self {
+        let audio = match &path {
+            crate::audio::AudioPath::Bus(b) => Arc::new(b.clone()),
+            crate::audio::AudioPath::Stages(s) => match s.first() {
+                Some(st) => Arc::new(st.bus()),
+                None => Arc::new(crate::audio::AudioBus::new()),
+            },
+            crate::audio::AudioPath::Off => Arc::new(crate::audio::AudioBus::new()),
+        };
         Self {
             regions: BTreeMap::new(),
             ram_regions: Vec::new(),
             led_watches: Vec::new(),
-            audio: crate::audio::AudioBus::new(),
+            audio,
+            audio_path: path,
             masters: Vec::new(),
             master_candidates: Vec::new(),
         }
@@ -619,6 +643,7 @@ impl Memory {
             let len = (cnt & 0xFFFF) as usize;
             let to_periph = flags & 0x0400_0000 == 0;
             let tx: Vec<u8> = if to_periph { (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
+            if to_periph && crate::peripherals::is_audser_select(periph) { self.capture_audio(&tx); }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
             if trace_mmio() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
@@ -633,6 +658,7 @@ impl Memory {
     /// Bus-master DMA for one channel (memory <-> peripheral).
     fn run_dma(&mut self, p: &Arc<Mutex<dyn Peripheral>>, job: crate::peripherals::DmaJob) {
         let tx: Vec<u8> = if job.to_periph { (0..job.len).map(|i| self.read8(job.addr.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
+        if job.to_periph && crate::peripherals::is_audser_select(job.ctrl_raw) { self.capture_audio(&tx); }
         let rx = p.lock().unwrap().dma_exchange(&job, &tx);
         if trace_mmio() { eprintln!("[DMA] ch{} {} addr={:#x} len={} rx0={:02x?}", job.ch, if job.to_periph {"TX"} else {"RX"}, job.addr, job.len, &rx[..rx.len().min(4)]); }
         if !job.to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(job.addr.wrapping_add(i as u32), *b); } }
@@ -645,6 +671,25 @@ impl Memory {
         for (a, v) in bw { let _ = self.write32(a, v); }
         if trace_mmio() { eprintln!("[DMA] ch{} {} {:08x}+{} {:02x?}", job.ch, if job.to_periph { "mem->periph" } else { "periph->mem" }, job.addr, job.len, if job.to_periph { &tx[..tx.len().min(16)] } else { &rx[..rx.len().min(16)] }); }
     }
+
+    /// A TX DMA aimed at the serial audio port (class 38, 0x02003000) is the
+    /// firmware pushing PCM to the DAC. The samples are raw little-endian i16,
+    /// interleaved in the format the audio bus advertises, so they are decoded
+    /// and handed to the product's audio path (see [`crate::audio::AudioPath`]):
+    /// straight to the host sink, or through the audio processor the board
+    /// declares as its output so its volume/mute registers take effect.
+    fn capture_audio(&self, tx: &[u8]) {
+        if tx.len() < 2 { return; }
+        let mut samples: Vec<i16> = Vec::with_capacity(tx.len() / 2);
+        for c in tx.chunks_exact(2) {
+            samples.push(i16::from_le_bytes([c[0], c[1]]));
+        }
+        if trace_mmio() {
+            let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            eprintln!("[AUDSER] PCM {} samples, peak {}", samples.len(), peak);
+        }
+        self.audio_path.push(&samples);
+    }
 }
 
 /// METAEMU_TRACE_MMIO=1: log every 32-bit MMIO access (cached lookup).
@@ -656,6 +701,19 @@ fn trace_mmio() -> bool {
 #[cfg(test)]
 mod led_watch_tests {
     use super::*;
+
+    #[test]
+    fn audser_dma_bytes_become_pcm_on_the_audio_bus() {
+        let bus = std::sync::Arc::new(crate::audio::AudioBus::new());
+        let m = Memory::with_audio(bus.clone());
+        // Two stereo frames as the firmware would DMA them: little-endian i16.
+        let raw: Vec<u8> = vec![0x00, 0x10, 0x00, 0xF0, 0xFF, 0x7F, 0x01, 0x80];
+        m.capture_audio(&raw);
+        assert_eq!(bus.drain(16), vec![0x1000i16, -0x1000, 0x7FFF, -0x7FFF]);
+        // An odd trailing byte is not a sample and must not desync the bus.
+        m.capture_audio(&[0x34, 0x12, 0x99]);
+        assert_eq!(bus.drain(16), vec![0x1234i16]);
+    }
 
     #[test]
     fn led_watch_counts_toggles() {

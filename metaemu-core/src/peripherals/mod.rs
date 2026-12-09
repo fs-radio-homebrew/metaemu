@@ -34,6 +34,7 @@ pub mod emu_strap;
 pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
+mod audser;
 pub mod scb;
 pub mod dw_mmc;
 pub mod sd8782;
@@ -73,6 +74,7 @@ pub use usb::*;
 pub use emu_strap::*;
 pub use fpmcu::*;
 pub use spdif::*;
+pub use audser::*;
 
 use crate::memory::MemRegion;
 use std::sync::{Arc, Mutex};

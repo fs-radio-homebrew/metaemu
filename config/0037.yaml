@@ -12,6 +12,15 @@ soc:
   model: fs1230
   module: fs2026-5-WB
 
+# Audible path: the iStream2 plays through the die's serial audio port (I2S ->
+# DAC/amplifier outside the emulator). The PCM captured at the MDC DMA goes
+# straight to the host sink (SDL), so `audser` is the whole path. The PT2314 /
+# STA333 pair is present on the bus (legacy profile, unconfirmed board) but is
+# not declared here, so it stays a pure register model and never touches the
+# audio stream. Explicit even though it is the default value.
+audio:
+  output: audser
+
 devices:
   # --- front panel: bit-bang/SPI LCD --------------------------------------
   - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }

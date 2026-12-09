@@ -71,6 +71,11 @@ if [[ -d "$PROJECT_DIR/skin" ]]; then
     cp -r "$PROJECT_DIR/skin/"* "$DIST_DIR/skin/" 2>/dev/null || true
 fi
 
+if [[ -d "$PROJECT_DIR/config" ]]; then
+    mkdir -p "$DIST_DIR/config"
+    cp -r "$PROJECT_DIR/config/"* "$DIST_DIR/config/" 2>/dev/null || true
+fi
+
 echo ""
 echo "=== Build complete ==="
 echo "Binaries:   $BUILD_DIR"

@@ -216,7 +216,7 @@ impl EmulatorApp {
         let audio = if std::env::var_os("METAEMU_NO_AUDIO").is_some() {
             None
         } else {
-            match audio::AudioOut::new(&sdl, cpu.memory.audio.clone()) {
+            match audio::AudioOut::new(&sdl, (*cpu.memory.audio).clone()) {
                 Ok(a) => Some(a),
                 Err(e) => { eprintln!("audio: disabled ({e})"); None }
             }

@@ -9,7 +9,7 @@
 use super::fs1230;
 use super::fs2026_5;
 use super::window;
-use super::{DevCfg, DevKind, HwConfig, ScbDevice, SlaveCfg, Soc};
+use super::{AudioCfg, DevCfg, DevKind, HwConfig, ScbDevice, SlaveCfg, Soc};
 use std::path::Path;
 
 /// Detect the customisation id from a raw flash image.
@@ -106,6 +106,7 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
         soc: Soc { model: fs1230::MODEL.to_string(), module },
         devices,
         declared,
+        audio: AudioCfg::default(),
         dir: None,
     };
     resolve_conflicts(&mut cfg);

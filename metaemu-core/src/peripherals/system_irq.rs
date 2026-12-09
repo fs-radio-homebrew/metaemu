@@ -23,6 +23,8 @@ pub struct SystemIrqController {
     /// Lock-free summary for the CPU hot path (see `IRQ_ST_*`), refreshed on
     /// every state change so the CPU only takes the mutex when needed.
     status: Arc<std::sync::atomic::AtomicU8>,
+    /// Shared audio output bus (connected to host SDL audio)
+    audio: Option<Arc<crate::audio::AudioBus>>,
 }
 
 /// Some enabled IRQ is active (pending or asserted level-sensitive).
@@ -33,6 +35,16 @@ pub const IRQ_ST_SELFTEST: u8 = 2;
 impl SystemIrqController {
     pub fn new() -> Self {
         Self { vector: vec![0; 128], ..Default::default() }
+    }
+
+    /// Get the shared audio output bus (if set)
+    pub fn audio(&self) -> Option<Arc<crate::audio::AudioBus>> {
+        self.audio.clone()
+    }
+
+    /// Set the shared audio output bus
+    pub fn set_audio(&mut self, audio: Arc<crate::audio::AudioBus>) {
+        self.audio = Some(audio);
     }
 
     /// Shared handle to the lock-free status summary.

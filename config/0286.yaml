@@ -15,6 +15,14 @@ soc:
   model: fs1230
   module: fs2026-5-WEB
 
+# Audible path, in signal order: the die's serial audio port feeds the PT2314
+# (input select, volume, tone) and its output the STA333 DDX amplifier. Both
+# models are therefore in the PCM path: what the host sink (SDL) plays follows
+# the volume/mute the firmware programs over I2C. `audser` alone would mean a
+# DAC/amplifier outside the emulator; `none` would discard the PCM.
+audio:
+  output: [pt2314, sta333]
+
 devices:
   # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
   - { kind: front_panel, base: 0x02040000, name: front_panel }

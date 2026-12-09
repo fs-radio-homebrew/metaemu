@@ -831,10 +831,6 @@ impl UsbHost {
                 }
                 self.delay_counter = 50;
             }
-            HostState::DfuManifest => {
-                // DFU manifest phase - wait for device to complete
-                self.delay_counter = 1000;
-            }
             HostState::DfuManifestWaitReset => {
                 // Poll GETSTATUS until device enters dfuMANIFEST (state 7) or dfuMANIFEST_WAIT_RESET (state 8)
                 if self.delay_counter == 0 {
