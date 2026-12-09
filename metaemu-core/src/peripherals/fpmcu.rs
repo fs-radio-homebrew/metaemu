@@ -222,6 +222,18 @@ impl Fpmcu {
                     self.dll = val as u8;
                     return;
                 }
+                // The boot ROM writes its class-12/word-stride log here (the
+                // debug console is UART0; see rom.c debug_uart / uart16550.c).
+                // Echo raw TX to stdout so that log stays visible on this,
+                // the real 0x02043100 model. Opt-in, off by default.
+                if std::env::var_os("METAEMU_DEBUG_UART").is_some() {
+                    let ch = val as u8;
+                    if ch != 0 {
+                        print!("{}", ch as char);
+                        use std::io::{self, Write};
+                        std::io::stdout().flush().ok();
+                    }
+                }
                 self.tx_fifo.push_back(val as u8);
                 self.lsr |= 0x40; // TEMT
                 self.lsr |= 0x20; // THRE

@@ -226,7 +226,7 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
     // Devices used by ROM + stage2 + image A.
     let mut peripherals: Vec<Arc<Mutex<dyn Peripheral>>> = vec![
         Arc::new(Mutex::new(EmuStrap::from_env())),               // 0x03FFF000 boot straps (emulator)
-        Arc::new(Mutex::new(DebugUart::new(0x03F8))),             // DEBUG_UART (emulator, ROM log)
+        Arc::new(Mutex::new(DebugUart::new(0x0204_3100))),       // class-12 UART0 (ROM log)
         Arc::new(Mutex::new(FsbShare(fsb.clone()))),              // 0x02001000 MDC DMA
         Arc::new(Mutex::new(Spi1Master::new(0x0204_3300, spi1_bus.clone()))), // SPI1/SPIM (AT45)
         // SPIM0 (0x02043500, logical IRQ 6 = line 10). The 0286 driver polls +0x28 for idle

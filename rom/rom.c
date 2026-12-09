@@ -7,34 +7,57 @@ typedef unsigned char u8;
  * check value. Seen: 0x8005 (register scripts), 0x8000 (LOAD payloads). */
 #define BLK_MARK 0x8000u
 
-/* DEBUG_UART: Standard 16550 UART at 0x03F8 (COM1).
- * Enabled via METAEMU_DEBUG_UART=1 environment variable. */
-#define DEBUG_UART_BASE 0x03F8u
-#define DEBUG_UART_THR  (DEBUG_UART_BASE + 0x00)
-#define DEBUG_UART_LSR  (DEBUG_UART_BASE + 0x05)
-#define DEBUG_UART_LCR  (DEBUG_UART_BASE + 0x03)
-#define DEBUG_UART_FCR  (DEBUG_UART_BASE + 0x02)
-#define DEBUG_UART_IER  (DEBUG_UART_BASE + 0x01)
-#define DEBUG_UART_DLL  (DEBUG_UART_BASE + 0x00)
-#define DEBUG_UART_DLM  (DEBUG_UART_BASE + 0x01)
+/* DEBUG_UART: the boot console is the class-12 16550 UART0 at 0x02043100
+ * (device table: 20 MHz clock, 115200 baud default). It is accessed with
+ * 32-bit word-stride MMIO (low byte used), mirroring sdk/frontier-silicon/
+ * fs1230/uart/src/uart16550.c. Enabled via METAEMU_DEBUG_UART=1. */
+#define DEBUG_UART_BASE 0x02043100u
+#define DEBUG_UART_THR  (DEBUG_UART_BASE + 0x00)  /* THR (W) / RBR (R) / DLL (DLAB) */
+#define DEBUG_UART_IER  (DEBUG_UART_BASE + 0x04)  /* IER / DLM (DLAB)              */
+#define DEBUG_UART_FCR  (DEBUG_UART_BASE + 0x08)  /* IIR (R) / FCR (W)            */
+#define DEBUG_UART_LCR  (DEBUG_UART_BASE + 0x0C)
+#define DEBUG_UART_MCR  (DEBUG_UART_BASE + 0x10)
+#define DEBUG_UART_LSR  (DEBUG_UART_BASE + 0x14)
+#define DEBUG_UART_MSR  (DEBUG_UART_BASE + 0x18)
+#define DEBUG_UART_SCR  (DEBUG_UART_BASE + 0x1C)
+
+#define DEBUG_UART_CLOCK 20000000u   /* class-12 device-table clock (Hz) */
+#define DEBUG_UART_BAUD  115200u
+
+/* 16550 LSR bits */
+#define DEBUG_UART_LSR_THRE 0x20u   /* transmitter holding register empty */
+
+/* One register only uses its low byte; a no-op helper keeps offsets word-strided. */
+#define DURR(x) ((u32)((x) & 0xFFu))
 
 /* Volatile pointer for MMIO */
 #define REG32(addr) (*(volatile u32*)(addr))
 
 static void debug_uart_init(void)
 {
-	/* 16550 init sequence: disable interrupts, set DLAB, set divisor, 8N1 */
-	REG32(DEBUG_UART_IER) = 0x00;  /* Disable all interrupts */
-	REG32(DEBUG_UART_LCR) = 0x80;  /* DLAB=1 to set divisor */
-	REG32(DEBUG_UART_DLL) = 0x01;  /* Divisor low = 1 (115200 @ 1.8432MHz) */
-	REG32(DEBUG_UART_DLM) = 0x00;  /* Divisor high = 0 */
-	REG32(DEBUG_UART_LCR) = 0x03;  /* 8N1, DLAB=0 */
-	REG32(DEBUG_UART_FCR) = 0x00;  /* FIFO disabled */
+	/* 16550 init (uart16550_init): divisor latch, 8N1, FIFO on, DTR+RTS. */
+	u32 div = (DEBUG_UART_CLOCK + 8u * DEBUG_UART_BAUD) / (16u * DEBUG_UART_BAUD);
+
+	if (div == 0u || div > 0xFFFFu) div = 1u;   /* sanity: never baud-lock */
+	REG32(DEBUG_UART_IER) = 0x00;               /* interrupts off        */
+	REG32(DEBUG_UART_LCR) = 0x80;               /* DLAB                  */
+	REG32(DEBUG_UART_THR) = DURR(div);          /* DLL                   */
+	REG32(DEBUG_UART_IER) = DURR(div >> 8);     /* DLM                   */
+	REG32(DEBUG_UART_LCR) = 0x03;               /* 8N1, DLAB=0           */
+	REG32(DEBUG_UART_FCR) = 0x07;               /* FIFO on, RX/TX reset  */
+	REG32(DEBUG_UART_MCR) = 0x03;               /* DTR + RTS             */
 }
 
 static void debug_uart_putc(char ch)
 {
-	REG32(DEBUG_UART_BASE + 0x00) = (u32)(u8)ch;
+	u32 i;
+	/* 16550: wait for TX-holding-empty before writing. Bound the wait so a
+	 * VUART that never raises THRE cannot hang the boot log; the emulated
+	 * device accepts immediately anyway. (for-loop: gcc miscompiles while) */
+	for (i = 0; i < 64u; i++) {
+		if (REG32(DEBUG_UART_LSR) & DEBUG_UART_LSR_THRE) break;
+	}
+	REG32(DEBUG_UART_THR) = (u32)(u8)ch;
 }
 
 static void debug_uart_puts(const char *s)

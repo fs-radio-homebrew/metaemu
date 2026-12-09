@@ -31,9 +31,12 @@ devices:
   - { kind: emu_strap,      base: 0x03FFF000, name: emu_strap }  # stand-in for the BOOT pins
 
   # --- debug console ------------------------------------------------------
-  # The ROM (see rom/) writes its log here; it is not an FS1230 block, it is the
-  # harness UART, but it belongs to the die's debug port and no product removes it.
-  - { kind: debug_uart,     base: 0x000003F8, name: debug_uart }
+  # On silicon the boot console is the class-12 16550 UART0 at
+  # 0x02043100 (word-stride MMIO, low byte; see sdk fs1230/uart/uart16550.c).
+  # UART0 can also carry real traffic (0286 CD MCU via fpmcu), so instead of
+  # claiming it here each product declares the device for its own window:
+  # 0037 adds `debug_uart` @0x02043100, 0286 uses `fpmcu` @0x02043100 which
+  # already echoes the boot-ROM log.
 
 declared:
   # Block on the die, but every core seen so far reaches the dataflash through

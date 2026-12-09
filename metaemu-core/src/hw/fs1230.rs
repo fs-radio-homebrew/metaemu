@@ -31,7 +31,7 @@ pub const BLOCKS: &[(&str, DevKind, u32, Option<u32>, &[&str], &str)] = &[
     ("usb", DevKind::UsbCi, 0x0200_C000, None, &[], "ChipIdea USB OTG/host controller"),
     ("fsfs", DevKind::Fsfs, 0x0600_0000, None, &[], "flash filesystem window"),
     ("emu_strap", DevKind::EmuStrap, 0x03FF_F000, None, &[], "emulator boot straps (stand-in for the BOOT pins)"),
-    ("debug_uart", DevKind::DebugUart, 0x0000_03F8, None, &[], "debug UART (ROM log)"),
+    ("debug_uart", DevKind::DebugUart, 0x0204_3100, None, &[], "debug UART (class-12 UART0, ROM log)"),
 ];
 
 /// The blocks a bare die exposes, as complete [`DevCfg`] entries.

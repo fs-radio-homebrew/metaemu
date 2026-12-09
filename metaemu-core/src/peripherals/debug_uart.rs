@@ -8,21 +8,24 @@ use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};
 
-/// Standard 16550 UART register offsets (from base)
+/// The debug console is the class-12 16550 UART0 at 0x02043100 (device-table
+/// clock 20 MHz, 115200 baud default). It is accessed with **32-bit word-stride
+/// MMIO (low byte used)**, mirroring sdk/frontier-silicon/fs1230/uart/src/
+/// uart16550.c and the ram_0286 Fpmcu (CD-MCU) model of the same device.
 mod reg_du {
-    pub const RBR: u32 = 0x00; // Receiver Buffer Register (read)
-    pub const THR: u32 = 0x00; // Transmitter Holding Register (write)
-    pub const IER: u32 = 0x01; // Interrupt Enable Register
-    pub const IIR: u32 = 0x02; // Interrupt Identification Register (read)
-    pub const FCR: u32 = 0x02; // FIFO Control Register (write)
-    pub const LCR: u32 = 0x03; // Line Control Register
-    pub const MCR: u32 = 0x04; // Modem Control Register
-    pub const LSR: u32 = 0x05; // Line Status Register
-    pub const MSR: u32 = 0x06; // Modem Status Register
-    pub const SCR: u32 = 0x07; // Scratch Register
-    pub const DLL: u32 = 0x00; // Divisor Latch Low (when LCR[7]=1)
-    pub const DLM: u32 = 0x01; // Divisor Latch High (when LCR[7]=1)
+    pub const THR_RBR: u32 = 0x00; // THR (W) / RBR (R) / DLL when DLAB
+    pub const IER:      u32 = 0x04; // IER            / DLM when DLAB
+    pub const IIR_FCR:  u32 = 0x08; // IIR (R) / FCR (W)
+    pub const LCR:      u32 = 0x0C; // Line Control Register
+    pub const MCR:      u32 = 0x10; // Modem Control Register
+    pub const LSR:      u32 = 0x14; // Line Status Register
+    pub const MSR:      u32 = 0x18; // Modem Status Register
+    pub const SCR:      u32 = 0x1C; // Scratch Register
 }
+
+/// Class-12 device-table clock and default baud (same as uart16550.h).
+pub const UART16550_CLOCK_HZ: u32 = 20_000_000;
+
 
 /// Line Status Register (LSR) bits
 mod lsr_d {
@@ -150,110 +153,54 @@ impl DebugUart {
 
 impl Peripheral for DebugUart {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
-        let offset = addr - self.base;
         if !self.enabled {
             return Ok(0);
         }
-        
-        let val = match (addr - self.base) {
-            0x00 => {
-                // RBR - Reading clears DR bit
-                let val = self.rbr as u32;
-                self.lsr &= !0x01; // Clear DR
-                val as u32
-            }
-            0x01 => self.ier as u32,
-            0x02 => self.iir as u32,
-            0x02 => self.fcr as u32, // Same offset as IIR
-            0x03 => self.lcr as u32,
-            0x04 => self.mcr as u32,
-            0x05 => {
-                /* LSR: bit 5 (THRE) always set = transmitter ready */
-                (self.lsr | 0x20) as u32
-            }
-            0x06 => self.msr as u32,
-            0x07 => self.scr as u32,
-            0x00 => {
-                if self.lcr & 0x80 != 0 {
-                    self.dll as u32
-                } else {
-                    self.rbr as u32
-                }
-            }
-            0x01 => {
-                if self.lcr & 0x80 != 0 {
-                    self.dlm as u32
-                } else {
-                    self.ier as u32
-                }
-            }
+        let off = addr - self.base;
+        // DLAB (LCR[7]) redirects the two DLM/DLL registers.
+        let dlab = self.lcr & 0x80 != 0;
+        let val: u32 = match off {
+            reg_du::THR_RBR => if dlab { self.dll as u32 } else {
+                self.lsr &= !lsr_d::DR;
+                self.rbr as u32
+            },
+            reg_du::IER => if dlab { self.dlm as u32 } else { self.ier as u32 },
+            reg_du::IIR_FCR => self.iir as u32,
+            reg_du::LCR => self.lcr as u32,
+            reg_du::MCR => self.mcr as u32,
+            reg_du::LSR => (self.lsr | 0x20) as u32, // THRE always set
+            reg_du::MSR => self.msr as u32,
+            reg_du::SCR => self.scr as u32,
             _ => 0,
         };
-        
         if trace_mmio() {
-            eprintln!("[DEBUG_UART] R {:#x} -> {:#04x}", addr, val);
+            eprintln!("[DEBUG_UART] R +{:#04x} -> {:#04x}", off, val);
         }
-        Ok(val as u32)
+        Ok(val)
     }
     
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
-        let _offset = addr - self.base;
         if !self.enabled {
             return Ok(());
         }
-        
+        let off = addr - self.base;
         if trace_mmio() {
-            eprintln!("[DEBUG_UART] W {:#x} <- {:#04x}", addr, val);
+            eprintln!("[DEBUG_UART] W +{:#04x} <- {:#04x}", off, val);
         }
-        
-        let offset = addr - self.base;
-        match offset {
-            0x00 => { // THR (when LCR[7]=0)
-                if self.lcr & 0x80 == 0 {
-                    let ch = (val & 0xFF) as u8;
-                    if ch != 0 {
-                        print!("{}", ch as char);
-                        use std::io::{self, Write};
-                        std::io::stdout().flush().ok();
-                    }
-                    self.thr = ch;
-                }
-            }
-            0x01 => { // IER
-                if self.lcr & 0x80 == 0 {
-                    self.ier = (val & 0x0F) as u8;
-                }
-            }
-            0x02 => { // FCR
-                self.fcr = (val & 0xCF) as u8;
-            }
-            0x03 => { // LCR
-                self.lcr = (val & 0xFF) as u8;
-            }
-            0x04 => { // MCR
-                self.mcr = (val & 0x1F) as u8;
-            }
-            0x07 => { // SCR
-                self.scr = (val & 0xFF) as u8;
-            }
-            0x00 => { // DLL (when DLAB=1)
-                if self.lcr & 0x80 != 0 {
-                    self.dll = (val & 0xFF) as u8;
-                } else {
-                    // Writing to THR when DLAB=0
-                    let ch = (val & 0xFF) as u8;
-                    if ch != 0 {
-                        print!("{}", ch as char);
-                        use std::io::{self, Write};
-                        std::io::stdout().flush().ok();
-                    }
-                }
-            }
-            0x01 => { // DLM (when DLAB=1)
-                if self.lcr & 0x80 != 0 {
-                    self.dlm = (val & 0xFF) as u8;
-                }
-            }
+        let dlab = self.lcr & 0x80 != 0;
+        match off {
+            reg_du::THR_RBR => if dlab { self.dll = (val & 0xFF) as u8 } else {
+                self.thr = (val & 0xFF) as u8;
+                self.put_char(self.thr);
+            },
+            reg_du::IER => if dlab { self.dlm = (val & 0xFF) as u8 } else {
+                self.ier = (val & 0x0F) as u8;
+            },
+            reg_du::IIR_FCR => self.fcr = (val & 0xCF) as u8, // FIFO control
+            reg_du::LCR => self.lcr = (val & 0xFF) as u8,
+            reg_du::MCR => self.mcr = (val & 0x1F) as u8,
+            reg_du::MSR => self.msr = (val & 0xFF) as u8,
+            reg_du::SCR => self.scr = (val & 0xFF) as u8,
             _ => {}
         }
         Ok(())
@@ -267,3 +214,47 @@ impl Peripheral for DebugUart {
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { Vec::new() }
     fn dma_complete(&mut self, _job: &crate::peripherals::DmaJob) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reg_du::*;
+
+    #[test]
+    fn word_stride_dlab_init_matches_uart16550() {
+        // Mirror uart16550_init(): IER=0, LCR=0x80, DLL=11 (20MHz/115200),
+        // DLM=0, LCR=0x03, FCR=0x07, MCR=0x03 -- all 32-bit word-stride.
+        let mut u = DebugUart::new(0x02043100);
+        u.enabled = true;
+
+        u.write32(u.base + IER, 0).unwrap();
+        u.write32(u.base + LCR, 0x80).unwrap();
+        // 20 MHz / (16 * 115200) rounds to 11.
+        let div = (UART16550_CLOCK_HZ + 8u32 * 115200) / (16u32 * 115200);
+        u.write32(u.base + THR_RBR, div).unwrap();
+        u.write32(u.base + IER, div >> 8).unwrap();
+        u.write32(u.base + LCR, 0x03).unwrap();
+        u.write32(u.base + IIR_FCR, 0x07).unwrap();
+        u.write32(u.base + MCR, 0x03).unwrap();
+
+        assert_eq!(div, 11, "class-12 divisor for 20MHz @ 115200");
+        assert_eq!(u.dll, 11);
+        assert_eq!(u.dlm, 0);
+        assert_eq!(u.lcr, 0x03);
+        assert_eq!(u.fcr, 0x07);
+        assert_eq!(u.mcr, 0x03);
+
+        // LSR reads back THRE (0x20) set; the rest of the map is word-stride.
+        let lsr = u.read32(u.base + LSR).unwrap();
+        assert_ne!(lsr & 0x20, 0);
+
+        // DLAB restores DLL reads; still 0x0B, proving the +0x00/+0x04 latches.
+        u.write32(u.base + LCR, 0x80).unwrap();
+        assert_eq!(u.read32(u.base + THR_RBR).unwrap(), 11);
+        assert_eq!(u.read32(u.base + IER).unwrap(), 0);
+        // 8N1 again.
+        u.write32(u.base + LCR, 0x03).unwrap();
+        assert_eq!(u.read32(u.base + LCR).unwrap(), 0x03);
+    }
+}
+

@@ -7,16 +7,29 @@
 //!
 //! Register use observed in the driver (offsets from the base):
 //!   +0x00 control (bit0 enable, bits 1-2 mode, 0x20/0x40 set during setup)
-//!   +0x10 RX data (popped by the handler while +0x78 & 0xFF != 0)
-//!   +0x14/+0x18 clock dividers, +0x38 byte count - 1, +0x3C slave address
+//!   +0x04 slave address, [9:0], **7-bit** (firmware stores `addr8 >> 1`)
+//!   +0x10 RX data (popped by the handler while +0x78 & 0xFF != 0), TX byte
+//!   +0x14/+0x18 clock dividers (FUN_8003b29c), +0x38/+0x3C clock setup
 //!   +0x2C interrupt status, +0x30 interrupt enable (16 bit)
 //!   +0x44..+0x68 per-source registers read by the handler for status bits
 //!                0,1,3,5,6,7,8,9,10,11 (modelled as clear-on-read)
 //!   +0x6C bit0 start / flush, +0x70 bit0 busy, +0x78 RX FIFO level
-//! Model: a 0->1 edge of +0x6C bit0 (or mask bit 0x200 with start armed)
-//! completes the transfer at once, routing the TX data to the addressed
-//! I2C slave, and raising status bit 0x200.
+//!   +0x38 byte count - 1, +0x3C slave address (8-bit, low byte)
+//! Model: the data bytes are pushed to +0x10 one at a time by the firmware
+//! ISR (FUN_8003af28), pulling from a software buffer. A start / chained start
+//! (0->1 of +0x6C bit0, or arming mask bit 0x200 with start armed) only *arms*
+//! a transfer; the bytes then arrive via +0x10 and delivery to the addressed
+//! slave happens once [pending_count] (from +0x38) bytes have been fed,
+//! raising status bit 0x200. A +0x6C flush drop also delivers anything pending.
 //! METAEMU_TRACE_SCB=1 logs every access.
+//!
+//! Slave address (disasm, not runtime guess): the 0286 HAL (FUN_8003b34c /
+//! FUN_8003b3a4) programs the slave in +0x3C (8-bit, low byte) and the 7-bit
+//! form in +0x08; the older FUN_8003b4b0 address setter stores the **7-bit**
+//! address in +0x04 (`regs[1] = regs[1] & ~0x3FF | addr7`). All are accepted.
+//! FUN_8003b29c programs the clock dividers in +0x14/+0x18 and clears the
+//! control bits [2:1]. The config file still lists slaves with their 8-bit
+//! addresses, so the lookup accepts both forms.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -49,6 +62,8 @@ trait I2cSlave: Send + Sync {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, String>;
     #[allow(dead_code)]
     fn name(&self) -> &str;
+    /// Downcast helper for introspection (tests / debug).
+    fn as_any(&self) -> &dyn std::any::Any;
 }
 
 /// PT2314/TDA7313-style Audio Processor at 0x88 (SCB1)
@@ -98,6 +113,7 @@ impl I2cSlave for Pt2314 {
     fn write(&mut self, data: &[u8]) -> Result<(), String> { for &b in data { self.parse_cmd(b); } Ok(()) }
     fn read(&mut self, _buf: &mut [u8]) -> Result<usize, String> { Ok(0) } // write-only
     fn name(&self) -> &str { "PT2314" }
+    fn as_any(&self) -> &dyn std::any::Any { self }
 }
 
 /// STA333-class DDX Amplifier at 0x38 (SCB1)
@@ -154,6 +170,7 @@ impl I2cSlave for Sta333 {
         if (reg as usize) < self.regs.len() { buf[0] = self.regs[reg as usize]; Ok(1) } else { Ok(0) }
     }
     fn name(&self) -> &str { "STA333" }
+    fn as_any(&self) -> &dyn std::any::Any { self }
 }
 
 /// Awinic AW9523 GPIO Expander / LED Driver at 0xB0 (7-bit 0x58) on SCB2
@@ -249,6 +266,7 @@ impl I2cSlave for Aw9523 {
         } else { Ok(0) }
     }
     fn name(&self) -> &str { "AW9523" }
+    fn as_any(&self) -> &dyn std::any::Any { self }
 }
 
 impl Aw9523 {
@@ -285,8 +303,13 @@ pub struct Scb {
     /// written since the last start). The driver writes the slave address
     /// to +0x3C and byte count to +0x38, then triggers via +0x6C.
     tx_buffer: Vec<u8>,
-    /// Currently addressed slave (from +0x3C).
+    /// Currently addressed slave (7-bit, from +0x04/+0x08; +0x3C fallback).
     current_slave_addr: u8,
+    /// True once a transfer has been armed (+0x6C start / mask bit 0x200) but
+    /// the TX bytes have not yet all arrived via +0x10.
+    armed: bool,
+    /// Expected number of TX bytes (register +0x38 holds count - 1).
+    pending_count: usize,
 }
 
 impl Scb {
@@ -308,7 +331,8 @@ impl Scb {
         }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
-               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0 }
+               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
+               armed: false, pending_count: 0 }
     }
 
     /// Port with exactly the slaves the board declares.
@@ -332,7 +356,8 @@ impl Scb {
         }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
-               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0 }
+               slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
+               armed: false, pending_count: 0 }
     }
 
     fn update_irq(&self) {
@@ -346,22 +371,72 @@ impl Scb {
                          0x58 => 7, 0x5C => 8, 0x60 => 9, 0x64 => 10, 0x68 => 11, _ => return None })
     }
 
-    /// Execute an I2C transfer to the currently addressed slave.
-    /// The TX buffer contains the data bytes (first byte typically register address).
+    /// Address the current transfer targets: the 0286 HAL writes the 7-bit
+    /// address in +0x08 (FUN_8003b3a4) or +0x04 (older FUN_8003b4b0); the
+    /// 8-bit form goes in +0x3C. Try the 7-bit registers first, then +0x3C.
+    fn slave_addr(&self) -> u8 {
+        for off in [0x04, 0x08] {
+            let a7 = (self.regs[off / 4] & 0x3FF) as u8;
+            if a7 != 0 { return a7; }
+        }
+        (self.regs[0x3C / 4] & 0xFF) as u8
+    }
+
+    /// Resolve the register key: the config lists 8-bit addresses, +0x04 is
+    /// 7-bit, so try the shifted form first and then the raw value.
+    fn slave_key(&self, addr: u8) -> Option<u8> {
+        if self.slaves.contains_key(&addr) { return Some(addr); }
+        let a8 = addr << 1;
+        if self.slaves.contains_key(&a8) { return Some(a8); }
+        let a8 = addr >> 1;
+        if self.slaves.contains_key(&a8) { return Some(a8); }
+        None
+    }
+
+    /// Execute (deliver) the currently buffered I2C write to the addressed
+    /// slave and raise the DONE status bit. If no bytes have been fed to +0x10
+    /// and no transfer is armed, this is a no-op (e.g. pure-RX slave mode on
+    /// SCB0 where an external master talks to us).
     fn execute_transfer(&mut self) {
+        if self.tx_buffer.is_empty() && !self.armed {
+            return;
+        }
+        self.armed = false;
         let addr = self.current_slave_addr;
         let data = std::mem::take(&mut self.tx_buffer);
-        if self.trace {
-            eprintln!("[SCB@{:#010x}] I2C write to {:#04x}: {:02x?}", self.base, addr, data);
-        }
-        if let Some(slave) = self.slaves.get_mut(&addr) {
-            let _ = slave.write(&data);
-            // For reads, the slave would populate RX FIFO; not modelled yet.
-        } else if self.trace {
-            eprintln!("[SCB@{:#010x}] No slave at address {:#04x}", self.base, addr);
+        if !data.is_empty() {
+            if self.trace {
+                eprintln!("[SCB@{:#010x}] I2C write to {:#04x} (7-bit): {:02x?}", self.base, addr, data);
+            }
+            match self.slave_key(addr) {
+                Some(key) => {
+                    if let Some(slave) = self.slaves.get_mut(&key) {
+                        let _ = slave.write(&data);
+                    }
+                }
+                None => {
+                    if self.trace {
+                        eprintln!("[SCB@{:#010x}] No slave at address {:#04x} (7-bit)", self.base, addr);
+                    }
+                }
+            }
         }
         self.status |= ST_DONE;
         self.update_irq();
+    }
+
+    /// Begin a master transfer: latch the target slave and byte count from the
+    /// registers (+0x04/+0x08/+0x3C address, +0x38 count - 1) and start a fresh
+    /// TX buffer. The data bytes are subsequently pushed to +0x10 by the ISR, so
+    /// actual delivery is deferred to [Self::execute_transfer].
+    fn arm_transfer(&mut self) {
+        self.armed = true;
+        self.current_slave_addr = self.slave_addr();
+        self.pending_count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
+        self.tx_buffer.clear();
+        if self.trace {
+            eprintln!("[SCB] arm: addr={:#04x} count={}", self.current_slave_addr, self.pending_count);
+        }
     }
 }
 
@@ -390,35 +465,30 @@ impl Peripheral for Scb {
         if let Some(r) = self.regs.get_mut(off as usize / 4) { *r = val; }
         match off {
             0x2C => self.status &= !val, // write-1-to-clear
-            // Mask bit 0x200 edge with start armed (+0x6C bit0 = 1)
-            0x30 if old & ST_DONE == 0 && val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 => {
-                // Capture the slave address and byte count for the transfer
-                self.current_slave_addr = (self.regs[0x3C / 4] & 0xFF) as u8;
-                let count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
-                if self.trace {
-                    eprintln!("[SCB] start (mask): addr={:#04x} count={}", self.current_slave_addr, count);
-                }
-                self.execute_transfer();
+            // Arming the DONE (0x200) mask with the start armed (+0x6C bit0)
+            // begins a (fresh or chained) master transfer. Delivery is deferred
+            // until the bytes arrive via +0x10.
+            0x30 if val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 => {
+                self.arm_transfer();
             }
             0x6C => {
                 if old & 1 == 0 && val & 1 != 0 {
-                    // Start: capture slave address and execute
-                    self.current_slave_addr = (self.regs[0x3C / 4] & 0xFF) as u8;
-                    let count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
-                    if self.trace {
-                        eprintln!("[SCB] start: ctrl={:#x} count={} addr={:#x}",
-                            self.regs[0], count, self.current_slave_addr);
-                    }
-                    self.execute_transfer();
+                    // Start: latch slave address / byte count, expect +0x10 bytes
+                    self.arm_transfer();
                 } else if val & 1 == 0 {
                     self.status = 0; // end of a flush
                     self.rx.clear();
-                    self.tx_buffer.clear();
+                    // deliver anything still pending, then raise DONE again
+                    self.execute_transfer();
                 }
             }
-            // TX data register - firmware writes bytes here before starting transfer
+            // TX data register: the ISR (FUN_8003af28) feeds the buffer bytes here
+            // one at a time. Deliver once the expected count has been reached.
             0x10 => {
                 self.tx_buffer.push(val as u8);
+                if self.armed && self.pending_count > 0 && self.tx_buffer.len() >= self.pending_count {
+                    self.execute_transfer();
+                }
             }
             _ => {}
         }
@@ -431,4 +501,62 @@ impl Peripheral for Scb {
     fn size(&self) -> u32 { 0x100 }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn irq() -> Arc<Mutex<SystemIrqController>> {
+        Arc::new(Mutex::new(SystemIrqController::new()))
+    }
+
+    fn addr_bytes(scb: &mut Scb, val: u32) {
+        scb.write32(scb.base + 0x3C, val).unwrap();
+    }
+
+    #[test]
+    fn deferred_tx_delivers_bytes_to_7bit_slave() {
+        // SCB1 bus with a PT2314 at 8-bit 0x88 (7-bit 0x44).
+        let irq = irq();
+        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x88, ScbSlave::Pt2314)]);
+
+        // Slave address written 7-bit (0x44 for the 0x88 device) into +0x04.
+        scb.write32(scb.base + 0x04, 0x44).unwrap();
+        // Byte count - 1 = 0, so a single TX byte.
+        scb.write32(scb.base + 0x38, 0).unwrap();
+        // Start: +0x6C bit0 0->1 arms the transfer (delivery deferred).
+        scb.write32(scb.base + 0x6C, 1).unwrap();
+        assert_eq!(scb.status & ST_DONE, 0, "must not complete before TX data arrives");
+
+        // ISR (FUN_8003af28) feeds the single TX byte to +0x10: 00vvvvvv
+        // volume command with value 0x14 (20).
+        scb.write32(scb.base + 0x10, 0x14).unwrap();
+
+        // Expected count (1) reached -> delivered to the 0x88 slave + DONE.
+        assert_ne!(scb.status & ST_DONE, 0, "transfer must complete after all TX bytes");
+        let pt = scb.slaves.get(&0x88).unwrap().as_any().downcast_ref::<Pt2314>().unwrap();
+        assert_eq!(pt.volume, 0x14, "TX data must reach the addressed slave");
+    }
+
+    #[test]
+    fn deferred_tx_flush_delivers_pending_bytes() {
+        let irq = irq();
+        let mut scb = Scb::with_devices(SCB1_BASE, irq.clone(), SCB1_IRQ, &[(0x38, ScbSlave::Sta333)]);
+        // 8-bit address via +0x3C (STA333 = 0x38); count - 1 = 3 -> 4 bytes.
+        addr_bytes(&mut scb, 0x38);
+        scb.write32(scb.base + 0x38, 3).unwrap();
+        // Start via the mask-0x200 trigger (+0x30) with +0x6C already armed.
+        scb.write32(scb.base + 0x6C, 1).unwrap();
+        scb.write32(scb.base + 0x30, 0x200).unwrap();
+        // Only 2 of the 4 bytes arrive -> not done yet.
+        scb.write32(scb.base + 0x10, 0x00).unwrap();
+        scb.write32(scb.base + 0x10, 0x63).unwrap();
+        assert_eq!(scb.status & ST_DONE, 0);
+        // +0x6C flush drop delivers the pending pair.
+        scb.write32(scb.base + 0x6C, 0).unwrap();
+        assert_ne!(scb.status & ST_DONE, 0);
+        let st = scb.slaves.get(&0x38).unwrap().as_any().downcast_ref::<Sta333>().unwrap();
+        assert_eq!(st.regs[0x00], 0x63, "flushed bytes must reach the slave");
+    }
 }
