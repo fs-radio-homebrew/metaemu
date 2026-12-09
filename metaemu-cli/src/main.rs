@@ -459,7 +459,9 @@ fn prepare_hw(
 
     let (path, cfg) = if autodetect {
         let core = metaemu_core::hwdetect::extract_core(&raw).map(|(_, c)| c);
-        let cfg = hw::autodetect::detect(&raw, core.as_deref());
+        let mut cfg = hw::autodetect::detect(&raw, core.as_deref());
+        // Keep only what the die and module layers do not already provide.
+        hw::autodetect::prune(&mut cfg, std::path::Path::new("."));
         // Never touch config/<id>.yaml: hand-written hardware files win. The
         // suggestion lands next to it and the user decides whether to adopt it
         // (`--hw config/<id>_autodetect.yaml` to try it as-is).

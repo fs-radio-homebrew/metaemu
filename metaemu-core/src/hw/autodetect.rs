@@ -10,6 +10,7 @@ use super::fs1230;
 use super::fs2026_5;
 use super::window;
 use super::{DevCfg, DevKind, HwConfig, ScbDevice, SlaveCfg, Soc};
+use std::path::Path;
 
 /// Detect the customisation id from a raw flash image.
 pub fn detect_id(flash: &[u8]) -> Option<String> {
@@ -109,6 +110,52 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
     };
     resolve_conflicts(&mut cfg);
     cfg
+}
+
+/// Drop the delta entries that the die and module layers already provide, so the
+/// suggestion contains only what makes this product different. The file stays
+/// complete because `soc.model` / `soc.module` pull the rest in.
+///
+/// `dir` is the directory holding `config/` (the layers are looked up there).
+pub fn prune(cfg: &mut HwConfig, dir: &Path) {
+    cfg.dir = Some(dir.to_path_buf());
+    let layers = match super::layer_plan(cfg) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[HW] autodetect: cannot resolve the layers ({})", e);
+            return;
+        }
+    };
+    let mut kept: Vec<DevCfg> = Vec::new();
+    for d in &cfg.devices {
+        match layers.iter().find(|l| l.base == d.base) {
+            Some(l) if covered_by(d, l) => {
+                eprintln!(
+                    "[HW] autodetect: {} 0x{:08X} already in {} / {}",
+                    d.kind.label(),
+                    d.base,
+                    cfg.soc.model,
+                    cfg.soc.module
+                );
+            }
+            _ => kept.push(d.clone()),
+        }
+    }
+    cfg.devices = kept;
+}
+
+/// True when every field the delta sets is already what the layer provides.
+fn covered_by(delta: &DevCfg, layer: &DevCfg) -> bool {
+    if delta.kind != layer.kind {
+        return false;
+    }
+    delta.flags.iter().all(|f| layer.flags.contains(f))
+        && delta.slaves.iter().all(|s| {
+            layer.slaves.iter().any(|l| l.addr == s.addr && std::mem::discriminant(&l.dev) == std::mem::discriminant(&s.dev))
+        })
+        && delta.irq.map(|i| Some(i) == layer.irq).unwrap_or(true)
+        && delta.name.as_ref().map(|n| Some(n) == layer.name.as_ref()).unwrap_or(true)
+        && (delta.args.is_empty() || delta.args == layer.args)
 }
 
 /// Keep the earlier device of every un-nested address clash and drop the later
