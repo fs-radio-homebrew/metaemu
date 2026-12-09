@@ -1,0 +1,7 @@
+# config/fs2026-5-WE.yaml — FS2026-5 module: Wi-Fi + Ethernet
+#
+# Mirrors sdk/config/variant-FS2026-5-WE.mk.
+
+id: fs2026-5-WE
+description: FS2026-5 module, Wi-Fi + Ethernet
+uses: [fs2026-5-W, fs2026-5-E]

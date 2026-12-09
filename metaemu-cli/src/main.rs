@@ -460,9 +460,20 @@ fn prepare_hw(
     let (path, cfg) = if autodetect {
         let core = metaemu_core::hwdetect::extract_core(&raw).map(|(_, c)| c);
         let cfg = hw::autodetect::detect(&raw, core.as_deref());
-        let path = hw::config_path(std::path::Path::new("."), &cfg.id);
+        // Never touch config/<id>.yaml: hand-written hardware files win. The
+        // suggestion lands next to it and the user decides whether to adopt it
+        // (`--hw config/<id>_autodetect.yaml` to try it as-is).
+        let path = hw::autodetect_path(std::path::Path::new("."), &cfg.id);
+        if path.exists() {
+            println!("[HW] overwriting the previous suggestion {}", path.display());
+        }
         hw::save(&cfg, &path)?;
-        println!("[HW] autodetected {} -> {}", cfg.id, path.display());
+        println!(
+            "[HW] autodetected {} -> {} (suggestion only; config/{}.yaml is untouched)",
+            cfg.id,
+            path.display(),
+            cfg.id
+        );
         for c in hw::autodetect::conflicts(&cfg) {
             println!("[HW] unresolved conflict: {}", c);
         }

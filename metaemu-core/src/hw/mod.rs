@@ -1,20 +1,35 @@
 //! Data-driven hardware description (`config/<id>.yaml`).
 //!
-//! Instead of a Rust function per core, a product is described by a YAML file
-//! that names the two Frontier Silicon parts (`soc.chorus` = FS1230 "Chorus 3"
-//! die, `soc.venice65` = FS2026-5 companion) and the OEM board devices. The
-//! SoC modules own the *standard* block set of the silicon; the product file
-//! only says which blocks are populated, where, and what the OEM added.
+//! Hardware is described in three layers, each an explicit list of MMIO
+//! windows:
 //!
-//! Address ownership is explicit: every device in the final plan claims a
-//! window, and overlapping windows are a hard error unless one window is
-//! nested inside another (region lookup picks the deepest base, so the ADC at
-//! 0x02047000 legitimately lives inside the 0x10000-byte front-panel window).
+//! ```text
+//! config/fs1230.yaml          the die (META122 + on-chip blocks)
+//! config/fs2026-5-<letters>.yaml  the module: W/E/B/F features, `uses:` composes
+//! config/<nnnn>.yaml          one product: only its own delta (board + OEM)
+//! ```
+//!
+//! Layers are merged **by address**: a later layer may amend an earlier entry
+//! (add flags, irq, I2C slaves, rename it) but two different models can never
+//! claim the same window. Every product therefore only lists what makes it
+//! different, while the full inventory is still spelled out — in the layer
+//! files, which are the single place where silicon knowledge lives.
+//!
+//! Blocks the emulator cannot model yet are named in `declared`, so nothing
+//! silently disappears from the map.
+//!
+//! Address ownership is checked: two devices overlapping is a hard error unless
+//! one window is fully nested inside the other (the region lookup picks the
+//! deepest base, so the ADC at 0x02047000 legitimately lives inside the
+//! 0x10000-byte front-panel window).
+//!
+//! The Rust side keeps only the *silicon catalogues* ([`fs1230::BLOCKS`],
+//! [`fs2026_5::VARIANTS`]), used by `--autodetect-hw`, the consistency checks
+//! and the docs.
 
 pub mod autodetect;
-pub mod board;
-pub mod chorus;
-pub mod venice65;
+pub mod fs1230;
+pub mod fs2026_5;
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -34,55 +49,104 @@ use crate::peripherals::*;
 pub struct HwConfig {
     /// Firmware customisation id ("0286"), also the file stem.
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub product: String,
-    #[serde(default)]
     pub soc: Soc,
+    /// This product's own delta: the board and OEM devices on top of the die
+    /// and module layers. Entries whose `base` matches a layer device amend it.
     #[serde(default)]
-    pub board: board::Board,
-    /// Extra devices, appended after SoC + board plans.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DevCfg>,
+    /// Silicon features this product has that the emulator does not model yet
+    /// (kept so the file stays a complete inventory).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared: Vec<String>,
+    /// Directory the file was read from; layer files are searched next to it.
+    #[serde(skip)]
+    pub dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+/// Which Frontier Silicon parts the product is built from.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Soc {
-    /// FS1230 "Chorus 3" die (META122 core + its on-chip blocks).
+    /// Die: META core + on-chip blocks. Only `fs1230` (Chorus 3) is modelled.
+    #[serde(default = "default_model")]
+    pub model: String,
+    /// Product module: `fs2026-5-<letters>` with W=Wi-Fi, E=Ethernet,
+    /// B=DAB (implies FM), F=FM. See [`fs2026_5::VARIANTS`].
     #[serde(default)]
-    pub chorus: Option<chorus::Chorus>,
-    /// FS2026-5 product variants (tuners, USB, WiFi, Ethernet, Bluetooth).
+    pub module: String,
+}
+
+fn default_model() -> String {
+    fs1230::MODEL.to_string()
+}
+
+impl Default for Soc {
+    fn default() -> Self {
+        Self { model: default_model(), module: String::new() }
+    }
+}
+
+/// A layer file: the die catalogue (`fs1230.yaml`) or a module composition
+/// (`fs2026-5-WEB.yaml`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Layer {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Layers this one is built from — `fs2026-5-WEB.yaml` uses `W` and `E`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// MMIO windows this layer owns or amends.
     #[serde(default)]
-    pub venice65: Option<venice65::Venice65>,
+    pub devices: Vec<DevCfg>,
+    /// Silicon features the layer has but the emulator cannot model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared: Vec<String>,
+}
+
+impl Layer {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow!("cannot read layer {}: {}", path.display(), e))?;
+        serde_yaml_ng::from_str(&text).map_err(|e| anyhow!("{}: {}", path.display(), e))
+    }
 }
 
 /// Serialize a 32-bit address as `0x%08X`, and accept ints or hex strings.
 pub(crate) mod hex32 {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
 
     pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&format!("0x{:08X}", v))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Num(u32),
-            Str(String),
-        }
-        match Repr::deserialize(d)? {
-            Repr::Num(n) => Ok(n),
-            Repr::Str(s) => {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = u32;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a u32, or a hex string such as 0x02040000")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u32, E> {
+                u32::try_from(v).map_err(|_| E::custom("address does not fit in 32 bits"))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<u32, E> {
+                u32::try_from(v).map_err(|_| E::custom("address does not fit in 32 bits"))
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<u32, E> {
                 let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
-                u32::from_str_radix(t, 16).map_err(serde::de::Error::custom)
+                u32::from_str_radix(t, 16).map_err(|e| E::custom(format!("bad address '{}': {}", s, e)))
             }
         }
+        d.deserialize_any(V)
     }
 }
 
 /// Same, but formatted as an 8-bit value (`0x88` for an I2C address).
 pub(crate) mod hex8 {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&format!("0x{:02X}", v))
@@ -102,22 +166,21 @@ pub struct DevCfg {
     /// Interrupt line where the model takes one (logical IRQ + 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub irq: Option<u32>,
-    /// Display name override (used by FSB ports, which take it as `&'static str`).
+    /// Display name (FSB ports take it as `&'static str`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Positional numeric arguments, meaning per `kind`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<u32>,
-    /// String options, meaning per `kind` (e.g. `at45`, `sd8782`).
+    /// String options, meaning per `kind` (`at45`, `ksz`, `sd8782`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
-    /// I2C slaves on an SCB port (board layer).
+    /// I2C devices behind an SCB port.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slaves: Vec<SlaveCfg>,
 }
 
-/// One I2C device behind an SCB port. Which devices exist is an OEM choice,
-/// not a property of the die.
+/// One I2C device behind an SCB port.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScbDevice {
@@ -163,6 +226,10 @@ impl DevCfg {
         self.name = Some(name.to_string());
         self
     }
+    pub fn with_slaves(mut self, slaves: &[(u32, ScbDevice)]) -> Self {
+        self.slaves = slaves.iter().map(|&(addr, dev)| SlaveCfg { addr, dev }).collect();
+        self
+    }
     pub fn arg(&self, i: usize, default: u32) -> u32 {
         self.args.get(i).copied().unwrap_or(default)
     }
@@ -196,7 +263,7 @@ pub enum DevKind {
     FunctionTable,
     MeosThreadControl,
     SchedulerKick,
-    // --- OEM board ---
+    // --- product / board ---
     FrontPanel,
     LcdPanel,
     DisplayCtrl,
@@ -242,14 +309,21 @@ impl DevKind {
 pub fn load(path: &Path) -> Result<HwConfig> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| anyhow!("cannot read hardware config {}: {}", path.display(), e))?;
-    let cfg: HwConfig = serde_yaml_ng::from_str(&text)
+    let mut cfg: HwConfig = serde_yaml_ng::from_str(&text)
         .map_err(|e| anyhow!("{}: {}", path.display(), e))?;
+    cfg.dir = path.parent().map(|p| p.to_path_buf());
     Ok(cfg)
 }
 
 /// `config/<id>.yaml` next to the `metaemu/` workspace root.
 pub fn config_path(dir: &Path, id: &str) -> PathBuf {
     dir.join("config").join(format!("{}.yaml", id))
+}
+
+/// Path of the `--autodetect-hw` suggestion: `config/<id>_autodetect.yaml`, so
+/// it never collides with (or overwrites) the hand-written `config/<id>.yaml`.
+pub fn autodetect_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join("config").join(format!("{}_autodetect.yaml", id))
 }
 
 /// Look for the hardware config of customisation `core_id`.
@@ -305,6 +379,212 @@ pub fn resolve(core_id: u32) -> Option<(PathBuf, HwConfig)> {
 }
 
 // ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+/// Check that the declared silicon identity matches the device list: the die
+/// must be known and the FS2026-5 module's feature letters must be backed by
+/// the devices that implement them (Wi-Fi → SDIO with `sd8782`, Ethernet →
+/// SPI master with `ksz`).
+pub fn validate(cfg: &HwConfig) -> Result<()> {
+    if cfg.soc.model != fs1230::MODEL {
+        bail!(
+            "soc.model '{}' is not modelled (supported: {})",
+            cfg.soc.model,
+            fs1230::MODEL
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Layers
+// ---------------------------------------------------------------------------
+
+/// Where to look for layer files: the product file's directory first, then the
+/// same places [`resolve`] uses.
+fn layer_dirs(cfg: &HwConfig) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(d) = &cfg.dir {
+        dirs.push(d.clone());
+    }
+    if let Some(d) = std::env::var_os("METAEMU_HW_DIR") {
+        dirs.push(PathBuf::from(d));
+    }
+    dirs.push(PathBuf::from("."));
+    dirs.push(PathBuf::from(".."));
+    dirs.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/..")));
+    if let Ok(exe) = std::env::current_exe() {
+        for a in exe.ancestors().skip(1).take(3) {
+            dirs.push(a.to_path_buf());
+        }
+    }
+    dirs
+}
+
+/// `<dir>/config/<id>.yaml`, or `<dir>/<id>.yaml` when `dir` is already the
+/// config directory.
+fn layer_path(dir: &Path, id: &str) -> PathBuf {
+    let p = dir.join(format!("{}.yaml", id));
+    if dir.file_name().map(|n| n == "config").unwrap_or(false) {
+        p
+    } else {
+        dir.join("config").join(format!("{}.yaml", id))
+    }
+}
+
+fn find_layer(id: &str, dirs: &[PathBuf]) -> Option<(PathBuf, Layer)> {
+    for d in dirs {
+        let p = layer_path(d, id);
+        if p.is_file() {
+            return match Layer::load(&p) {
+                Ok(l) => Some((p, l)),
+                Err(e) => {
+                    eprintln!("[HW] {}", e);
+                    None
+                }
+            };
+        }
+    }
+    None
+}
+
+fn resolve_layer(
+    id: &str,
+    dirs: &[PathBuf],
+    stack: &mut Vec<String>,
+    out: &mut Vec<(PathBuf, Layer)>,
+) -> Result<()> {
+    if stack.iter().any(|s| s == id) {
+        bail!("layer cycle: {} -> {}", stack.join(" -> "), id);
+    }
+    let Some((path, layer)) = find_layer(id, dirs) else {
+        bail!(
+            "layer '{}' not found (expected config/{}.yaml next to the product file)",
+            id,
+            id
+        );
+    };
+    stack.push(id.to_string());
+    for u in &layer.uses {
+        resolve_layer(u, dirs, stack, out)?;
+    }
+    stack.pop();
+    out.push((path, layer));
+    Ok(())
+}
+
+/// Amend `plan` with `d`, matching on the base address.
+///
+/// Same base and same kind means "add to it": flags are unioned, I2C slaves are
+/// appended (by address), and irq/name/args override when the layer sets them.
+/// Same base with a different model is a hard error — the region lookup can only
+/// answer with one of them.
+fn merge_one(plan: &mut Vec<DevCfg>, d: &DevCfg, origin: &str) -> Result<()> {
+    let Some(e) = plan.iter_mut().find(|e| e.base == d.base) else {
+        plan.push(d.clone());
+        return Ok(());
+    };
+    if e.kind != d.kind {
+        bail!(
+            "0x{:08X}: {} ({}) conflicts with {} ({})",
+            d.base,
+            e.kind.label(),
+            e.name.clone().unwrap_or_else(|| origin.to_string()),
+            d.kind.label(),
+            origin
+        );
+    }
+    for f in &d.flags {
+        if !e.flags.contains(f) {
+            e.flags.push(f.clone());
+        }
+    }
+    for sl in &d.slaves {
+        if !e.slaves.iter().any(|x| x.addr == sl.addr) {
+            e.slaves.push(*sl);
+        }
+    }
+    if d.irq.is_some() {
+        e.irq = d.irq;
+    }
+    if d.name.is_some() {
+        e.name = d.name.clone();
+    }
+    if !d.args.is_empty() {
+        e.args = d.args.clone();
+    }
+    Ok(())
+}
+
+fn merge_all(plan: &mut Vec<DevCfg>, devices: &[DevCfg], origin: &str) -> Result<()> {
+    for d in devices {
+        merge_one(plan, d, origin)?;
+    }
+    Ok(())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// The fully resolved machine: die + module + product delta.
+pub struct Resolved {
+    pub devices: Vec<DevCfg>,
+    /// Layer files that contributed, in merge order.
+    pub layers: Vec<PathBuf>,
+    /// Everything the layers and the product say they cannot model.
+    pub declared: Vec<String>,
+}
+
+/// Merge the layers named by `soc` with the product delta.
+pub fn resolve_plan(cfg: &HwConfig) -> Result<Resolved> {
+    validate(cfg)?;
+    let dirs = layer_dirs(cfg);
+    let mut found: Vec<(PathBuf, Layer)> = Vec::new();
+    for id in [cfg.soc.model.trim(), cfg.soc.module.trim()] {
+        if id.is_empty() {
+            continue;
+        }
+        resolve_layer(id, &dirs, &mut Vec::new(), &mut found)?;
+    }
+
+    let mut plan: Vec<DevCfg> = Vec::new();
+    let mut layers: Vec<PathBuf> = Vec::new();
+    let mut declared: Vec<String> = Vec::new();
+    for (path, layer) in &found {
+        // The model chain usually reaches the same files as the module chain
+        // (fs2026-5-* uses fs2026-5 uses fs1230); merge each file once.
+        if layers.iter().any(|l| same_file(l, path)) {
+            continue;
+        }
+        merge_all(&mut plan, &layer.devices, &path.display().to_string())?;
+        declared.extend(layer.declared.iter().cloned());
+        layers.push(path.clone());
+    }
+    merge_all(&mut plan, &cfg.devices, &format!("config/{}.yaml", cfg.id))?;
+    declared.extend(cfg.declared.iter().cloned());
+    {
+        let mut seen: Vec<String> = Vec::new();
+        declared.retain(|d| {
+            if seen.contains(d) {
+                false
+            } else {
+                seen.push(d.clone());
+                true
+            }
+        });
+    }
+
+    // The module's feature letters have to be backed by the merged map.
+    fs2026_5::validate(&cfg.soc.module, &plan).map_err(|e| anyhow!("soc.module: {}", e))?;
+    Ok(Resolved { devices: plan, layers, declared })
+}
+
+// ---------------------------------------------------------------------------
 // Build context: shared buses and back-ends the device models talk to
 // ---------------------------------------------------------------------------
 
@@ -357,25 +637,33 @@ impl Ctx {
         self.spi1.clone().unwrap()
     }
 
-    /// SPI0 bus: KSZ8851SNL Ethernet controller with its interrupt wired to a
-    /// GPIO line (the 0286 driver polls +0x28 and takes the IRQ on GPIO).
-    pub fn spim0(&mut self) -> Arc<Mutex<Spi1Bus>> {
-        self.spim0
+    /// SPI0 bus. With `ksz` the KSZ8851SNL Ethernet controller answers on it,
+    /// with its interrupt routed through a GPIO line (the 0286 driver polls
+    /// +0x28 and takes the IRQ on GPIO).
+    pub fn spim0(&mut self, ksz: bool) -> Arc<Mutex<Spi1Bus>> {
+        let bus = self
+            .spim0
             .get_or_insert_with(|| {
                 let mut b = Spi1Bus::new();
                 b.irq = Some(self.irq.clone());
                 b.irq_num = SPIM0_IRQ;
+                Arc::new(Mutex::new(b))
+            })
+            .clone();
+        if ksz {
+            let mut b = bus.lock().unwrap();
+            if b.ksz.is_none() {
                 let mut k = ksz8851::Ksz8851::new();
                 k.int_line = Some(self.gpio_irq.clone());
                 b.ksz = Some(k);
-                Arc::new(Mutex::new(b))
-            })
-            .clone()
+            }
+        }
+        bus
     }
 }
 
 // ---------------------------------------------------------------------------
-// Plan + build
+// Build
 // ---------------------------------------------------------------------------
 
 /// A built machine: peripherals plus the handles the CPU needs.
@@ -388,20 +676,9 @@ pub struct Hardware {
     pub usb_attached: bool,
 }
 
-/// Compose the full device plan: die blocks + companion flags + board + extras.
+/// The device list the config resolves to (die + module + product delta).
 pub fn plan_all(cfg: &HwConfig) -> Result<Vec<DevCfg>> {
-    let mut plan = Vec::new();
-    if let Some(c) = &cfg.soc.chorus {
-        plan.extend(chorus::plan(c));
-    }
-    if let Some(v) = &cfg.soc.venice65 {
-        venice65::apply(v, &mut plan);
-        plan.extend(v.add.iter().cloned());
-    }
-    plan.extend(board::plan(&cfg.board));
-    board::apply_audio(&cfg.board, &mut plan).map_err(|e| anyhow!("board audio: {}", e))?;
-    plan.extend(cfg.devices.iter().cloned());
-    Ok(plan)
+    Ok(resolve_plan(cfg)?.devices)
 }
 
 /// Build the device set described by `cfg`.
@@ -433,12 +710,13 @@ pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result
     }
 
     eprintln!(
-        "[HW] {} ({}): {} devices [chorus={} venice65={}]",
+        "[HW] {} ({}): {} devices, {} declared [soc {} / {}]",
         cfg.id,
         if cfg.product.is_empty() { "product" } else { cfg.product.as_str() },
         peripherals.len(),
-        cfg.soc.chorus.as_ref().map(|c| c.variant.as_str()).unwrap_or("-"),
-        cfg.soc.venice65.as_ref().map(|v| v.variant.as_str()).unwrap_or("-"),
+        cfg.declared.len(),
+        cfg.soc.model,
+        cfg.soc.module,
     );
     Ok(Hardware { peripherals, irq: ctx.irq.clone(), fsb: ctx.fsb, usb_attached })
 }
@@ -465,7 +743,7 @@ pub fn window(kind: DevKind) -> u32 {
 /// Reject address maps where two devices claim overlapping windows, except when
 /// one window is fully nested inside the other (the deeper base wins the lookup,
 /// e.g. the ADC window inside the front-panel window).
-fn check_conflicts(plan: &[DevCfg]) -> Result<()> {
+pub fn check_conflicts(plan: &[DevCfg]) -> Result<()> {
     for (i, a) in plan.iter().enumerate() {
         let (a0, a1) = (a.base, a.base + window(a.kind));
         for b in &plan[i + 1..] {
@@ -473,7 +751,9 @@ fn check_conflicts(plan: &[DevCfg]) -> Result<()> {
             if a0 >= b1 || b0 >= a1 {
                 continue;
             }
-            let nested = (a0 <= b0 && b1 <= a1) || (b0 <= a0 && a1 <= b1);
+            // The same base is always ambiguous: the region lookup has to pick
+            // one model, so nesting does not help.
+            let nested = a0 != b0 && ((a0 <= b0 && b1 <= a1) || (b0 <= a0 && a1 <= b1));
             if nested {
                 continue;
             }
@@ -507,12 +787,16 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             Arc::new(Mutex::new(FsbShare(fsb)))
         }
         DevKind::SpiMaster => {
-            let bus = if d.has("at45") { ctx.spi1(0x0200_1000) } else { ctx.spim0() };
+            let bus = if d.has("at45") {
+                ctx.spi1(0x0200_1000)
+            } else {
+                ctx.spim0(d.has("ksz"))
+            };
             Arc::new(Mutex::new(Spi1Master::new(base, bus)))
         }
         DevKind::GpioBanks => {
             let spi = ctx.spi1(0x0200_1000);
-            let spim0 = ctx.spim0();
+            let spim0 = ctx.spim0(false);
             let banks = gpio_bank::GpioBanks::new(spi)
                 .with_spim0(spim0)
                 .with_irq(ctx.gpio_irq.clone());
@@ -537,10 +821,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             Arc::new(Mutex::new(mmc))
         }
         DevKind::Spdif => Arc::new(Mutex::new(SpdifTx::new(base, ctx.irq.clone(), irq))),
-        DevKind::UsbCi => {
-            let ci = UsbCi::new(base).with_irq(ctx.irq.clone());
-            Arc::new(Mutex::new(ci))
-        }
+        DevKind::UsbCi => Arc::new(Mutex::new(UsbCi::new(base).with_irq(ctx.irq.clone()))),
         DevKind::Fsfs => Arc::new(Mutex::new(FsfsController::new(base, ctx.flash.clone()))),
         DevKind::FunctionTable => Arc::new(Mutex::new(FunctionTable::new(base, d.arg(0, 0x400)))),
         DevKind::MeosThreadControl => Arc::new(Mutex::new(MeosThreadControl::new(base))),
@@ -567,55 +848,46 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
 
 /// Human summary of the plan (used by `--dump-hw`).
 pub fn describe(cfg: &HwConfig) -> String {
-    let mut out = String::new();
-    out.push_str(&format!("id      : {}\nproduct : {}\n", cfg.id, cfg.product));
-    if let Some(c) = &cfg.soc.chorus {
-        out.push_str(&format!("chorus  : {}\n", c.variant));
+    let mut text = String::new();
+    text.push_str(&format!(
+        "id      : {}\nproduct : {}\nsoc     : model {}, module {}\n",
+        cfg.id,
+        if cfg.product.is_empty() { "-" } else { &cfg.product },
+        cfg.soc.model,
+        if cfg.soc.module.is_empty() { "-" } else { &cfg.soc.module },
+    ));
+    match resolve_plan(cfg) {
+        Ok(r) => {
+            text.push_str("layers  :");
+            for l in &r.layers {
+                text.push_str(&format!(" {}{}", l.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), if l == r.layers.last().unwrap() { "\n" } else { "," }));
+            }
+            if r.layers.is_empty() {
+                text.push_str(" (none)\n");
+            }
+        }
+        Err(e) => text.push_str(&format!("!! {}\n", e)),
     }
-    if let Some(v) = &cfg.soc.venice65 {
-        out.push_str(&format!("venice65: {}\n", v.variant));
-    }
-    let plan = plan_all(cfg).unwrap_or_default();
-    for d in plan {
-        out.push_str(&format!(
-            "  {:08X} {:<24} {}{}\n",
+    let plan = plan_all(cfg).unwrap_or_else(|_| cfg.devices.clone());
+    for d in &plan {
+        text.push_str(&format!(
+            "  {:08X} {:<24} {}{}{}\n",
             d.base,
             d.kind.label(),
             d.name.clone().unwrap_or_default(),
-            if let Some(irq) = d.irq { format!(" irq {}", irq) } else { String::new() }
+            if let Some(irq) = d.irq { format!(" irq {}", irq) } else { String::new() },
+            if d.flags.is_empty() { String::new() } else { format!(" [{}]", d.flags.join(" ")) },
         ));
     }
-    out
+    let declared = resolve_plan(cfg).map(|r| r.declared).unwrap_or_else(|_| cfg.declared.clone());
+    if !declared.is_empty() {
+        text.push_str("declared (no model yet):\n");
+        for d in &declared {
+            text.push_str(&format!("  - {}\n", d));
+        }
+    }
+    text
 }
-
-/// Map a device name to the kind used in YAML (`--autodetect-hw` output).
-pub const KNOWN_KINDS: &[(&str, DevKind)] = &[
-    ("sys_ctl", DevKind::SysCtrl),
-    ("irq_controller", DevKind::IrqController),
-    ("emu_strap", DevKind::EmuStrap),
-    ("debug_uart", DevKind::DebugUart),
-    ("chip_id", DevKind::ChipId),
-    ("core_mem_port", DevKind::CoreMemPort),
-    ("fsb", DevKind::Fsb),
-    ("spi_master", DevKind::SpiMaster),
-    ("gpio_banks", DevKind::GpioBanks),
-    ("gpio_input_status", DevKind::GpioInputStatus),
-    ("scb", DevKind::Scb),
-    ("sdio", DevKind::Sdio),
-    ("spdif", DevKind::Spdif),
-    ("usb_ci", DevKind::UsbCi),
-    ("fsfs", DevKind::Fsfs),
-    ("function_table", DevKind::FunctionTable),
-    ("meos_thread_control", DevKind::MeosThreadControl),
-    ("scheduler_kick", DevKind::SchedulerKick),
-    ("front_panel", DevKind::FrontPanel),
-    ("lcd_panel", DevKind::LcdPanel),
-    ("display_ctrl", DevKind::DisplayCtrl),
-    ("adc", DevKind::Adc),
-    ("fpmcu", DevKind::Fpmcu),
-    ("fsb_port", DevKind::FsbPort),
-    ("irq_self_test", DevKind::IrqSelfTest),
-];
 
 /// Write a config back to YAML (used by `--autodetect-hw`).
 pub fn save(cfg: &HwConfig, path: &Path) -> Result<()> {
@@ -632,26 +904,24 @@ fn header(id: &str) -> String {
         "# config/{}.yaml — hardware description for customisation {}\n\
          #\n\
          # Generated by `metaemu-cli run-flash-rom --autodetect-hw`; edit freely.\n\
-         # soc.chorus   = FS1230 \"Chorus 3\" die (META122 + on-chip blocks)\n\
-         # soc.venice65 = FS2026-5 companion (tuners, USB, WiFi, Ethernet, BT)\n\
-         # board.*      = OEM layer (display transport, keys, audio, CD MCU)\n\
          #\n\
-         # Every device claims an MMIO window; two devices at the same base is a\n\
-         # hard error. A window nested inside another is allowed (the deeper base\n\
-         # wins the lookup, e.g. the ADC inside the front-panel window).\n\n",
+         # soc.model  = die layer:   config/fs1230.yaml\n\
+         # soc.module = module layer: config/<module>.yaml\n\
+         #              W = Wi-Fi, E = Ethernet, B = DAB (implies FM), F = FM\n\
+         #\n\
+         # `devices` is only this product's delta. An entry whose `base` matches a\n\
+         # layer device amends it (flags are unioned, slaves appended, irq/name\n\
+         # overridden); a new base adds a device. Two different models on one\n\
+         # window is a hard error. `declared` names silicon features without a\n\
+         # model yet.\n\n",
         id, id
     )
 }
 
-// Re-export the block tables so the configs and the CLI can enumerate them.
-pub use chorus::STANDARD as CHORUS_BLOCKS;
-pub use venice65::STANDARD as VENICE65_BLOCKS;
-
 /// Convenience: the address map of a config, for docs/tests.
 pub fn map_of(cfg: &HwConfig) -> BTreeMap<u32, String> {
     let mut m = BTreeMap::new();
-    let plan = plan_all(cfg).unwrap_or_default();
-    for d in plan {
+    for d in plan_all(cfg).unwrap_or_default() {
         m.insert(d.base, d.kind.label().to_string());
     }
     m

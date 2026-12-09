@@ -1,42 +1,38 @@
-# config/0037.yaml — Roberts iStream2 (FS2026-0500, customisation 0037)
+# config/0037.yaml — Roberts iStream2 (customisation 0037)
 #
-# soc.chorus   = FS1230 "Chorus 3" die (META122 + on-chip blocks)
-# soc.venice65 = FS2026-5 companion (tuners, USB, WiFi, Ethernet, BT)
-# board.*      = OEM layer (display transport, keys, audio, CD MCU)
+# Only the delta of this product:
 #
-# Every device claims an MMIO window; two devices at the same base is a hard
-# error. A window nested inside another is allowed (the deeper base wins).
+#   soc.model  → config/fs1230.yaml          the die
+#   soc.module → config/fs2026-5-WB.yaml     Wi-Fi + DAB + FM (no Ethernet socket)
 
 id: "0037"
 product: "Roberts iStream2"
 
 soc:
-  chorus:
-    variant: fs1230
-    omit:
-      # The 0037 front panel is a bit-bang/SPI LCD (0x03FFE000), and the S/PDIF
-      # transmitter was never observed: it shares 0x02050000 with the GPIO
-      # banks that generate the SPI chip selects on this board.
-      - spdif
-      - fsfs
+  model: fs1230
+  module: fs2026-5-WB
 
-  venice65:
-    variant: fs2026-5/0037
-    omit:
-      - ethernet
-      - wifi
-    usb_host: true
+devices:
+  # --- front panel: bit-bang/SPI LCD --------------------------------------
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: adc,         base: 0x02047000, name: adc }   # key ladders (ch1/ch2)
 
-board:
-  display:
-    kind: lcd_panel
-    base: 0x03FFE000
-    name: "st7565-compatible LCD mirror"
-  keys:
-    kind: adc
-    base: 0x02047000
-    name: "key ladders (ch1/ch2)"
-  audio:
-    - { bus: scb1, addr: 0x88, dev: pt2314 }
-    - { bus: scb1, addr: 0x38, dev: sta333 }
-    - { bus: scb2, addr: 0xB0, dev: aw9523b }
+  # --- amendments of die devices (I2C devices on this board) --------------
+  - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 }, { addr: 0x38, dev: sta333 } ] }
+  - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0xB0, dev: aw9523b } ] }
+
+  # Not used by this product, therefore absent:
+  #
+  #   front_panel  0x02040000 — the iStream2 panel is the bit-bang LCD above.
+  #   fpmcu        0x02043100 — no CD mechanism.
+  #   fsb_port     0x02017000 / 0x02019000 — no external audio DSP/CD ports wired.
+  #
+  # Module 'E' (Ethernet) is absent on purpose: the iStream2 has no network
+  # socket. hwdetect still reports ETHERNET because the SDK net layer ships
+  # `saveEthConfig`/`eth0` in every build; the hardware-level probe
+  # ETH_KSZ8851 (the KSZ8851SNL driver strings) is negative here.
+
+declared:
+  - "DAB/DAB+ and FM/RDS tuner front-end behind the FSB (no model yet)"
+  - "audio DSP / MCP path (no model yet)"
+  - "I2C codecs PT2314/STA333/AW9523 carried over from the legacy profile, not yet confirmed on the iStream2 board"

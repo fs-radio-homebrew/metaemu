@@ -1,118 +1,158 @@
-# `config/<id>.yaml` — hardware description per firmware customisation
+# `config/` — the machine as data
 
-The emulator no longer hardcodes "the 0037 machine" and "the 0286 machine" in
-Rust. A product is a data file: which Frontier Silicon parts it uses, which of
-their blocks are populated and where, and what the OEM put around them.
+The emulated hardware is not wired in Rust. It is described in three layers of
+YAML files, and the emulator merges them at boot:
 
 ```
-config/
-  0037.yaml   Roberts iStream2    (LCD, no WiFi/Ethernet/S-PDIF)
-  0286.yaml   TechniSat 580       (OLED 3-lane, CD MCU, WiFi+Ethernet)
+config/fs1230.yaml            the die: META122 + on-chip blocks (silicon fact)
+config/fs2026-5.yaml          the module assembly: die + AT45 dataflash (silicon fact)
+config/fs2026-5-<letters>.yaml  one SKU: W / E / B / F feature letters (`uses:` composes)
+config/<nnnn>.yaml            one product: only its own delta (board + OEM wiring)
 ```
 
-`metaemu-cli run-flash-rom` picks `config/<id>.yaml` automatically, where `<id>`
-is the customisation read from the flash name field (`FS2026-0500-<id>_` at
-`0x10800`). Override with:
-
-| flag / env | effect |
-|---|---|
-| `--hw FILE` | use this YAML |
-| `METAEMU_HW_CONFIG=FILE` | same, for the UI and the examples |
-| `METAEMU_HW_CONFIG=none` | force the legacy hardcoded profile |
-| `--autodetect-hw` | derive `config/<id>.yaml` from the firmware signatures, save it, boot with it |
-| `--dump-hw` | print the resulting MMIO map and exit |
-| `METAEMU_HW_DIR=DIR` | look for `config/<id>.yaml` under `DIR` |
-
-## Layout
+A product file says which die and which module it is built from:
 
 ```yaml
 id: "0286"
 product: "TechniSat DigitRadio 580"
-
 soc:
-  chorus:               # FS1230 "Chorus 3" die — the standard block set
-    variant: fs1230
-    omit: [spdif, fsfs] # die blocks this product does not populate
-    base:               # optional address overrides per block name
-      scb1: 0x02043000
-    irq:                # optional interrupt overrides (logical IRQ + 4)
-      sdio: 38
-    add:                # extra windows on the die side
-      - { kind: fsb_port, base: 0x02017000, irq: 37, name: "FSB port 20" }
-
-  venice65:             # FS2026-5 companion — mostly *attached* devices
-    variant: fs2026-5/0500
-    omit: []            # ethernet / wifi / usb_host / dabfm / bluetooth / spdif
-    usb_host: true
-
-board:                  # OEM layer
-  display: { kind: front_panel, base: 0x02040000, name: "NE8251 OLED 128x64" }
-  keys:    { kind: adc,         base: 0x02047000 }
-  cd_mcu:  { kind: fpmcu,       base: 0x02043100, irq: 17 }
-  audio:                          # I2C devices on the die's SCB ports
-    - { bus: scb1, addr: 0x88, dev: pt2314 }
-    - { bus: scb1, addr: 0x38, dev: sta333 }
-    - { bus: scb2, addr: 0xB0, dev: aw9523b }
-  add: []
+  model: fs1230
+  module: fs2026-5-WEB
+devices: [...]
+declared: [...]
 ```
 
-Lower-level devices can also be listed explicitly under `devices:`; they are
-appended after the SoC and board plans.
+At boot the emulator loads `config/fs1230.yaml`, then the module chain
+(`fs2026-5-WEB.yaml` → `fs2026-5-W.yaml` + `fs2026-5-E.yaml` → `fs2026-5.yaml`),
+then the product's own `devices`. `--dump-hw` prints the resolved chain:
 
-## Standard FS1230 blocks (chorus)
+```
+id      : 0286
+product : TechniSat DigitRadio 580
+soc     : model fs1230, module fs2026-5-WEB
+layers  : fs1230, fs2026-5, fs2026-5-W, fs2026-5-E, fs2026-5-WEB
+```
 
-`sys_ctrl` `0x02000000`, `fsb` `0x02001000`, `spi1` `0x02043300`,
-`spim0` `0x02043500`, `gpio_banks` `0x02050000`, `irq` `0x04820000`,
-`chip_id` `0x04830000`, `core_mem` `0x04830300`, `scb0` `0x02045400`,
-`scb1` `0x02043000`, `scb2` `0x02043700`, `sdio` `0x02062000`,
-`spdif` `0x02050000`, `usb` `0x0200C000`, `fsfs` `0x06000000`,
-`emu_strap` `0x03FFF000`, `debug_uart` `0x000003F8`.
+## Merge rule: by address
 
-## `kind` values
+Every device entry claims an MMIO window with `kind` + `base`. Layers are merged
+**by `base`**:
+
+- a **new** base adds a device;
+- the **same base with the same kind** amends the existing entry — `flags` are
+  unioned, `slaves` appended (by address), `irq`/`name`/`args` overridden when
+  the layer sets them;
+- the **same base with a different kind** is a hard error: the address lookup can
+  only answer with one model.
+
+That is what lets the module say "the SDIO host carries a 88W8782" without
+repeating the host, and lets a product say "SCB1 has a PT2314 and a STA333".
+
+Nothing is inherited implicitly and nothing is expressed by exclusion: each file
+lists what it owns. The only way a device is absent is that nobody listed it —
+and the files spell that out in comments and in `declared`.
+
+## `kind` → window
 
 | kind | model | window |
 |---|---|---|
 | `sys_ctrl` | system control (strobe/scratch/pinmux) | `0x100` |
-| `irq_controller` | interrupt controller / share | `0x10000` |
-| `emu_strap` | emulator boot straps (stand-in for BOOT pins) | `0x4` |
-| `debug_uart` | 16550 console | `0x8` |
-| `chip_id` | chip id + revision | `0x300` |
+| `fsb` | FSB engine + MDC DMA | `0x1000` |
+| `spi_master` | SPI master (`flags: [at45]` = AT45 dataflash, `[ksz]` = KSZ8851SNL) | `0x100` |
+| `gpio_banks` | 8 GPIO banks, SPI chip selects + LCD D/C | `0x8000` |
+| `gpio_input_status` | GPIO input status mirror | `0x1000` |
+| `irq_controller` | interrupt controller + share | `0x10000` |
+| `chip_id` | chip id/revision (`args: [id, rev]`) | `0x300` |
 | `core_mem_port` | core-memory port | `0x100` |
-| `fsb` | Frontier Silicon Bus + MDC DMA | `0x1000` |
-| `spi_master` | SPI master (`flags: [at45]` → SPI1 bus, else SPIM0) | `0x100` |
-| `gpio_banks` | GPIO 0..7 (SPI CS, LCD D/C) | `0x8000` |
-| `gpio_input_status` | GPIO input status window | `0x1000` |
-| `scb` | SCB/I2C port (`slaves:` from `board.audio`) | `0x100` |
-| `sdio` | DesignWare MMC/SD host (`flags: [sd8782]`) | `0x100` |
+| `scb` | SCB/I2C port (`slaves: [{addr, dev}]`) | `0x100` |
+| `sdio` | SDIO/MMC host (`flags: [sd8782]`) | `0x100` |
 | `spdif` | S/PDIF transmitter | `0x100` |
 | `usb_ci` | ChipIdea USB OTG/host | `0x1000` |
 | `fsfs` | flash filesystem window | `0x1000` |
-| `function_table` | MEOS function table (`args: [size]`) | — |
-| `meos_thread_control` | MEOS thread control | `0x100` |
-| `scheduler_kick` | scheduler kick register | `0x100` |
-| `front_panel` | 3-lane front-panel serial engine | `0x10000` |
-| `lcd_panel` | bit-bang/SPI LCD mirror (`st7565`) | `0x1000` |
-| `display_ctrl` | NE8251-style controller window | `0x1000` |
-| `adc` | key ladders + FS1230 audio clock/PLL | `0x1000` |
-| `fpmcu` | front MCU / CD mechanism UART | `0x100` |
-| `fsb_port` | FSB class-20/43 port | `0x100` |
+| `emu_strap` | boot straps (stand-in for the BOOT pins) | `0x4` |
+| `debug_uart` | ROM/debug UART | `0x8` |
+| `front_panel` | front-panel serial engine (3 lanes) | `0x10000` |
+| `lcd_panel` | bit-bang/SPI LCD mirror | `0x1000` |
+| `display_ctrl` | display controller | `0x100` |
+| `adc` | ADC/aux inputs + FS1230 audio clock/PLL | `0x1000` |
+| `fpmcu` | front MCU UART (CD mechanism) | `0x100` |
+| `fsb_port` | one FSB port | `0x100` |
+| `function_table` / `meos_thread_control` / `scheduler_kick` | MEOS hooks | `0x100` |
 
-## Address conflicts
+I2C slaves (`slaves[].dev`): `pt2314`, `sta333`, `aw9523b`.
 
-Every device claims a window (`hw::window`). Two devices at the same base is a
-hard error, and so is a *partial* overlap; a window fully nested inside another
-is allowed because the region lookup picks the deepest base — that is how the
-ADC (`0x02047000`) lives inside the 0286 front-panel window (`0x02040000`).
+The **deeper base wins** the lookup, so a small window may legitimately live
+inside a bigger one (the ADC at `0x02047000` sits inside the front-panel window
+`0x02040000+0x10000`). Two devices on the *same* base are always rejected.
 
-Three clashes are still unresolved because the firmware evidence is
-contradictory; each config documents the decision next to the entry:
+## Modules and their feature letters
 
-| base | 0037 | 0286 | current decision |
+`soc.module` is `fs2026-5-<letters>`, exactly the SDK's
+`sdk/config/variant-FS2026-5-*.mk`:
+
+| module | features | file |
+|---|---|---|
+| `fs2026-5-W` | Wi-Fi | `fs2026-5-W.yaml` |
+| `fs2026-5-E` | Ethernet | `fs2026-5-E.yaml` |
+| `fs2026-5-WB` | Wi-Fi + DAB + FM | `fs2026-5-WB.yaml` |
+| `fs2026-5-WF` | Wi-Fi + FM | `fs2026-5-WF.yaml` |
+| `fs2026-5-WE` | Wi-Fi + Ethernet | `fs2026-5-WE.yaml` |
+| `fs2026-5-WEB` | Wi-Fi + Ethernet + DAB + FM | `fs2026-5-WEB.yaml` |
+| `fs2026-5-WEF` | Wi-Fi + Ethernet + FM | `fs2026-5-WEF.yaml` |
+
+`W` = Wi-Fi (`CONFIG_WIFI`), `E` = Ethernet (`CONFIG_ETHERNET`), `B` = DAB
+(`CONFIG_DAB`, always with FM), `F` = FM (`CONFIG_FM`). `B` implies `F`, so the
+letter is only used alone for FM-only modules.
+
+The letters are checked against the merged map: `W` needs an `sdio` device with
+the `sd8782` flag, `E` needs an `spi_master` with `ksz`. A module outside the
+seven shipping variants is accepted but reported — `--autodetect-hw` can land
+there.
+
+Ethernet is about the **chip**, not about the SDK net layer: `saveEthConfig` and
+`eth0` ship in every build, `KSZ8851SNL` only when the part is wired. That is why
+`hwdetect` reports `ETHERNET` for the Roberts iStream2 while `ETH_KSZ8851` does
+not, and why 0037 is `fs2026-5-WB`.
+
+## `declared`: silicon without a model
+
+`declared` is a free-form list of hardware the product has that the emulator does
+not model yet (tuners, Bluetooth stack, audio DSP). It keeps the file an honest
+inventory instead of silently dropping hardware. `--dump-hw` prints it.
+
+## Products
+
+| id | product | module | board |
 |---|---|---|---|
-| `0x02050000` | `gpio_banks` (SPI CS) | `spdif` | GPIO wins; `spdif` omitted on both |
-| `0x02062000` | `sdio` | `display_ctrl` (NE8251) | SDIO wins; the 0286 display runs on `front_panel` |
-| `0x04000000` | coremem RAM bank | MEOS `function_table` | RAM bank wins; table not mapped |
+| `0037` | Roberts iStream2 | `fs2026-5-WB` | LCD `0x03FFE000`, ADC, I2C codecs |
+| `0286` | TechniSat DigitRadio 580 | `fs2026-5-WEB` | NE8251 OLED `0x02040000`, ADC, FPM CU, 2 FSB ports, I2C codecs |
 
-`--autodetect-hw` applies the same rule mechanically: it keeps the earlier
-device, drops the later one and reports what it skipped (die blocks go into
-`omit`), so the generated file always builds and boots.
+Address decisions that are still open (kept here instead of hidden in code):
+
+| base | candidates | current decision |
+|---|---|---|
+| `0x02050000` | `gpio_banks` / `spdif` | GPIO banks; `spdif` stays declared until there is MMIO evidence |
+| `0x02062000` | `sdio` / `display_ctrl` | SDIO (module `W` always has it); the 0286 panel is driven through `0x02041200` |
+| `0x04000000` | `core_mem` RAM / `function_table` | RAM |
+
+## Tools
+
+```sh
+# what the emulator will build, and from which files
+metaemu-cli run-flash-rom --flash flash.bin --dump-hw
+
+# heuristic suggestion from the firmware, written to config/<id>_autodetect.yaml
+# (config/<id>.yaml is never touched — you decide whether to adopt it)
+metaemu-cli run-flash-rom --flash flash.bin --autodetect-hw
+
+# try a hardware file without adopting it
+metaemu-cli run-flash-rom --flash flash.bin --hw config/0286_autodetect.yaml
+
+# ditto by environment
+METAEMU_HW_CONFIG=config/0286_autodetect.yaml metaemu-cli ...
+METAEMU_HW_CONFIG=none metaemu-cli ...        # legacy hardcoded profile
+METAEMU_HW_DIR=/path/to/emulator metaemu-cli ...
+```
+
+Layer files are searched next to the product file, then `METAEMU_HW_DIR`, the
+cwd, `..`, the crate root and the executable's directory, in `config/`.

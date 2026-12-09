@@ -1,0 +1,44 @@
+# config/fs1230.yaml — FS1230 "Chorus 3" die layer
+#
+# The die, nothing else: META122 core plus the on-chip blocks. No attachments,
+# no bindings — what hangs off SPI1/SPIM0/SDIO is the module's business
+# (`config/fs2026-5.yaml` and the variants built on it).
+#
+# Devices the die has but that no core drives by default are listed in
+# `declared`, with the window they occupy, so the map stays complete without
+# claiming a model that would shadow something else.
+#
+# Window sizes (MMIO lookup): see `metaemu_core::hw::window`.
+
+id: fs1230
+description: FS1230 "Chorus 3" die (META122 + on-chip blocks)
+
+devices:
+  # --- always present -----------------------------------------------------
+  - { kind: sys_ctrl,       base: 0x02000000, name: sys_ctrl }   # strobe/scratch/pinmux
+  - { kind: fsb,            base: 0x02001000, name: fsb }        # FSB engine + MDC DMA
+  - { kind: spi_master,     base: 0x02043300, name: spi1 }       # module binds the AT45
+  - { kind: spi_master,     base: 0x02043500, name: spim0 }      # module 'E' binds the KSZ
+  - { kind: gpio_banks,     base: 0x02050000, name: gpio_banks } # 8 banks, SPI CS + LCD D/C
+  - { kind: irq_controller, base: 0x04820000, name: irq }
+  - { kind: chip_id,        base: 0x04830000, name: chip_id, args: [0x20103, 0x20103] }
+  - { kind: core_mem_port,  base: 0x04830300, name: core_mem }
+  - { kind: scb,            base: 0x02045400, name: scb0, irq: 9 }
+  - { kind: scb,            base: 0x02043000, name: scb1, irq: 8 }
+  - { kind: scb,            base: 0x02043700, name: scb2, irq: 18 }
+  - { kind: sdio,           base: 0x02062000, name: sdio, irq: 38 }   # module 'W' binds the 88W8782
+  - { kind: usb_ci,         base: 0x0200C000, name: usb }
+  - { kind: emu_strap,      base: 0x03FFF000, name: emu_strap }  # stand-in for the BOOT pins
+
+  # --- debug console ------------------------------------------------------
+  # The ROM (see rom/) writes its log here; it is not an FS1230 block, it is the
+  # harness UART, but it belongs to the die's debug port and no product removes it.
+  - { kind: debug_uart,     base: 0x000003F8, name: debug_uart }
+
+declared:
+  # Block on the die, but every core seen so far reaches the dataflash through
+  # FSB/SPI1, so the window stays unmapped rather than claiming a model.
+  - "flash filesystem window at 0x06000000 (not driven by any core seen so far)"
+  # S/PDIF transmitter is on the die (module/board flag `SPDIF_OUT`), but its
+  # 0x02050000 window is the one the GPIO banks use for the SPI chip selects.
+  - "S/PDIF transmitter at 0x02050000 (shares the GPIO chip-select window)"

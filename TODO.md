@@ -40,17 +40,24 @@ accessi al blocco audio-clock (`METAEMU_WATCH=0x02047150:0x10`, 591 hit).
 
 ---
 
-## ✅ Config hardware per prodotto (fatto)
+## ✅ Config hardware a strati (fatto)
 
-- [x] `hw/` in metaemu-core: schema `config/<id>.yaml`, moduli `chorus` (FS1230),
-      `venice65` (FS2026-5), `board` (OEM), `autodetect`.
-- [x] Costruttori periferiche istanziati dal descrittore (`hw::build`), niente più
-      wiring hardcoded nel percorso di boot.
-- [x] Conflitti di indirizzo rilevati sulle finestre reali (`hw::window`) e
-      risolti in `--autodetect-hw` tenendo il primo dispositivo.
-- [x] Slave I2C dichiarati in `board.audio` (`Scb::with_devices`), non più dedotti
-      dall'indirizzo del port: `Scb::new` resta solo per il profilo legacy.
-- [x] `--hw`, `--dump-hw`, `--autodetect-hw` su `run-flash-rom`.
+- [x] `hw/` in metaemu-core: schema `config/<id>.yaml`, cataloghi `fs1230`
+      (die) e `fs2026_5` (varianti del modulo), `autodetect`.
+- [x] Tre strati fusi per indirizzo: `config/fs1230.yaml` (die),
+      `config/fs2026-5.yaml` + `config/fs2026-5-<lettere>.yaml` (modulo, con
+      `uses:` per comporre W/E/B/F), `config/<nnnn>.yaml` (solo delta prodotto).
+- [x] Regola di merge: stesso indirizzo + stesso `kind` = amendment (flag in
+      unione, slave I2C in append, `irq`/`name`/`args` in override); stesso
+      indirizzo + `kind` diverso = errore.
+- [x] `soc: {model: fs1230, module: fs2026-5-WEB}`; le lettere del modulo sono
+      verificate contro la mappa risolta (W → `sdio`+`sd8782`, E → `spi_master`+`ksz`).
+- [x] `declared:` elenca l'hardware senza modello (tuner DAB/FM, Bluetooth, DSP):
+      l'inventario resta completo senza finti device.
+- [x] `--hw`, `--dump-hw` (mostra la catena di layer), `--autodetect-hw`
+      (scrive `config/<id>_autodetect.yaml`, mai sopra il file scritto a mano).
+- [x] `Scb::with_devices` prende gli slave dal descrittore; `Scb::new` resta solo
+      per il profilo legacy.
 
 ## 🔴 BUG STRUTTURALE APERTO: duplicati stale in `peripherals/mod.rs`
 

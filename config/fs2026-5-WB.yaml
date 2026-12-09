@@ -1,0 +1,11 @@
+# config/fs2026-5-WB.yaml — FS2026-5 module: Wi-Fi + DAB + FM
+#
+# Mirrors sdk/config/variant-FS2026-5-WB.mk. DAB always brings the FM front-end
+# along, which is why the module is 'WB' and not 'WBF'.
+
+id: fs2026-5-WB
+description: FS2026-5 module, Wi-Fi + DAB + FM
+uses: [fs2026-5-W]
+
+declared:
+  - "DAB/DAB+ and FM/RDS tuner front-end behind the FSB (no model yet)"

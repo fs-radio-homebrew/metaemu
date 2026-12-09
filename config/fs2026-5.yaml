@@ -1,0 +1,16 @@
+# config/fs2026-5.yaml — FS2026-5 module assembly
+#
+# The module is the die *plus what is soldered to it*: the AT45 dataflash that
+# carries the firmware is on the module, not on the boards. Everything that is
+# common to all seven `fs2026-5-*` variants lives here; each variant file uses
+# this one and then describes only its own feature letters.
+#
+# Bindings are amendments by address: the die already lists the SPI master, the
+# module says which chip answers on it.
+
+id: fs2026-5
+description: FS2026-5 module assembly (die + AT45 dataflash)
+uses: [fs1230]
+
+devices:
+  - { kind: spi_master, base: 0x02043300, flags: [at45] }   # AT45 dataflash on SPI1

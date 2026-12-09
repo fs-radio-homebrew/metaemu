@@ -1,0 +1,11 @@
+# config/fs2026-5-E.yaml — FS2026-5 module: Ethernet
+#
+# Mirrors sdk/config/variant-FS2026-5-E.mk:
+#   CONFIG_WIFI=n  CONFIG_ETHERNET=y  CONFIG_DAB=n  CONFIG_FM=n
+
+id: fs2026-5-E
+description: FS2026-5 module, Ethernet only
+uses: [fs2026-5]
+
+devices:
+  - { kind: spi_master, base: 0x02043500, flags: [ksz] }   # KSZ8851SNL on SPIM0

@@ -1,0 +1,10 @@
+# config/fs2026-5-WEF.yaml — FS2026-5 module: Wi-Fi + Ethernet + FM
+#
+# Mirrors sdk/config/variant-FS2026-5-WEF.mk (DAB off).
+
+id: fs2026-5-WEF
+description: FS2026-5 module, Wi-Fi + Ethernet + FM
+uses: [fs2026-5-WE]
+
+declared:
+  - "FM/RDS tuner front-end behind the FSB (no model yet)"

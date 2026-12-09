@@ -1,0 +1,14 @@
+# config/fs2026-5-W.yaml — FS2026-5 module: Wi-Fi
+#
+# Mirrors sdk/config/variant-FS2026-5-W.mk:
+#   CONFIG_WIFI=y  CONFIG_ETHERNET=n  CONFIG_DAB=n  CONFIG_FM=n
+#
+# A module adds no window of its own: it says which attachments the die's blocks
+# carry. Amending the die entry by address is the whole file.
+
+id: fs2026-5-W
+description: FS2026-5 module, Wi-Fi only
+uses: [fs2026-5]
+
+devices:
+  - { kind: sdio, base: 0x02062000, irq: 38, flags: [sd8782] }   # Marvell 88W8782 on the SDIO host

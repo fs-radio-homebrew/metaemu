@@ -1,61 +1,42 @@
-# config/0286.yaml — TechniSat DigitRadio 580 (FS2026-0500, customisation 0286)
+# config/0286.yaml — TechniSat DigitRadio 580 (customisation 0286)
 #
-# soc.chorus   = FS1230 "Chorus 3" die (META122 + on-chip blocks)
-# soc.venice65 = FS2026-5 companion (tuners, USB, WiFi, Ethernet, BT)
-# board.*      = OEM layer (display transport, keys, audio, CD MCU)
+# Only the delta of this product:
 #
-# Every device claims an MMIO window; two devices at the same base is a hard
-# error. A window nested inside another is allowed (the deeper base wins).
+#   soc.model  → config/fs1230.yaml          the die
+#   soc.module → config/fs2026-5-WEB.yaml    Wi-Fi + Ethernet + DAB + FM
+#
+# Everything below is either a board device (new window) or an amendment of a
+# die device (same window: flags are unioned, I2C slaves appended).
 
 id: "0286"
 product: "TechniSat DigitRadio 580"
 
 soc:
-  chorus:
-    variant: fs1230
-    # spdif is a die block at 0x02050000, the same window the GPIO banks use
-    # for the SPI chip selects. Firmware *does* carry the S/PDIF driver
-    # (CONFIG_SPDIF_OUT), so one of the two guesses is wrong: left out until the
-    # MMIO audit settles it. Re-enable by removing it from `omit`.
-    omit:
-      - spdif
-      # The flash-filesystem window is only used by the legacy `All` profile;
-      # the 580 reaches the AT45 through the FSB/SPI1 path.
-      - fsfs
-    add:
-      # Audio DSP interface (class-20/43 ports). IRQ = logical + 4.
-      - { kind: fsb_port, base: 0x02017000, irq: 37, name: "FSB port 20" }
-      - { kind: fsb_port, base: 0x02019000, irq: 43, name: "FSB port 43" }
+  model: fs1230
+  module: fs2026-5-WEB
 
-  venice65:
-    variant: fs2026-5/0500
-    usb_host: true
+devices:
+  # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
+  - { kind: front_panel, base: 0x02040000, name: front_panel }
+  - { kind: adc,         base: 0x02047000, name: adc }   # key ladders + FS1230 audio clock/PLL
+  - { kind: fpmcu,       base: 0x02043100, name: fpmcu, irq: 17 }   # CD mechanism MCU
 
-board:
-  # 2.42" 128x64 mono OLED (SSD1309) on the 3-lane serial engine at 0x02041200
-  # inside the 0x02040000 window.
-  display:
-    kind: front_panel
-    base: 0x02040000
-    name: "NE8251/SSD1309 OLED 128x64, 3-lane"
-  # Key resistor ladders + the FS1230 audio clock/PLL block share 0x02047000
-  # (the ADC window), which is nested inside the front-panel window above.
-  keys:
-    kind: adc
-    base: 0x02047000
-    name: "keys + audio clock/PLL"
-  # CD mechanism MCU on UART0.
-  cd_mcu:
-    kind: fpmcu
-    base: 0x02043100
-    irq: 17
-    name: "CD MCU"
-  audio:
-    - { bus: scb1, addr: 0x88, dev: pt2314 }   # TechniSat 580 audio processor
-    - { bus: scb1, addr: 0x38, dev: sta333 }   # DDX class-D amp
-    - { bus: scb2, addr: 0xB0, dev: aw9523b }  # LED/GPIO expander
-  add:
-    # NE8251 display controller window: claimed by the MMC/SD host (dw_mmc)
-    # in the legacy profile. Only one can answer 0x02062000; the 0286 display
-    # path runs through the front-panel engine, so the MMC keeps it for now.
-    # - { kind: display_ctrl, base: 0x02062000 }
+  # --- FSB ports this board uses ------------------------------------------
+  - { kind: fsb_port,    base: 0x02017000, name: "FSB port 20", irq: 37 }
+  - { kind: fsb_port,    base: 0x02019000, name: "FSB port 43", irq: 43 }
+
+  # --- amendments of die devices (I2C devices on this board) --------------
+  - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 }, { addr: 0x38, dev: sta333 } ] }
+  - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0xB0, dev: aw9523b } ] }
+
+  # Not used by this product, therefore absent (each one is a real choice, not a
+  # default):
+  #
+  #   display_ctrl 0x02062000 — the NE8251 is driven through the front-panel
+  #                            engine (write port 0x02041200), and 0x02062000 is
+  #                            the SDIO host of the Wi-Fi module.
+  #   lcd_panel    0x03FFE000 — no bit-bang LCD on this board.
+
+declared:
+  - "NE8251 OLED module: SSD1309-compatible controller behind the front-panel serial engine"
+  - "FS1230 audio DSP / MCP path (no model yet)"

@@ -1,0 +1,11 @@
+# config/fs2026-5-WF.yaml — FS2026-5 module: Wi-Fi + FM
+#
+# Mirrors sdk/config/variant-FS2026-5-WF.mk:
+#   CONFIG_WIFI=y  CONFIG_FM=y  (DAB off)
+
+id: fs2026-5-WF
+description: FS2026-5 module, Wi-Fi + FM
+uses: [fs2026-5-W]
+
+declared:
+  - "FM/RDS tuner front-end behind the FSB (no model yet)"
