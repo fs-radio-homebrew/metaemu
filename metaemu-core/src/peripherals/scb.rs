@@ -45,7 +45,9 @@ const ST_DONE: u32 = 0x200;
 trait I2cSlave: Send + Sync {
     fn address(&self) -> u8;
     fn write(&mut self, data: &[u8]) -> Result<(), String>;
+    #[allow(dead_code)]
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, String>;
+    #[allow(dead_code)]
     fn name(&self) -> &str;
 }
 

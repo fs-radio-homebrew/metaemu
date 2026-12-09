@@ -197,7 +197,7 @@ impl Peripheral for DebugUart {
     }
     
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
-        let offset = addr - self.base;
+        let _offset = addr - self.base;
         if !self.enabled {
             return Ok(());
         }

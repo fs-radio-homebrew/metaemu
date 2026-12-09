@@ -16,28 +16,28 @@ use std::path::{Path, PathBuf};
 
 /// USB register offsets from base 0x02040000
 mod reg {
-    pub const USB_BASE: u32 = 0x0204_0000;
+    pub const _USB_BASE: u32 = 0x0204_0000;
     
     // Common USB registers (based on DFU code analysis)
     pub const USB_CTRL: u32 = 0x0000;      // Control register
-    pub const USB_STATUS: u32 = 0x0004;    // Status register  
-    pub const USB_INTR: u32 = 0x0008;      // Interrupt register
-    pub const USB_INTR_EN: u32 = 0x000C;   // Interrupt enable
-    pub const USB_FRAME: u32 = 0x0010;     // Frame number
+    pub const _USB_STATUS: u32 = 0x0004;    // Status register  
+    pub const _USB_INTR: u32 = 0x0008;      // Interrupt register
+    pub const _USB_INTR_EN: u32 = 0x000C;   // Interrupt enable
+    pub const _USB_FRAME: u32 = 0x0010;     // Frame number
     pub const USB_ADDR: u32 = 0x0014;      // Device address
     pub const USB_EP0_CTRL: u32 = 0x0018;  // EP0 control
     pub const USB_EP0_STATUS: u32 = 0x001C; // EP0 status
     pub const USB_EP0_BUF: u32 = 0x0020;   // EP0 buffer pointer
-    pub const USB_EP1_CTRL: u32 = 0x0024;  // EP1 control
-    pub const USB_EP1_STATUS: u32 = 0x0028; // EP1 status
-    pub const USB_EP1_BUF: u32 = 0x002C;   // EP1 buffer pointer
+    pub const _USB_EP1_CTRL: u32 = 0x0024;  // EP1 control
+    pub const _USB_EP1_STATUS: u32 = 0x0028; // EP1 status
+    pub const _USB_EP1_BUF: u32 = 0x002C;   // EP1 buffer pointer
     // ... more endpoints
     
     // DFU-specific registers
     pub const USB_DFU_CTRL: u32 = 0x0050;  // DFU control
     pub const USB_DFU_STATUS: u32 = 0x0054; // DFU status
     pub const USB_DFU_DATA: u32 = 0x0058;  // DFU data buffer
-    pub const USB_DFU_LEN: u32 = 0x005C;   // DFU transfer length
+    pub const _USB_DFU_LEN: u32 = 0x005C;   // DFU transfer length
 }
 
 /// USB device state
@@ -163,7 +163,7 @@ impl UsbDevice {
     }
     
     /// Handle standard device request
-    fn handle_standard_request(&mut self, bm_request: u8, b_request: u8, w_value: u16, w_index: u16, w_length: u16) -> Vec<u8> {
+    fn handle_standard_request(&mut self, _bm_request: u8, b_request: u8, w_value: u16, _w_index: u16, w_length: u16) -> Vec<u8> {
         match b_request {
             0x05 => { // SET_ADDRESS
                 self.device_address = w_value as u8;
@@ -209,7 +209,7 @@ impl UsbDevice {
     }
     
     /// Handle DFU class request
-    fn handle_dfu_request(&mut self, bm_request: u8, b_request: u8, w_value: u16, w_index: u16, w_length: u16) -> Vec<u8> {
+    fn handle_dfu_request(&mut self, _bm_request: u8, b_request: u8, w_value: u16, _w_index: u16, w_length: u16) -> Vec<u8> {
         match b_request {
             0x00 => { // DFU_DETACH
                 self.dfu_state = DfuState::AppDetach;
@@ -382,7 +382,7 @@ impl UsbDevice {
         desc.into_iter().take(max_len).collect()
     }
     
-    fn get_endpoint_descriptor(&self, max_len: usize) -> Vec<u8> {
+    fn get_endpoint_descriptor(&self, _max_len: usize) -> Vec<u8> {
         vec![]
     }
     
@@ -767,12 +767,12 @@ impl UsbHost {
                 // Check DFU GETSTATUS response from device
                 let dfu_status_offset = reg::USB_DFU_STATUS as usize;
                 if dfu_status_offset + 6 <= device.regs.len() {
-                    let status = device.regs[dfu_status_offset];
-                    let poll0 = device.regs[dfu_status_offset + 1];
-                    let poll1 = device.regs[dfu_status_offset + 2];
-                    let poll2 = device.regs[dfu_status_offset + 3];
+                    let _status = device.regs[dfu_status_offset];
+                    let _poll0 = device.regs[dfu_status_offset + 1];
+                    let _poll1 = device.regs[dfu_status_offset + 2];
+                    let _poll2 = device.regs[dfu_status_offset + 3];
                     let state = device.regs[dfu_status_offset + 4];
-                    let istring = device.regs[dfu_status_offset + 5];
+                    let _istring = device.regs[dfu_status_offset + 5];
                     eprintln!("[USB HOST] Idle: GETSTATUS regs[0x54..0x59] = [{:#04x}, {:#04x}, {:#04x}, {:#04x}, {:#04x}, {:#04x}], state={:#04x}, current_state={:?}", 
                         device.regs[dfu_status_offset], device.regs[dfu_status_offset+1], device.regs[dfu_status_offset+2], device.regs[dfu_status_offset+3], device.regs[dfu_status_offset+4], device.regs[dfu_status_offset+5], state, self.state);
                     if state == 0x06 { // dfuMANIFEST_SYNC (state 6)
@@ -868,14 +868,14 @@ impl UsbHost {
                         self.delay_counter = 100;
                     } else if state == 0x06 {
                         // Device stuck in dfuMANIFEST_SYNC - simulate manifest completion after 5 polls
-                        static mut manifest_polls: u32 = 0;
+                        static mut MANIFEST_POLLS: u32 = 0;
                         unsafe {
-                            manifest_polls += 1;
-                            if manifest_polls >= 5 {
+                            MANIFEST_POLLS += 1;
+                            if MANIFEST_POLLS >= 5 {
                                 eprintln!("[USB HOST] Simulating manifest completion (device stuck in dfuMANIFEST_SYNC)");
                                 device.dfu_state = DfuState::DfuManifest;
                                 device.update_dfu_status();
-                                manifest_polls = 0;
+                                MANIFEST_POLLS = 0;
                             }
                         }
                     }
@@ -884,7 +884,7 @@ impl UsbHost {
         }
         
         // Process current request if any
-        if let Some(req) = self.current_request {
+        if let Some(_req) = self.current_request {
             self.process_request(device);
             self.current_request = None;
             return true;
@@ -939,7 +939,7 @@ impl UsbHost {
     /// Send a SETUP packet to the device's EP0
     fn send_setup_packet(&self, device: &mut UsbDevice, bm_request: u8, b_request: u8, 
                          w_value: u16, w_index: u16, w_length: u16) {
-        let setup = [
+        let _setup = [
             bm_request,
             b_request,
             (w_value & 0xFF) as u8, (w_value >> 8) as u8,

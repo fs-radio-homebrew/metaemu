@@ -40,10 +40,10 @@ const MCR: usize = 0x10; // Modem Control Register
 const LSR: usize = 0x14; // Line Status Register
 const MSR: usize = 0x18; // Modem Status Register
 const SCR: usize = 0x1C; // Scratch Register
-const DLL: usize = 0x00; // Divisor Latch Low (when LCR[7]=1)
-const DLM: usize = 0x04; // Divisor Latch High (when LCR[7]=1)
+const _DLL: usize = 0x00; // Divisor Latch Low (when LCR[7]=1)
+const _DLM: usize = 0x04; // Divisor Latch High (when LCR[7]=1)
 
-const FPMCU_BAUD: u32 = 19200;
+const _FPMCU_BAUD: u32 = 19200;
 const FPMCU_SYNC0: u8 = 0xFF;
 const FPMCU_SYNC1: u8 = 0xFF;
 const FPMCU_SYNC2: u8 = 0x55;
@@ -141,10 +141,12 @@ pub struct Fpmcu {
     status_sent: bool,
     rx_callback: u32,      // ROM UART rx_byte callback (cfg+4)
     rx_thread: u8,         // thread that runs the RX callback
+    #[allow(dead_code)]
     tx_frame_buffer: Vec<u8>, // accumulated TX bytes from host
 }
 
 impl Fpmcu {
+    #[allow(dead_code)]
     pub fn new(base: u32, irq: Arc<Mutex<SystemIrqController>>, irq_num: u32) -> Self {
         Self {
             base, regs: [0; 0x40], irq, irq_num,
@@ -318,6 +320,7 @@ impl Fpmcu {
     }
 
     /// Process one byte received by the frame parser (MCU -> host direction)
+    #[allow(dead_code)]
     fn rx_byte(&mut self, c: u8) {
         match self.parser.state {
             0 => if c == 0xFF { self.parser.state = 1; }
@@ -347,6 +350,7 @@ impl Fpmcu {
         }
     }
 
+    #[allow(dead_code)]
     fn handle_mcu_cmd(&mut self, cmd: u8, data: &[u8]) {
         if self.trace {
             eprintln!("[FPMCU] MCU->host cmd {:02x} data {:02x?}", cmd, data);
@@ -368,6 +372,7 @@ impl Fpmcu {
     }
 
     /// Drain event queue (called periodically like fpmcu_poll at 0xB0435134)
+    #[allow(dead_code)]
     fn poll_events(&mut self) {
         while let Some(ev) = self.parser.pop_event() {
             let code = (ev >> 8) as u8;
@@ -388,6 +393,7 @@ impl Fpmcu {
         }
     }
 
+    #[allow(dead_code)]
     fn handle_event(&mut self, code: u8, value: u8) {
         if self.trace {
             eprintln!("[FPMCU] event code {:02x} value {:02x}", code, value);
@@ -431,6 +437,7 @@ impl Fpmcu {
     }
 
     /// Send initial status frames (when first cmd 3 received)
+    #[allow(dead_code)]
     fn send_initial_status(&mut self) {
         let spec = std::env::var("METAEMU_CDMCU_STATUS").ok().unwrap_or_default();
         for e in spec.split(',').filter(|e| !e.is_empty()) {

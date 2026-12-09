@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 /// Scaled by integer factor for visibility
 pub const OLED_WIDTH: u32 = 128;
 pub const OLED_HEIGHT: u32 = 64;
-pub const OLED_STRIDE: u32 = OLED_WIDTH / 8; // 16 bytes per row
+pub const _OLED_STRIDE: u32 = OLED_WIDTH / 8; // 16 bytes per row
 pub const OLED_BUFFER_SIZE: usize = (OLED_WIDTH * OLED_HEIGHT / 8) as usize;
 
 pub struct OledDisplay {
@@ -44,6 +44,7 @@ impl OledDisplay {
     }
 
     /// Get immutable reference to framebuffer
+    #[allow(dead_code)]
     pub fn framebuffer(&self) -> &[u8] {
         &self.framebuffer
     }
@@ -55,6 +56,7 @@ impl OledDisplay {
     }
 
     /// Set a single pixel (x, y). Layout: 8 pages x 128 columns, bit0 = top (ST7565).
+    #[allow(dead_code)]
     pub fn set_pixel(&mut self, x: u32, y: u32, on: bool) {
         if x >= OLED_WIDTH || y >= OLED_HEIGHT {
             return;
@@ -70,6 +72,7 @@ impl OledDisplay {
     }
 
     /// Get pixel value
+    #[allow(dead_code)]
     pub fn get_pixel(&self, x: u32, y: u32) -> bool {
         if x >= OLED_WIDTH || y >= OLED_HEIGHT {
             return false;
@@ -80,6 +83,7 @@ impl OledDisplay {
     }
 
     /// Write a byte to a specific page/column (SSD1309 style)
+    #[allow(dead_code)]
     pub fn write_page_byte(&mut self, page: u32, column: u32, data: u8) {
         if page >= 8 || column >= OLED_WIDTH {
             return;
@@ -90,6 +94,7 @@ impl OledDisplay {
     }
 
     /// Toggle inverted mode
+    #[allow(dead_code)]
     pub fn set_inverted(&mut self, inverted: bool) {
         self.inverted = inverted;
         self.dirty = true;
@@ -102,7 +107,7 @@ impl OledDisplay {
         }
 
         let scaled_w = (OLED_WIDTH * self.scale) as usize;
-        let scaled_h = (OLED_HEIGHT * self.scale) as usize;
+        let _scaled_h = (OLED_HEIGHT * self.scale) as usize;
 
         // Colors
         let color_on = if self.inverted { Color::BLACK } else { Color::WHITE };
@@ -201,8 +206,11 @@ impl OledDisplay {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn scale(&self) -> u32 { self.scale }
+    #[allow(dead_code)]
     pub fn width(&self) -> u32 { OLED_WIDTH * self.scale }
+    #[allow(dead_code)]
     pub fn height(&self) -> u32 { OLED_HEIGHT * self.scale }
 }
 
@@ -234,6 +242,7 @@ impl SharedOled {
     }
 
     /// Execute a closure with mutable access to the framebuffer
+    #[allow(dead_code)]
     pub fn with_framebuffer_mut<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut [u8]) -> R,

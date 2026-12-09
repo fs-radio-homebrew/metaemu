@@ -43,34 +43,34 @@ pub const BLK02062_BASE: u32 = 0x0206_2000;
 // ---- DesignWare MMC register offsets ----------------------------------
 
 const CTRL: usize = 0x00;
-const PWREN: usize = 0x04;
-const CLKDIV: usize = 0x08;
-const CLKSRC: usize = 0x0C;
-const CLKENA: usize = 0x10;
-const TMOUT: usize = 0x14;
-const CTYPE: usize = 0x18;
-const BLKSIZ: usize = 0x1C;
-const BYTCNT: usize = 0x20;
+const _PWREN: usize = 0x04;
+const _CLKDIV: usize = 0x08;
+const _CLKSRC: usize = 0x0C;
+const _CLKENA: usize = 0x10;
+const _TMOUT: usize = 0x14;
+const _CTYPE: usize = 0x18;
+const _BLKSIZ: usize = 0x1C;
+const _BYTCNT: usize = 0x20;
 const INTMASK: usize = 0x24;
 const CMDARG: usize = 0x28;
 const CMD: usize = 0x2C;
 const RESP0: usize = 0x30;
-const RESP1: usize = 0x34;
-const RESP2: usize = 0x38;
-const RESP3: usize = 0x3C;
+const _RESP1: usize = 0x34;
+const _RESP2: usize = 0x38;
+const _RESP3: usize = 0x3C;
 const MINTSTS: usize = 0x40;
 const RINTSTS: usize = 0x44;
 const STATUS: usize = 0x48;
-const FIFOTH: usize = 0x4C;
+const _FIFOTH: usize = 0x4C;
 const CDETECT: usize = 0x50;
 const _RSTN: usize = 0x78;
 const BMOD: usize = 0x80;
-const PLDMND: usize = 0x84;
+const _PLDMND: usize = 0x84;
 const DBADDR: usize = 0x88;
 const IDSTS: usize = 0x8C;
 const IDINTEN: usize = 0x90;
-const DSCADDR: usize = 0x94;
-const BUFADDR: usize = 0x98;
+const _DSCADDR: usize = 0x94;
+const _BUFADDR: usize = 0x98;
 const DATA: usize = 0x200; // FIFO window
 const DATA_1: usize = 0x204;
 const DATA_2: usize = 0x208;
@@ -78,26 +78,26 @@ const DATA_3: usize = 0x20C;
 
 // ---- RINTSTS / MINTSTS bits -------------------------------------------
 
-const INT_CD: u32 = 1 << 0;   // Card detect
-const INT_RE: u32 = 1 << 1;   // Response error
+const _INT_CD: u32 = 1 << 0;   // Card detect
+const _INT_RE: u32 = 1 << 1;   // Response error
 const INT_CMD_DONE: u32 = 1 << 2; // Command done
 const INT_DTO: u32 = 1 << 3;  // Data transfer over
 const INT_TXDR: u32 = 1 << 4; // TX data request (FIFO has room)
 const INT_RXDR: u32 = 1 << 5; // RX data request (FIFO has data)
-const INT_DCRC: u32 = 1 << 6; // Data CRC error
-const INT_RTO: u32 = 1 << 8;  // Response timeout / boot ack received
-const INT_SBE: u32 = 1 << 13; // Start bit error
-const INT_HLE: u32 = 1 << 14; // Hardware locked write error
-const INT_ACD: u32 = 1 << 15; // Auto command done
+const _INT_DCRC: u32 = 1 << 6; // Data CRC error
+const _INT_RTO: u32 = 1 << 8;  // Response timeout / boot ack received
+const _INT_SBE: u32 = 1 << 13; // Start bit error
+const _INT_HLE: u32 = 1 << 14; // Hardware locked write error
+const _INT_ACD: u32 = 1 << 15; // Auto command done
 const INT_SDIO: u32 = 1 << 16; // SDIO interrupt from card
 
 // ---- STATUS bits (read-only) ------------------------------------------
 
-const STATUS_FIFO_COUNT: u32 = 0xFFFF; // bits [15:0] = number of words in FIFO
+const _STATUS_FIFO_COUNT: u32 = 0xFFFF; // bits [15:0] = number of words in FIFO
 const STATUS_FIFO_FULL: u32 = 1 << 17;
 const STATUS_FIFO_EMPTY: u32 = 1 << 18;
 const STATUS_DATA_BUSY: u32 = 1 << 24;
-const STATUS_DMA_REQ: u32 = 1 << 31;
+const _STATUS_DMA_REQ: u32 = 1 << 31;
 
 // ---- IDMAC (internal DMA) status bits ----------------------------------
 

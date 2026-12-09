@@ -283,7 +283,7 @@ pub fn create_peripherals_0037_with(flash_data: Vec<u8>, profile: PeripheralProf
 }
 
 pub fn create_peripherals_0286(
-    irq_share: Option<Arc<Mutex<SystemIrqController>>>,
+    _irq_share: Option<Arc<Mutex<SystemIrqController>>>,
     usb_dir: Option<std::path::PathBuf>,
 ) -> Vec<Arc<Mutex<dyn Peripheral>>> {
     use crate::peripherals::{DisplayController, FrontPanelSerial, Spi1Master, FsbEngine, FsbShare, SystemIrqController, IrqShare, MeosThreadControl, SchedulerKick, ChipId, FunctionTable, At45Flash, IrqSelfTest, CoreMemPort, scb, Fpmcu, SpdifTx, FsbPort};

@@ -41,38 +41,38 @@ const SPDIF_VALIDITY:   usize = 0x2C;
 const CTRL_EN:        u32 = 1 << 0;
 const CTRL_RESET:     u32 = 1 << 1;
 const CTRL_FIFO_EN:   u32 = 1 << 2;
-const CTRL_I2S_MODE:  u32 = 1 << 3;
-const CTRL_VALID:     u32 = 1 << 4;
-const CTRL_USER:      u32 = 1 << 5;
-const CTRL_COPY:      u32 = 1 << 6;
-const CTRL_EMPH:      u32 = 1 << 7;
-const CTRL_PRO:       u32 = 1 << 8;
-const CTRL_MUTE:      u32 = 1 << 9;
-const CTRL_LOOPBACK:  u32 = 1 << 10;
+const _CTRL_I2S_MODE: u32 = 1 << 3;     // unused
+const _CTRL_VALID:    u32 = 1 << 4;     // unused
+const _CTRL_USER:     u32 = 1 << 5;     // unused
+const _CTRL_COPY:     u32 = 1 << 6;     // unused
+const _CTRL_EMPH:     u32 = 1 << 7;     // unused
+const _CTRL_PRO:      u32 = 1 << 8;     // unused (used via build_ch_status0)
+const _CTRL_MUTE:     u32 = 1 << 9;     // unused (used via spdif_mute)
+const _CTRL_LOOPBACK: u32 = 1 << 10;    // unused
 
 // STATUS bits
 const STAT_TX_EMPTY:    u32 = 1 << 0;
 const STAT_TX_FULL:     u32 = 1 << 1;
-const STAT_UNDERRUN:    u32 = 1 << 2;
-const STAT_PARITY_ERR:  u32 = 1 << 3;
-const STAT_LOCK:        u32 = 1 << 4;
+const _STAT_UNDERRUN:   u32 = 1 << 2;   // unused (used via spdif_is_underrun)
+const _STAT_PARITY_ERR: u32 = 1 << 3;   // unused
+const _STAT_LOCK:       u32 = 1 << 4;   // unused
 
 // INT_MASK / INT_STAT bits
-const INT_TX_EMPTY:   u32 = 1 << 0;
-const INT_UNDERRUN:   u32 = 1 << 1;
-const INT_PARITY:     u32 = 1 << 2;
-const INT_LOCK_CHG:   u32 = 1 << 3;
+const INT_UNDERRUN:     u32 = 1 << 1;
+const _INT_TX_EMPTY:    u32 = 1 << 0;   // unused
+const _INT_PARITY:      u32 = 1 << 2;   // unused
+const _INT_LOCK_CHG:    u32 = 1 << 3;   // unused
 
 // Channel Status bits (IEC 60958)
 const CS_PRO:       u32 = 1 << 0;
 const CS_COPY:      u32 = 1 << 1;
-const CS_EMPH:      u32 = 7 << 2;
-const CS_MODE:      u32 = 3 << 5;
-const CS_CAT:       u32 = 0xFF << 7;
-const CS_SRC_NUM:   u32 = 0xF << 15;
-const CS_CH_NUM:    u32 = 0xF << 19;
-const CS_SR:        u32 = 0xF << 24;
-const CS_CLK_ACC:   u32 = 3 << 28;
+const _CS_EMPH:     u32 = 7 << 2;     // unused, reserved for future use
+const _CS_MODE:     u32 = 3 << 5;     // unused, reserved for future use
+const _CS_CAT:      u32 = 0xFF << 7;   // unused, reserved for future use
+const _CS_SRC_NUM:  u32 = 0xF << 15;  // unused, reserved for future use
+const _CS_CH_NUM:   u32 = 0xF << 19;  // unused, reserved for future use
+const _CS_SR:       u32 = 0xF << 24;   // unused, reserved for future use
+const _CS_CLK_ACC:  u32 = 3 << 28;     // unused, reserved for future use
 
 // Sample rate codes
 const SR_44K1:  u32 = 0x0;

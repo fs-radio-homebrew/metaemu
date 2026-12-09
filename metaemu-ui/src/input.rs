@@ -170,10 +170,12 @@ impl InputState {
         self.pressed[btn.key_code() as usize]
     }
 
+    #[allow(dead_code)]
     pub fn was_just_pressed(&self, btn: ButtonId) -> bool {
         self.just_pressed[btn.key_code() as usize]
     }
 
+    #[allow(dead_code)]
     pub fn was_just_released(&self, btn: ButtonId) -> bool {
         self.just_released[btn.key_code() as usize]
     }
@@ -204,6 +206,7 @@ impl SharedInput {
         self.inner.lock().unwrap().add_encoder_delta(delta);
     }
 
+    #[allow(dead_code)]
     pub fn add_volume_delta(&self, delta: i8) {
         self.inner.lock().unwrap().add_volume_delta(delta);
     }
@@ -212,6 +215,7 @@ impl SharedInput {
         self.inner.lock().unwrap().frame_end();
     }
 
+    #[allow(dead_code)]
     pub fn get_key_queue(&self) -> Vec<u8> {
         let mut state = self.inner.lock().unwrap();
         let mut queue = Vec::new();
@@ -225,6 +229,7 @@ impl SharedInput {
         queue
     }
 
+    #[allow(dead_code)]
     pub fn is_pressed(&self, btn: ButtonId) -> bool {
         self.inner.lock().unwrap().is_pressed(btn)
     }
@@ -310,6 +315,7 @@ impl InputHandler {
         self.shared.frame_end();
     }
 
+    #[allow(dead_code)]
     pub fn shared(&self) -> &SharedInput {
         &self.shared
     }

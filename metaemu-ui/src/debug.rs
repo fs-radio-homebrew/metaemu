@@ -15,6 +15,7 @@ pub struct DebugOverlay {
     pub mem_addr: u32,
     pub mem_lines: usize,
     font_height: u32,
+    #[allow(dead_code)]
     font_width: u32,
 }
 
