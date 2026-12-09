@@ -8,6 +8,19 @@ pub use crate::cpu::BootStage;
 
 /// Load a core RAM image from core_loadscript.py output
 pub fn load_core_image(memory: &mut Memory, map_path: &str) -> Result<()> {
+    // The RAM image starts at CRT0 (or wherever the map's spans begin), but
+    // flash code still reaches ROM services through the 0x8001xxxx API
+    // veneers, which branch into the branch table at 0x80001FFC+off. Map the
+    // clean-room ROM at 0x80000000 (same window the LLE boot uses) so those
+    // calls land in ROM code instead of faulting on an unmapped fetch.
+    let mut rom = CLEANROOM_ROM.to_vec();
+    rom.resize(0x1_0000, 0);
+    memory.add_region(crate::memory::MemRegion::rom(
+        0x8000_0000,
+        0x1_0000,
+        "cleanroom_rom".to_string(),
+        rom,
+    ));
     memory.load_ram_image(map_path)
 }
 
@@ -32,10 +45,14 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
 
     let mut cpu = MetaCpu::new(memory, irq_controller);
 
-    cpu.active_regs().a0[0] = 0xB0AA5000;
-    cpu.active_regs().pc = 0xB040B000;
+    // 0037 image entry: the stage3 loader starts T2 at 0xB0375000 with
+    // A0StP=0xB085F000 (see EMULATOR_STATUS "T1..T3 entry point"). The old
+    // presets here were the 0286 span starts (0xB040B000/0xB0AA5000), which
+    // are not even mapped in the 0037 map.
+    cpu.active_regs().a0[0] = 0xB085F000;
+    cpu.active_regs().pc = 0xB0375000;
     cpu.active_regs().a1[0] = 0xB065DA78;
-    cpu.active_regs().a0[1] = 0xB0AA5000;
+    cpu.active_regs().a0[1] = 0xB085F000;
     cpu.set_boot_stage(BootStage::CRT0);
 
     Ok(cpu)

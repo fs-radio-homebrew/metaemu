@@ -227,21 +227,70 @@ impl Memory {
         let map_dir = std::path::Path::new(map_path).parent()
             .unwrap_or(std::path::Path::new("."));
 
+        let mut loaded: Vec<(u32, u32)> = Vec::new();
         for span in map.spans {
+            loaded.push((span.va, span.va.saturating_add(span.size)));
             let file_path = map_dir.join(&span.file);
-            let data = std::fs::read(&file_path)
-                .map_err(|e| anyhow!("Failed to read {}: {}", file_path.display(), e))?;
+            // Zero-only spans have no payload file: materialise them as RAM.
+            let data = match std::fs::read(&file_path) {
+                Ok(d) => d,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    debug!("RAM span without payload (zeros): {:08X} {}", span.va, span.name);
+                    Vec::new()
+                }
+                Err(e) => return Err(anyhow!("Failed to read {}: {}", file_path.display(), e)),
+            };
 
             let region = if span.perms == "rx" {
                 MemRegion::rom(span.va, span.size, span.name.clone(), data)
             } else {
                 let mut region = MemRegion::ram(span.va, span.size, span.name.clone());
-                region.data = Some(data);
+                if !data.is_empty() {
+                    // Keep the zero-filled backing when the payload is empty
+                    // so the region stays `size` bytes long.
+                    region.data = Some(data);
+                }
                 region
             };
 
             self.add_region(region);
             debug!("Loaded RAM span: {:08X}-{:08X} {} ({})", span.va, span.va + span.size, span.name, span.perms);
+        }
+
+        // The RAM image only carries spans that have a payload, but the
+        // hardware maps whole banks. Fill the holes inside the physical RAM
+        // windows so a store outside the loaded spans does not fault (e.g.
+        // the 0286 kernel writes its heap at 0xB0319000, which has no span).
+        const RAM_WINDOWS: [(u32, u32, &str); 5] = [
+            (0x8001_0000, 0x0004_0000, "sram_80010000"),
+            (0x8200_0000, 0x0001_0000, "sram_82000000"),
+            (0x6000_0000, 0x0001_0000, "ram_60000000"),
+            (0xB000_0000, 0x0200_0000, "ddr_b0000000"),
+            (0xE000_0000, 0x0200_0000, "coremem_e0000000"),
+        ];
+        loaded.sort_by_key(|&(va, _)| va);
+        for (wbase, wsize, wname) in RAM_WINDOWS {
+            let wend = wbase.saturating_add(wsize);
+            let mut cursor = wbase;
+            let add_gap = |mem: &mut Memory, from: u32, to: u32| {
+                if to > from && !mem.regions.contains_key(&from) {
+                    mem.add_region(MemRegion::ram(from, to - from, format!("{}@{:08X}", wname, from)));
+                    debug!("Filled RAM hole: {:08X}-{:08X} {}", from, to, wname);
+                }
+            };
+            for &(va, end) in &loaded {
+                if end <= wbase || va >= wend {
+                    continue;
+                }
+                let (va, end) = (va.max(wbase), end.min(wend));
+                if va > cursor {
+                    add_gap(self, cursor, va);
+                }
+                cursor = cursor.max(end);
+            }
+            if cursor < wend {
+                add_gap(self, cursor, wend);
+            }
         }
 
         // Sort ram_regions by base for binary search
@@ -502,13 +551,59 @@ struct RamMap {
     spans: Vec<RamSpan>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct RamSpan {
     va: u32,
     size: u32,
     file: String,
     name: String,
     perms: String, // "rx", "rw", "ro"
+}
+
+/// `core_loadscript.py` has emitted two shapes for `spans` over time:
+///   * current: `[[va, end], ...]` (VA span pairs; payload is `<va:08x>.bin`)
+///   * older:   `[{va, size, file, name, perms}, ...]`
+/// Accept both so the on-disk `unpack/ram_*/map.json` keeps loading.
+impl<'de> Deserialize<'de> for RamSpan {
+    fn deserialize<D>(d: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Full {
+                va: u32,
+                size: u32,
+                #[serde(default)]
+                file: Option<String>,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                perms: Option<String>,
+            },
+            Pair([u32; 2]),
+        }
+        Ok(match Repr::deserialize(d)? {
+            Repr::Full { va, size, file, name, perms } => RamSpan {
+                va,
+                size,
+                file: file.unwrap_or_else(|| format!("{:08x}.bin", va)),
+                name: name.unwrap_or_else(|| format!("span_{:08x}", va)),
+                perms: perms.unwrap_or_else(|| "rw".to_string()),
+            },
+            Repr::Pair([va, end]) => {
+                let size = end.saturating_sub(va);
+                RamSpan {
+                    va,
+                    size,
+                    file: format!("{:08x}.bin", va),
+                    name: format!("span_{:08x}", va),
+                    perms: "rw".to_string(),
+                }
+            }
+        })
+    }
 }
 impl Memory {
     /// MDC list-mode DMA. Descriptor (0x20 bytes, imageA dma_list_add):
