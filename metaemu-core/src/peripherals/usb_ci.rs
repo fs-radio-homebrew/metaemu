@@ -12,6 +12,16 @@
 //! The USB bus/host side is modelled by `crate::usb_host` (enumeration +
 //! DFU over EP0 through the dQH/dTD structures at ENDPTLISTADDR). Without it
 //! the controller stays detached, as on a board without a PC connected.
+//! Host mode (EHCI-compatible, offsets from `CAPLENGTH`, i.e. +0x140 here):
+//!   0x140 USBCMD (RS/RST/PSE/ASE/IAAD)  0x144 USBSTS (W1C)
+//!   0x148 USBINTR  0x14C FRINDEX  0x154 PERIODICLISTBASE  0x158 ASYNCLISTADDR
+//!   0x180 CONFIGFLAG  0x184 PORTSC1  (0x1A8 USBMODE: 3 = host)
+//! The async schedule walks EHCI 1.0 data structures straight out of guest
+//! memory: qHD (link, endpoint characteristics, endpoint capabilities,
+//! current qTD, then the 8-word overlay) with a qTD chain behind it
+//! (next, altnext, token, buffer[5]). The controller reaches this mode only
+//! when software says so: USBMODE = host, exactly as the firmware does
+//! (`USBMODE |= 3` during USB init) and as `sdk/.../ehci.c` now does.
 //! Assumption: HWDEVICE reports 4 device endpoints (DEVEP=4, DC=1).
 
 use crate::peripherals::{trace_mmio, Peripheral, SystemIrqController};
@@ -124,7 +134,10 @@ impl UsbCi {
     fn reset_ctrl(&mut self) {
         for o in (0x140..0x200).step_by(4) { self.w(o, 0); }
         self.w(0x140, 0x0008_0000); // USBCMD: ITC = 8 microframes
-        self.w(0x184, 0x0000_0000); // PORTSC1: not connected
+        // PORTSC1: not connected. HCSPARAMS.PPC = 1, so the root port comes up
+        // *powered* (PP=1) even in host mode: software must not have to write
+        // PP before a device can appear (EHCI 1.0, PORTSC defaults).
+        self.w(0x184, PS_PP);
         self.connect_timer = 0;
         self.port_reset = 0;
         self.update_irq();
@@ -254,9 +267,8 @@ impl UsbCi {
 
     /// One qTD (overlay in the QH) against the device. None = NAK.
     fn execute(&mut self, mem: &mut crate::memory::Memory, qh: u32, token: u32) -> Option<(u32, bool)> {
-        let ch = rd32(mem, qh + 4).unwrap_or(0);
-        let (addr, ep) = ((ch & 0x7F) as u8, ((ch >> 8) & 0xF) as u8);
-        let maxpkt = ((ch >> 16) & 0x7FF).max(1);
+        let (addr, ep) = (qh_addr(rd32(mem, qh + 4).unwrap_or(0)), qh_ep(rd32(mem, qh + 4).unwrap_or(0)));
+        let maxpkt = qh_maxpkt(rd32(mem, qh + 8).unwrap_or(0));
         let pid = (token >> 8) & 3;
         let total = ((token >> 16) & 0x7FFF) as usize;
         let cpage = (token >> 12) & 7;
@@ -305,6 +317,25 @@ impl UsbCi {
         }
     }
 }
+
+// ---- EHCI queue-head field decoding -----------------------------------
+// Layout (EHCI 1.0 §3.6.1), the one the firmware's Jungo HCD programs:
+//   dword1 Endpoint Characteristics: Addr bits 6:0, Endpt bits 10:7,
+//          EPS bits 13:11, DTC bit 14, H bit 15
+//   dword2 Endpoint Capabilities:    MaxPacketLength bits 30:16
+//   dword3 Current qTD pointer
+//   dword4..11 overlay: Next/AltNext qTD, Token, Buffer[5]
+// The previous rev read the endpoint one bit too high (bits 11:8) and the
+// packet size out of dword1, so a real qHD decoded as ep 0 / maxpkt 0.
+
+/// Device address of a qHD (Endpoint Characteristics, bits 6:0).
+pub fn qh_addr(info1: u32) -> u8 { (info1 & 0x7F) as u8 }
+
+/// Endpoint number of a qHD (Endpoint Characteristics, bits 10:7).
+pub fn qh_ep(info1: u32) -> u8 { ((info1 >> 7) & 0xF) as u8 }
+
+/// Max packet size of a qHD (Endpoint Capabilities, bits 30:16).
+pub fn qh_maxpkt(info2: u32) -> u32 { ((info2 >> 16) & 0x7FF).max(1) }
 
 fn rd32(mem: &crate::memory::Memory, a: u32) -> Option<u32> {
     mem.get_slice(a, 4).ok().map(|s| u32::from_le_bytes(s.try_into().unwrap()))
@@ -374,5 +405,122 @@ impl Peripheral for UsbCi {
     fn is_bus_master(&self) -> bool { true }
     fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
         if self.host_mode() { self.host_poll(mem); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{MemRegion, Memory};
+
+    /// A private, empty directory so the mass-storage model has a blank volume
+    /// (pointing it at /tmp would make it scan unrelated entries).
+    fn empty_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("metaemu-usbci-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// qHD fields as `sdk/frontier-silicon/fs1230/ehci/src/ehci.c` builds them
+    /// (addr 1, ep 2, high speed, 512-byte packets).
+    fn qh_info(addr: u32, ep: u32, speed: u32, maxpkt: u32) -> (u32, u32) {
+        let info1 = addr | (ep << 7) | (speed << 11) | (1 << 14) | (1 << 15);
+        (info1, (maxpkt & 0x7FF) << 16)
+    }
+
+    #[test]
+    fn qh_fields_decode_per_ehci_layout() {
+        let (info1, info2) = qh_info(1, 2, 2, 512);
+        assert_eq!((qh_addr(info1), qh_ep(info1), qh_maxpkt(info2)), (1, 2, 512));
+        // The old (wrong) decoder read the endpoint from bits 11:8 and the
+        // packet size from dword1; both must differ from the EHCI fields.
+        assert_ne!(((info1 >> 8) & 0xF) as u8, qh_ep(info1));
+        assert_eq!((info1 >> 16) & 0x7FF, 0, "MaxPacketLength is not in dword1");
+    }
+
+    /// A controller reset leaves the root port powered (HCSPARAMS.PPC=1), so a
+    /// driver that only sets CONFIGFLAG + USBCMD.RS still sees its device.
+    #[test]
+    fn port_is_powered_after_reset_and_sees_a_device() {
+        let mut ci = UsbCi::new(USB_CI_BASE);
+        assert_ne!(ci.r(PORTSC1) & PS_PP, 0, "PP must be set after reset");
+        assert_eq!(ci.r(PORTSC1) & PS_CCS, 0, "nothing connected yet");
+
+        ci.attach_device(MscDevice::new(empty_dir("port")));
+        ci.w(USBMODE, 3); // host mode, as the firmware programs it
+        ci.w(USBCMD, CMD_RS | CMD_ASE);
+        let mut mem = Memory::new();
+        let mut seen = 0;
+        for _ in 0..CONNECT_DELAY + 4 {
+            ci.bus_poll(&mut mem);
+            if ci.r(PORTSC1) & PS_CCS != 0 { seen = 1; break; }
+        }
+        assert_eq!(seen, 1, "device must connect on the powered, running port");
+        assert_ne!(ci.r(PORTSC1) & PS_CSC, 0, "connect must also flag the change");
+        assert_ne!(ci.r(USBSTS) & STS_PCI, 0, "connect must raise port change detect");
+    }
+
+    /// End-to-end: SETUP + IN qTD chain through the async schedule, exactly as
+    /// the SDK driver queues it, must read the device descriptor.
+    #[test]
+    fn async_setup_then_in_transfers_descriptor() {
+        let mut ci = UsbCi::new(USB_CI_BASE);
+        ci.attach_device(MscDevice::new(empty_dir("async")));
+        ci.device.as_mut().unwrap().address = 1; // enumerated (SET_ADDRESS done)
+        ci.w(USBMODE, 3);
+        ci.w(USBCMD, CMD_RS | CMD_ASE);
+        // A port reset enables the port; force the end state instead of
+        // walking the reset handshake (covered by the hot-plug test).
+        ci.w(PORTSC1, ci.r(PORTSC1) | PS_PE);
+
+        const QH: u32 = 0x8001_0000;
+        const QTD_SETUP: u32 = 0x8001_0100;
+        const QTD_IN: u32 = 0x8001_0140;
+        const SETUP_BUF: u32 = 0x8001_0200;
+        const DATA_BUF: u32 = 0x8001_0300;
+
+        let mut mem = Memory::new();
+        mem.add_region(MemRegion::ram(0x8001_0000, 0x1000, "ehci".into()));
+
+        // GET_DESCRIPTOR(DEVICE) 18 bytes, on EP0.
+        let setup = [0x80u8, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0x00];
+        for (i, b) in setup.iter().enumerate() {
+            mem.write8(SETUP_BUF + i as u32, *b).unwrap();
+        }
+        let (info1, info2) = qh_info(1, 0, 2, 64);
+        let wr = |mem: &mut Memory, a: u32, v: u32| mem.write32(a, v).unwrap();
+        // qHD.
+        wr(&mut mem, QH, 1); // next = terminate
+        wr(&mut mem, QH + 4, info1);
+        wr(&mut mem, QH + 8, info2);
+        wr(&mut mem, QH + 0x0C, 0); // current qTD
+        wr(&mut mem, QH + 0x10, QTD_SETUP); // overlay next qTD
+        wr(&mut mem, QH + 0x14, 1); // alt next = terminate
+        wr(&mut mem, QH + 0x18, 0); // overlay token: no active qTD
+        // qTD SETUP -> qTD IN.
+        wr(&mut mem, QTD_SETUP, QTD_IN);
+        wr(&mut mem, QTD_SETUP + 4, 1);
+        wr(&mut mem, QTD_SETUP + 8, (1 << 7) | (8 << 16) | (2 << 8) | (1 << 15));
+        wr(&mut mem, QTD_SETUP + 0x0C, SETUP_BUF);
+        // qTD IN 18 bytes.
+        wr(&mut mem, QTD_IN, 1);
+        wr(&mut mem, QTD_IN + 4, 1);
+        wr(&mut mem, QTD_IN + 8, (1 << 7) | (18 << 16) | (1 << 8) | (1 << 15));
+        wr(&mut mem, QTD_IN + 0x0C, DATA_BUF);
+
+        ci.w(ASYNCLISTADDR, QH);
+        ci.bus_poll(&mut mem);
+
+        let tok = |mem: &Memory, a: u32| {
+            let s = mem.get_slice(a + 8, 4).unwrap();
+            u32::from_le_bytes(s.try_into().unwrap())
+        };
+        assert_eq!(tok(&mem, QTD_SETUP) & (1 << 7), 0, "SETUP qTD must complete");
+        assert_eq!(tok(&mem, QTD_IN) & (1 << 7), 0, "IN qTD must complete");
+        let desc = mem.get_slice(DATA_BUF, 18).unwrap();
+        assert_eq!(desc[0], 18, "bLength of the device descriptor");
+        assert_eq!(desc[1], 1, "bDescriptorType = DEVICE");
+        assert_eq!(u16::from_le_bytes([desc[2], desc[3]]), 0x0200, "bcdUSB");
     }
 }
