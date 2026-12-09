@@ -29,11 +29,29 @@ pub struct AdcController {
     gpio_164: u32,
     /// Deterministic 2-bit jitter for entropy (from AGENTS.md)
     jitter: u32,
+
+    // --- Audio clock / PLL block (same 0x02047000 window, SDK fs1230/clk) ---
+    // Reconstructed registers (sdk/frontier-silicon/fs1230/clk):
+    //   0x02047060 (off 0x060) Audio PLL / clock control
+    //   0x02047150 (off 0x150) Audio clock divider
+    //   0x02047160 (off 0x160) Audio clock status
+    //   0x02047304 (off 0x304) PLL lock status (bit 0 = locked)
+    /// 0x02047060: audio PLL control word (written once; sets the PLL)
+    audio_pll: u32,
+    /// 0x02047150: audio clock divider
+    audio_div: u32,
+    /// 0x02047160: audio clock status
+    audio_stat: u32,
+    /// PLL locked flag. Raised when the audio PLL is programmed so the
+    /// firmware's clk_pll_wait_lock() loop on 0x02047304 bit 0 completes
+    /// instead of spinning for ever (lock reads were 0 before this change).
+    audio_pll_locked: bool,
 }
 
 impl AdcController {
     pub fn new(base: u32) -> Self {
-        Self { base, enable: 0, config: 0, data: 0, gpio_154: 0, gpio_164: 0, jitter: 0 }
+        Self { base, enable: 0, config: 0, data: 0, gpio_154: 0, gpio_164: 0, jitter: 0,
+               audio_pll: 0, audio_div: 0, audio_stat: 0, audio_pll_locked: false }
     }
 
     fn start_conversion(&mut self) {
@@ -55,6 +73,11 @@ impl Peripheral for AdcController {
             0x154 => self.gpio_154,
             0x158 => self.enable,
             0x164 => self.gpio_164,
+            // Audio clock / PLL block
+            0x060 => self.audio_pll,
+            0x150 => self.audio_div,
+            0x160 => self.audio_stat,
+            0x304 => if self.audio_pll_locked { 0x1 } else { 0x0 }, // PLL_LOCK bit 0
             _ => 0,
         })
     }
@@ -68,6 +91,10 @@ impl Peripheral for AdcController {
             0x154 => { self.gpio_154 = val; }
             0x158 => { self.enable = val; }
             0x164 => { self.gpio_164 = val; }
+            // Audio clock / PLL block
+            0x060 => { self.audio_pll = val; self.audio_pll_locked = true; }
+            0x150 => { self.audio_div = val; }
+            0x160 => { self.audio_stat = val; }
             _ => {}
         }
         Ok(())
