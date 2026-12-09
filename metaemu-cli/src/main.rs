@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use metaemu_core::{create_cpu_0037, create_cpu_0286, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_from_ram_image, MetaCpu, StopReason};
 use metaemu_core::peripherals::{UsbDevice, UsbHost};
 use std::fs;
 use std::path::PathBuf;
@@ -14,11 +14,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run 0037 core from RAM image (map.json + VA.bin files)
-    Run0037 {
+    /// Run a core from a RAM image (map.json + VA.bin files). The machine
+    /// comes from config/<id>.yaml, like the flash boot.
+    RunRam {
         /// Path to map.json from core_loadscript.py
         #[arg(short, long)]
         map: PathBuf,
+
+        /// Product customisation id: the machine is config/<id>.yaml
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+
+        /// Hardware description YAML (overrides --id; same as METAEMU_HW_CONFIG)
+        #[arg(long, value_name = "FILE")]
+        hw: Option<PathBuf>,
 
         /// Maximum instructions to execute (0 = unlimited)
         #[arg(short, long, default_value = "0")]
@@ -37,25 +46,8 @@ enum Commands {
         dump_regs: bool,
     },
 
-    /// Run 0286 core from RAM image
-    Run0286 {
-        #[arg(short, long)]
-        map: PathBuf,
-
-        #[arg(short, long, default_value = "0")]
-        max_instr: u64,
-
-        #[arg(short, long)]
-        step: bool,
-
-        #[arg(short = 'b', long)]
-        breakpoint: Vec<u32>,
-
-        #[arg(long)]
-        dump_regs: bool,
-    },
-
-    /// Run 0037 from raw AT45DB flash dump (LLE boot chain)
+    /// Run from a raw AT45DB flash dump (LLE boot chain); the product comes
+    /// from the flash name field and config/<id>.yaml describes the machine
     RunFlash {
         /// Path to raw flash dump (.BIN)
         #[arg(short, long)]
@@ -74,7 +66,7 @@ enum Commands {
         dump_regs: bool,
     },
 
-    /// Run 0037 from raw AT45DB flash dump using REAL ROM boot code
+    /// Same, but starting from the real ROM boot code
     RunFlashRom {
         /// Path to raw flash dump (.BIN)
         #[arg(short, long)]
@@ -96,8 +88,8 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         save_flash: Option<PathBuf>,
 
-        /// Connect the Ethernet port (0286 KSZ8851) to the host network
-        /// (user-mode NAT: no admin rights, no TAP/bridge helper)
+        /// Connect the Ethernet port (KSZ8851SNL, if the board has one) to the
+        /// host network (user-mode NAT: no admin rights, no TAP/bridge helper)
         #[arg(long)]
         net: bool,
 
@@ -120,8 +112,8 @@ enum Commands {
         #[arg(long, value_name = "DIR")]
         usb_dir: Option<PathBuf>,
 
-        /// Hardware description YAML (default: config/<id>.yaml, then the
-        /// hardcoded per-core profile)
+        /// Hardware description YAML (default: config/<id>.yaml, id taken
+        /// from the flash name field)
         #[arg(long, value_name = "FILE")]
         hw: Option<PathBuf>,
 
@@ -177,11 +169,8 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Run0037 { map, max_instr, step, breakpoint, dump_regs } => {
-            run_core("0037", &map, max_instr, step, breakpoint, dump_regs)
-        }
-        Commands::Run0286 { map, max_instr, step, breakpoint, dump_regs } => {
-            run_core("0286", &map, max_instr, step, breakpoint, dump_regs)
+        Commands::RunRam { map, id, hw, max_instr, step, breakpoint, dump_regs } => {
+            run_ram(&map, id, hw, max_instr, step, breakpoint, dump_regs)
         }
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs)
@@ -202,22 +191,21 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn run_core(
-    core: &str,
+fn run_ram(
     map_path: &PathBuf,
+    id: Option<String>,
+    hw: Option<PathBuf>,
     max_instr: u64,
     step: bool,
     breakpoints: Vec<u32>,
     dump_regs: bool,
 ) -> anyhow::Result<()> {
-    println!("=== metaemu: Loading {} core from {} ===", core, map_path.display());
+    println!("=== metaemu: Loading RAM image from {} ===", map_path.display());
 
+    let (path, cfg) = metaemu_core::hw::select(hw.as_deref(), id.as_deref())?;
+    println!("[BOOT] machine: {} ({})", cfg.id, path.display());
     let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
-    let mut cpu = match core {
-        "0037" => create_cpu_0037(map_str)?,
-        "0286" => create_cpu_0286(map_str, None)?,
-        _ => anyhow::bail!("Unknown core: {}", core),
-    };
+    let mut cpu = create_cpu_from_ram_image(map_str, &cfg, None)?;
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);
@@ -484,15 +472,20 @@ fn prepare_hw(
         let cfg = hw::load(&p)?;
         (p, cfg)
     } else {
-        let id = metaemu_core::peripherals::boot_core_from_flash(&raw);
+        let id = hw::product_id_from_flash(&raw).ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot identify the product: the flash name field (0x10800) is blank.\n\
+                 Pass --hw config/<id>.yaml (or set METAEMU_HW_CONFIG / METAEMU_CORE=<id>)."
+            )
+        })?;
         match hw::resolve(id) {
             Some((p, c)) => (p, c),
-            None => {
-                if dump {
-                    println!("[HW] no config/<{:04}>.yaml found; the hardcoded profile is in use", id);
-                }
-                return Ok(());
-            }
+            None => anyhow::bail!(
+                "no config/{:04}.yaml for product {:04} (search: METAEMU_HW_DIR, cwd, .., crate root, exe dir).\n\
+                 Point at a file with --hw or METAEMU_HW_CONFIG.",
+                id,
+                id
+            ),
         }
     };
 

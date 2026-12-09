@@ -1,4 +1,4 @@
-use metaemu_core::{create_cpu_0037, create_cpu_from_flash_lle, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_from_ram_image, create_cpu_from_flash_lle, MetaCpu, StopReason};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;
@@ -161,11 +161,19 @@ struct LedState {
 }
 
 impl EmulatorApp {
-    /// Create from RAM image (map.json)
-    pub fn new_ram(map_path: PathBuf, scale: u32) -> anyhow::Result<Self> {
+    /// Create from RAM image (map.json). The machine comes from the product
+    /// config, exactly like the flash boot.
+    pub fn new_ram(
+        map_path: PathBuf,
+        scale: u32,
+        hw: Option<PathBuf>,
+        id: Option<String>,
+    ) -> anyhow::Result<Self> {
         println!("metaemu-ui: RAM Image mode");
         let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid map path"))?;
-        let cpu = create_cpu_0037(map_str)?;
+        let (path, cfg) = metaemu_core::hw::select(hw.as_deref(), id.as_deref())?;
+        println!("  Machine: {} ({})", cfg.id, path.display());
+        let cpu = create_cpu_from_ram_image(map_str, &cfg, None)?;
         Self::new_internal(cpu, scale)
     }
 
@@ -616,11 +624,17 @@ fn main() -> anyhow::Result<()> {
     let mut net_verbose = false;
     let mut net_fwd: Vec<String> = Vec::new();
     let mut wifi = false;
+    let mut hw_path: Option<PathBuf> = None;
+    let mut product_id: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         if a == "--skin" {
             skin_id = it.next().cloned();
+        } else if a == "--hw" {
+            hw_path = it.next().map(PathBuf::from);
+        } else if a == "--id" {
+            product_id = it.next().cloned();
         } else if a == "--no-skin" {
             no_skin = true;
         } else if a == "--help" || a == "-h" {
@@ -675,12 +689,13 @@ fn main() -> anyhow::Result<()> {
             (BootMode::RamImage, PathBuf::from(arg), if args.len() > 2 { args[2].parse().unwrap_or(4) } else { 4 })
         }
     } else {
-        // Default: try flash dump first, then RAM image
-        let flash_default = PathBuf::from("dump/Roberts istream2 at45db 528 22nov24.BIN");
-        if flash_default.exists() {
-            (BootMode::FlashDump, flash_default, 4)
-        } else {
-            (BootMode::RamImage, PathBuf::from("/home/eddi/Technisat DigitRadio 580/unpack/ram_0037/map.json"), 4)
+        // No path: the only flash dump in ./dump, if there is exactly one.
+        match first_flash_dump() {
+            Some(dump) => (BootMode::FlashDump, dump, 4),
+            None => {
+                print_help();
+                anyhow::bail!("no firmware image given (and no single flash dump in ./dump)");
+            }
         }
     };
 
@@ -733,6 +748,17 @@ fn main() -> anyhow::Result<()> {
     // Flash persistence: by default the flash dump is rewritten at exit with the
     // firmware's writes (settings/NVRAM), like a real radio. --volatile discards
     // them, --save-flash FILE writes them to another file instead.
+    // The machine description is data: --hw / --id pick the product config for
+    // either boot mode (the flash boot resolves it inside the loader).
+    if let Some(p) = &hw_path {
+        std::env::set_var("METAEMU_HW_CONFIG", p);
+    }
+    if let Some(id) = &product_id {
+        if std::env::var_os("METAEMU_CORE").is_none() {
+            std::env::set_var("METAEMU_CORE", id);
+        }
+    }
+
     let flash_save_path = match boot_mode {
         BootMode::FlashDump if !volatile => Some(save_to.clone().unwrap_or_else(|| path.clone())),
         _ => None,
@@ -744,7 +770,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let mut app = match boot_mode {
-        BootMode::RamImage => EmulatorApp::new_ram(path, scale)?,
+        BootMode::RamImage => EmulatorApp::new_ram(path, scale, hw_path.clone(), product_id.clone())?,
         BootMode::FlashDump => {
             if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
                 if let Ok(raw) = std::fs::read(&path) { metaemu_core::hwdetect::report_flash(&raw); }
@@ -783,6 +809,37 @@ fn main() -> anyhow::Result<()> {
     if let Some(r) = st.cpu.probe_report() { eprint!("{}", r); }
     if let Some(r) = st.cpu.callwatch_report() { eprint!("{}", r); }
     Ok(())
+}
+
+/// The flash dump to boot when the command line names none: the only
+/// `*.bin`/`*.BIN` file in the usual dump directories (nothing is assumed about
+/// which product it is; the product comes from the flash name field).
+fn first_flash_dump() -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in ["dump", "../dump"] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        found.extend(
+            rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("bin"))
+                        .unwrap_or(false)
+            }),
+        );
+    }
+    found.sort();
+    match found.len() {
+        1 => Some(found.remove(0)),
+        0 => None,
+        n => {
+            eprintln!("[UI] {} flash dumps in ./dump and ../dump; name one on the command line:", n);
+            for p in &found {
+                eprintln!("  {}", p.display());
+            }
+            None
+        }
+    }
 }
 
 /// TFT panel geometry from METAEMU_TFT ("320x240"), set by --tft or auto-detection.
@@ -868,31 +925,36 @@ USAGE
   metaemu-ui [OPTIONS] [<flash.bin | map.json>] [scale]
 
   <flash.bin>   raw AT45DB flash dump (.bin/.BIN): full LLE boot (ROM -> stage2 -> image A/B)
-  <map.json>    RAM image (core segments + map), legacy 0037 mode
+  <map.json>    RAM image (core segments + map), with --hw/--id for the machine
   scale         OLED zoom factor (default 4)
-  No path: "dump/Roberts istream2 at45db 528 22nov24.BIN" if present, else the 0037 RAM image.
+  No path: the single flash dump in ./dump or ../dump, if there is exactly one.
 
 OPTIONS
+  --hw <file>   hardware description YAML (default: config/<id>.yaml, the id taken
+                from the firmware name at flash 0x10800). Same as METAEMU_HW_CONFIG.
+                Without a flash image (RAM image mode) --hw or --id is required.
+  --id <id>     product customisation id: the machine is config/<id>.yaml
   --skin <id>   force skin <id>.json (searched in $METAEMU_SKIN_DIR, <exe>/skin, ./skin)
   --no-skin     plain UI (no product photo)
                 Default: skin auto-detected from the firmware name at flash 0x10800
                 (ir-mmi-FS2026-0500-<id>_V...bin -> <id>.json), plain UI if missing.
   --dfu         power on holding the USB-DFU key combination (as on the real radio).
-                imageB reads the key ladder on AUX ADC ch1/ch2:
-                  0286 DigitRadio 580: ch1 450..488, ch2 219..257 (emulated 469/238)
-                  0037 Roberts:        ch1 219..257, ch2 219..257 (emulated 238/238)
-                then stores boot mode 0x10, soft-resets the SoC and stage2 starts
-                image A ("Waiting for PC wizard..."). Same as METAEMU_BOOT_KEYS=dfu.
+                imageB reads the key ladder on AUX ADC ch1/ch2; when ch1 falls in
+                the board's window (ch2 219..257) it stores boot mode 0x10,
+                soft-resets the SoC and stage2 starts image A ("Waiting for PC
+                wizard..."). The voltages come from the board config
+                (`boot.dfu_keys`). Same as METAEMU_BOOT_KEYS=dfu.
   --dfu-strap   emulator shortcut: start image A directly (METAEMU_BOOT_IMAGE=A)
   --tft         colour TFT display (320x240 RGB565 framebuffer in RAM, TFT cores);
                 automatic for known TFT customisations (0067), --no-tft to disable.
                 METAEMU_TFT=WxH sets the geometry, METAEMU_TFT_PTR=<hex> the address
-                of the framebuffer pointer (default [T2 GbP + 0x70628], 0067).
+                of the framebuffer pointer (default [T2 GbP + 0x70628]).
   --volatile    do not save the flash at exit (firmware writes are discarded)
   --save-flash <file>  save the flash at exit to <file> instead of the input dump
                 Default: the flash dump is updated at exit (only if it changed),
                 so settings/wizard/NVRAM persist across runs as on the real radio.
-  --net         connect the Ethernet port (0286 KSZ8851) to the host network.
+  --net         connect the Ethernet port (KSZ8851SNL, when the board has one) to
+                the host network.
                 User-mode NAT inside the emulator: no admin rights, no TAP/bridge
                 helper (Linux and Windows). Radio 10.0.2.15 (DHCP), gateway/DNS
                 10.0.2.2; connecting to 10.0.2.2 from the radio reaches the host's
@@ -914,13 +976,13 @@ CONTROLS
   F9 audio test tone (440 Hz)   F10 audio mute
 
 KEYBOARD -> FRONT PANEL
-  0037 Roberts (kernel key scanner, sdk/docs/INPUT_SEARCH.md):
+  Default map (front-panel key scanner, sdk/docs/INPUT_SEARCH.md):
   Up/Down (or Right/Left, mouse wheel)  tuning encoder (encoder 0)
   PgUp/PgDn or +/-                      volume up/down (encoder 1)
   Enter = Select   Tab = Mode   Backspace = Menu
-  0286 DigitRadio 580: Select = ch1 index 1 (key 2; Enter uses the skin mapping)
-  Raw ladder keys: 1..9 = ch1 index 0..8 (1 Mode, 2 Menu, 4 Select),
-                   Z X C V B N M , . = ch2 index 0..8 (V Alarm; others not mapped yet)
+  Raw ladder keys: 1..9 = ch1 index 0..8, Z X C V B N M , . = ch2 index 0..8
+  With a skin, Enter presses the skin's own "select" control, so each product
+  uses its own ladder position instead of the default above.
   Skin: click a button / turn the wheel over a knob. Known names (mode, menu,
   select, alarm) map automatically; others via "panel": "ladder:<ch>:<index>"
   in the skin JSON (knobs: "panel_encoder": 0|1, "panel_press": "ladder:..");
@@ -928,9 +990,11 @@ KEYBOARD -> FRONT PANEL
 
 ENVIRONMENT VARIABLES
  Boot / hardware
-  METAEMU_BOOT_KEYS=dfu        hold the DFU key combination at power-on (= --dfu)
+  METAEMU_BOOT_KEYS=dfu        hold the board's DFU key combination at power-on (= --dfu)
   METAEMU_BOOT_IMAGE=A|DFU     boot straps select image A (USB DFU); default image B
-  METAEMU_PERIPHERALS=all      legacy full peripheral set (default: validated boot set)
+  METAEMU_HW_CONFIG=<file>     machine description (same as --hw)
+  METAEMU_HW_DIR=<dir>         where to look for config/<id>.yaml
+  METAEMU_CORE=<id>            override the product id read from the flash name field
   METAEMU_CPU_MHZ=<n>          core clock for the timer model (default 166)
   METAEMU_CPI=<n>              fixed cycles per instruction (default: per-class model)
   METAEMU_INSNS_PER_US=<n>     legacy timer: 1 TXTIMER tick every n instructions

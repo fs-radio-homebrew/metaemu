@@ -23,6 +23,14 @@ soc:
 audio:
   output: [pt2314, sta333]
 
+# Boot straps: the key-ladder voltages (AUX ADC counts) that select image A
+# (USB DFU) at power-on. imageB reads ch1 and, when it falls in the board's
+# ladder window (450..488 here), soft-resets into the DFU image; ch2 is the
+# 219..257 reference window. Below: window centres. `METAEMU_BOOT_KEYS=dfu`
+# holds them, exactly like pressing the keys on the radio.
+boot:
+  dfu_keys: { ch1: 469, ch2: 238 }
+
 devices:
   # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
   - { kind: front_panel, base: 0x02040000, name: front_panel }

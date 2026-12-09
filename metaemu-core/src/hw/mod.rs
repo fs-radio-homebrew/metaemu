@@ -63,9 +63,35 @@ pub struct HwConfig {
     /// Where this product's audio actually comes out (see [`AudioCfg`]).
     #[serde(default, skip_serializing_if = "is_default_audio")]
     pub audio: AudioCfg,
+    /// Board boot straps the firmware samples at power-on (see [`BootCfg`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<BootCfg>,
     /// Directory the file was read from; layer files are searched next to it.
     #[serde(skip)]
     pub dir: Option<PathBuf>,
+}
+
+/// Board boot straps: `boot:` in `config/<id>.yaml`.
+///
+/// The FS1230 boot code reads a key-ladder voltage through the AUX ADC and, if
+/// it falls in a window, resets into image A (USB DFU). The window is a
+/// property of the board's key ladder, not of the silicon: the range is in the
+/// firmware, the voltage that lands in it is the OEM's wiring. A board that
+/// has no such combination simply omits the section.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct BootCfg {
+    /// Key-ladder voltages (AUX ADC counts) held to select image A at power-on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dfu_keys: Option<DfuKeys>,
+}
+
+/// `boot.dfu_keys` — window centres of the DFU key combination.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+pub struct DfuKeys {
+    /// AUX ADC channel 1 (the channel whose window selects the mode).
+    pub ch1: u16,
+    /// AUX ADC channel 2 (the 219..257 window of imageB `boot_key_mode_detect`).
+    pub ch2: u16,
 }
 
 fn is_default_audio(a: &AudioCfg) -> bool {
@@ -431,20 +457,21 @@ pub fn autodetect_path(dir: &Path, id: &str) -> PathBuf {
 /// Look for the hardware config of customisation `core_id`.
 ///
 /// Search order:
-/// 1. `METAEMU_HW_CONFIG=<path>` (set it to `none` to force the legacy profile)
+/// 1. `METAEMU_HW_CONFIG=<path>`
 /// 2. `config/<id>.yaml` under `METAEMU_HW_DIR`, the cwd, `..`, the crate root
 ///    and the directory of the running executable
 ///
-/// Returns `None` when nothing is found, so the caller can fall back to the
-/// hardcoded per-core profile.
+/// Returns `None` when nothing is found: the caller reports it, there is no
+/// hardcoded machine to fall back to.
 pub fn resolve(core_id: u32) -> Option<(PathBuf, HwConfig)> {
-    let id = format!("{:04}", core_id);
+    resolve_id(&format!("{:04}", core_id))
+}
+
+/// [`resolve`] for an id that is already a string (e.g. from `--id`).
+pub fn resolve_id(id: &str) -> Option<(PathBuf, HwConfig)> {
+    let id = id.trim();
     if let Some(v) = std::env::var_os("METAEMU_HW_CONFIG") {
-        let v = v.to_string_lossy().to_string();
-        if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("legacy") {
-            return None;
-        }
-        let p = PathBuf::from(&v);
+        let p = PathBuf::from(v);
         return match load(&p) {
             Ok(c) => Some((p, c)),
             Err(e) => {
@@ -466,7 +493,7 @@ pub fn resolve(core_id: u32) -> Option<(PathBuf, HwConfig)> {
         }
     }
     for d in dirs {
-        let p = config_path(&d, &id);
+        let p = config_path(&d, id);
         if p.is_file() {
             return match load(&p) {
                 Ok(c) => Some((p, c)),
@@ -478,6 +505,46 @@ pub fn resolve(core_id: u32) -> Option<(PathBuf, HwConfig)> {
         }
     }
     None
+}
+
+/// The machine a caller selected explicitly, for runs where no flash image can
+/// name the product (a RAM image): `--hw FILE` first, then `--id`, then
+/// `METAEMU_HW_CONFIG` / `METAEMU_CORE`. There is no built-in default.
+pub fn select(hw: Option<&Path>, id: Option<&str>) -> Result<(PathBuf, HwConfig)> {
+    if let Some(p) = hw {
+        return Ok((p.to_path_buf(), load(p)?));
+    }
+    if let Some(id) = id {
+        if let Some(c) = resolve_id(id) {
+            return Ok(c);
+        }
+        bail!("no hardware config for id '{}' (looked for config/{}.yaml)", id, id);
+    }
+    if std::env::var_os("METAEMU_HW_CONFIG").is_some() {
+        if let Some(c) = resolve_id("") {
+            return Ok(c);
+        }
+    }
+    if let Ok(v) = std::env::var("METAEMU_CORE") {
+        if let Ok(n) = v.trim().parse::<u32>() {
+            if let Some(c) = resolve(n) {
+                return Ok(c);
+            }
+        }
+    }
+    bail!("no machine selected: pass --id <ID> (config/<ID>.yaml) or --hw <FILE>, or set METAEMU_HW_CONFIG")
+}
+
+/// Product id the flash image claims: the 4-digit customisation in the name
+/// field (page 128, 0x10800, `ir-mmi-FS2026-0500-0286_...`), overridable with
+/// `METAEMU_CORE` for donor dumps whose name field is blank.
+pub fn product_id_from_flash(flash: &[u8]) -> Option<u32> {
+    if let Ok(v) = std::env::var("METAEMU_CORE") {
+        if let Ok(n) = v.trim().parse::<u32>() {
+            return Some(n);
+        }
+    }
+    customisation_from_flash(flash)
 }
 
 // ---------------------------------------------------------------------------
@@ -830,6 +897,12 @@ pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result
         }
     }
 
+    // The board says which key-ladder voltages select image A (USB DFU).
+    match cfg.boot.as_ref().and_then(|b| b.dfu_keys) {
+        Some(keys) => set_dfu_keys(keys.ch1, keys.ch2),
+        None => set_dfu_keys(0, 0),
+    }
+
     eprintln!(
         "[HW] {} ({}): {} devices, {} declared [soc {} / {}]",
         cfg.id,
@@ -1040,6 +1113,13 @@ pub fn describe(cfg: &HwConfig) -> String {
     ));
     let out: Vec<&str> = cfg.audio.outputs().iter().map(|o| o.label()).collect();
     text.push_str(&format!("audio   : {}\n", out.join(" -> ")));
+    text.push_str(&format!(
+        "boot    : {}\n",
+        match cfg.boot.as_ref().and_then(|b| b.dfu_keys) {
+            Some(k) => format!("DFU keys ch1 {} / ch2 {}", k.ch1, k.ch2),
+            None => "no DFU key combination declared".to_string(),
+        }
+    ));
     match resolve_plan(cfg) {
         Ok(r) => {
             text.push_str("layers  :");
@@ -1136,31 +1216,38 @@ mod tests {
         assert_eq!(off.audio.outputs(), vec![AudioOutput::None]);
     }
 
-    /// The shipped products declare their real audible path, and every stage is
-    /// backed by a chip the board actually carries on a bus.
+    /// Every shipped product declares an audible path whose stages are backed
+    /// by chips the board actually carries on a bus, and a DFU key ladder whose
+    /// combo is explicit rather than implied by its id.
     #[test]
-    fn shipped_products_declare_an_implemented_audio_chain() {
+    fn shipped_products_describe_only_hardware_they_carry() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("config");
-        // 0037 plays through the serialiser, 0286 through its I2C audio chain.
-        let want = [
-            ("0037", vec![AudioOutput::Audser]),
-            ("0286", vec![AudioOutput::Pt2314, AudioOutput::Sta333]),
-        ];
-        for (id, expected) in want {
-            let cfg = load(&dir.join(format!("{}.yaml", id))).expect("product config loads");
-            let outs = cfg.audio.outputs();
-            assert_eq!(outs, expected, "{}: audible path", id);
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).expect("config dir") {
+            let path = entry.expect("entry").path();
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            // Products are the 4-digit customisation ids; layers have names.
+            if path.extension().and_then(|e| e.to_str()) != Some("yaml") || stem.len() != 4 {
+                continue;
+            }
+            checked += 1;
+            let cfg = load(&path).expect("product config loads");
             let plan = plan_all(&cfg).expect("device map resolves");
-            for out in outs {
+            for out in cfg.audio.outputs() {
                 // Every audio processor in the path must be a chip the board
                 // really carries on an SCB bus (`audser` needs no slave).
                 if let Some(dev) = out.scb_device() {
                     let present = plan.iter().any(|d| {
                         d.kind == DevKind::Scb && d.slaves.iter().any(|s| s.dev == dev)
                     });
-                    assert!(present, "{}: {} is in the audio path but not on any SCB bus", id, out.label());
+                    assert!(present, "{}: {} is in the audio path but not on any SCB bus", cfg.id, out.label());
                 }
             }
+            if let Some(keys) = cfg.boot.as_ref().and_then(|b| b.dfu_keys) {
+                assert!(keys.ch1 != 0, "{}: boot.dfu_keys.ch1 must be a real voltage", cfg.id);
+                assert!((219..=257).contains(&keys.ch2), "{}: boot.dfu_keys.ch2 outside the firmware window", cfg.id);
+            }
         }
+        assert!(checked >= 2, "expected the shipped product files in {}", dir.display());
     }
 }

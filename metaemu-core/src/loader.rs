@@ -1,4 +1,5 @@
-use crate::{Memory, MetaCpu, create_peripherals_0037, create_peripherals_0286};
+use crate::hw::{self, HwConfig};
+use crate::{Memory, MetaCpu};
 use std::sync::{Arc, Mutex};
 use crate::flash::At45dbFlash;
 use anyhow::{anyhow, Result};
@@ -29,14 +30,23 @@ pub fn load_core_image(memory: &mut Memory, map_path: &str) -> Result<()> {
     memory.load_ram_image(map_path)
 }
 
-/// Create a MetaCpu configured for 0037 (Roberts iStream2) from RAM image
-pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
-    let mut memory = Memory::new();
+/// Create a MetaCpu from a `core_loadscript.py` RAM image (map.json + payload
+/// spans).
+///
+/// The machine comes from `cfg`, the same `config/<id>.yaml` the flash boot
+/// uses: there is no per-product device list in this file.
+pub fn create_cpu_from_ram_image(
+    map_path: &str,
+    cfg: &HwConfig,
+    usb_dir: Option<std::path::PathBuf>,
+) -> Result<MetaCpu> {
+    println!("[BOOT] RAM image {} -> product {} ({})", map_path, cfg.id, cfg.product);
+    // A RAM image carries no dataflash: the AT45 model is simply empty.
+    let hw = hw::build(cfg, Vec::new(), usb_dir)?;
+    let mut memory = Memory::with_audio_path(hw.audio_path.clone());
     load_core_image(&mut memory, map_path)?;
 
-    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
-    let peripherals = create_peripherals_0037(None);
-
+    let peripherals = hw.peripherals;
     for p in &peripherals {
         let p_locked = p.lock().unwrap();
         let region = crate::memory::MemRegion::mmio(
@@ -48,52 +58,19 @@ pub fn create_cpu_0037(map_path: &str) -> Result<MetaCpu> {
         memory.add_region(region);
     }
 
-    // Share the controller with the IRQ test source (if enabled).
-    let irq_controller = peripherals.iter().find_map(|p| {
-        let pl = p.lock().unwrap();
-        pl.irq_controller()
-    }).unwrap_or_else(|| Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new())));
-    let mut cpu = MetaCpu::new(memory, irq_controller);
+    let mut cpu = MetaCpu::new(memory, hw.irq.clone());
+    cpu.fsb = hw.fsb.clone();
 
-    cpu.active_regs().a0[0] = 0xB0AA5000;
-    cpu.active_regs().pc = 0xB040B000;
-    cpu.active_regs().a1[0] = 0xB065DA78;
-    cpu.active_regs().a0[1] = 0xB0AA5000;
-    cpu.set_boot_stage(BootStage::CRT0);
-
-    Ok(cpu)
-}
-
-/// Create a MetaCpu configured for 0286 (DigitRadio 580) from RAM image
-pub fn create_cpu_0286(map_path: &str, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
-    let mut memory = Memory::new();
-    load_core_image(&mut memory, map_path)?;
-
-    let irq_controller = Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new()));
-    let peripherals = create_peripherals_0286(None, usb_dir);
-
-    for p in &peripherals {
-        let p_locked = p.lock().unwrap();
-        let region = crate::memory::MemRegion::mmio(
-            p_locked.base_addr(),
-            p_locked.size(),
-            p_locked.name().to_string(),
-            p.clone()
-        );
-        memory.add_region(region);
-    }
-
-    // Share the controller with the IRQ test source (if enabled).
-    let irq_controller = peripherals.iter().find_map(|p| {
-        let pl = p.lock().unwrap();
-        pl.irq_controller()
-    }).unwrap_or_else(|| Arc::new(Mutex::new(crate::peripherals::SystemIrqController::new())));
-    let mut cpu = MetaCpu::new(memory, irq_controller);
-
-    cpu.active_regs().a0[0] = 0xB0AA5000;
-    cpu.active_regs().pc = 0xB040B000;
-    cpu.active_regs().a1[0] = 0xB065DA78;
-    cpu.active_regs().a0[1] = 0xB0AA5000;
+    // Kernel entry: CRT0 of the linked image, with the stack and the global
+    // base pointer the image expects. These come from the map, not from the
+    // product: every MEOS RAM image seen so far starts here.
+    const RAM_IMAGE_ENTRY_PC: u32 = 0xB040_B000;
+    const RAM_IMAGE_STACK: u32 = 0xB0AA_5000;
+    const RAM_IMAGE_GBP: u32 = 0xB065_DA78;
+    cpu.active_regs().a0[0] = RAM_IMAGE_STACK;
+    cpu.active_regs().pc = RAM_IMAGE_ENTRY_PC;
+    cpu.active_regs().a1[0] = RAM_IMAGE_GBP;
+    cpu.active_regs().a0[1] = RAM_IMAGE_STACK;
     cpu.set_boot_stage(BootStage::CRT0);
 
     Ok(cpu)
@@ -112,13 +89,6 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
     println!("=== FULL LLE flash boot: {} (image {}) ===", flash_path, if image_a { "A/DFU" } else { "B" });
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
-    // Keys held at power-on (released on the next soft reset).
-    crate::peripherals::set_dfu_model_from_flash(&flash.data);
-    if crate::peripherals::boot_keys_dfu_from_env() {
-        let (c1, c2) = crate::peripherals::dfu_keys();
-        println!("[BOOT] holding DFU key combination (ADC ch1={}, ch2={})", c1, c2);
-        crate::peripherals::hold_dfu_keys(true);
-    }
 
     // Physical memory: on-chip ROM + RAM banks, all zero (the ROM fills them).
     const BANKS: [(u32, u32, &str); 6] = [
@@ -133,67 +103,41 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
         (0xE000_0000, 0x0200_0000, "coremem_e0000000"),
     ];
 
-    let profile = crate::peripherals::PeripheralProfile::from_env();
-    let core_id = crate::peripherals::boot_core_from_flash(&flash.data);
-    // Preferred: the machine comes from config/<id>.yaml (data, not code).
-    let mut cfg_attached_usb = false;
+    let core_id = hw::product_id_from_flash(&flash.data).ok_or_else(|| {
+        anyhow!(
+            "cannot identify the product: the flash name field (0x10800) is blank.\n\
+             Choose the machine explicitly with --hw config/<id>.yaml (or METAEMU_HW_CONFIG),\n\
+             or set METAEMU_CORE=<id> for a donor dump."
+        )
+    })?;
+    let (path, cfg) = hw::resolve(core_id).ok_or_else(|| {
+        anyhow!(
+            "no hardware config for product {:04}: expected config/{:04}.yaml (search: METAEMU_HW_DIR, cwd, .., crate root, exe dir).",
+            core_id, core_id
+        )
+    })?;
+    println!("[BOOT] product {:04} ({}) -> hardware config {}", core_id, cfg.product, path.display());
+    let hw = hw::build(&cfg, flash.data.clone(), usb_dir.clone())
+        .map_err(|e| {
+            eprintln!("[HW] {}: {}", path.display(), e);
+            e
+        })?;
+    let cfg_attached_usb = hw.usb_attached;
 
-    // Create the Hardware (with peripherals) first, so we get the shared audio bus
-    let hw = match crate::hw::resolve(core_id) {
-        Some((path, cfg)) => {
-            println!("[BOOT] core {:04} -> hardware config {}", core_id, path.display());
-            match crate::hw::build(&cfg, flash.data.clone(), usb_dir.clone()) {
-                Ok(hw) => {
-                    cfg_attached_usb = hw.usb_attached;
-                    hw
-                }
-                Err(e) => {
-                    eprintln!("[HW] {}: {}", path.display(), e);
-                    return Err(e);
-                }
+    // Keys held at power-on (released on the next soft reset). The board config
+    // declared the combination while building the machine.
+    if crate::peripherals::boot_keys_dfu_from_env() {
+        match crate::peripherals::dfu_keys() {
+            Some((c1, c2)) => {
+                println!("[BOOT] holding DFU key combination (ADC ch1={}, ch2={})", c1, c2);
+                crate::peripherals::hold_dfu_keys(true);
             }
+            None => eprintln!(
+                "[BOOT] METAEMU_BOOT_KEYS=dfu: {} declares no boot.dfu_keys, so there is no key combination to hold",
+                path.display()
+            ),
         }
-        None => match core_id {
-            286 => {
-                println!("[BOOT] core 0286 (DigitRadio 580) detected in the flash name field -> 0286 boot profile");
-                let peripherals = crate::peripherals::create_peripherals_0286_boot(flash.data.clone(), profile);
-                // create_peripherals_0286_boot doesn't use hw::build, so create a dummy Hardware
-                // with the peripherals and a Ctx that has the audio bus
-                let mut ctx = crate::hw::Ctx::new(flash.data.clone(), usb_dir.clone());
-                for p in &peripherals {
-                    let mut pl = p.lock().unwrap();
-                    if let Some(strap) = pl.as_any_mut().downcast_mut::<crate::peripherals::EmuStrap>() {
-                        strap.flags = if image_a { crate::peripherals::BOOT_FLAGS_IMAGE_A } else { 0 };
-                    }
-                }
-                crate::hw::Hardware {
-                    peripherals,
-                    irq: ctx.irq.clone(),
-                    fsb: None,
-                    audio_path: crate::audio::AudioPath::Bus((*ctx.audio).clone()),
-                    usb_attached: false,
-                }
-            }
-            n => {
-                println!("[BOOT] core {} -> 0037 boot profile", n);
-                let peripherals = crate::peripherals::create_peripherals_0037_with(flash.data.clone(), profile);
-                let mut ctx = crate::hw::Ctx::new(flash.data.clone(), usb_dir.clone());
-                for p in &peripherals {
-                    let mut pl = p.lock().unwrap();
-                    if let Some(strap) = pl.as_any_mut().downcast_mut::<crate::peripherals::EmuStrap>() {
-                        strap.flags = if image_a { crate::peripherals::BOOT_FLAGS_IMAGE_A } else { 0 };
-                    }
-                }
-                crate::hw::Hardware {
-                    peripherals,
-                    irq: ctx.irq.clone(),
-                    fsb: None,
-                    audio_path: crate::audio::AudioPath::Bus((*ctx.audio).clone()),
-                    usb_attached: false,
-                }
-            }
-        },
-    };
+    }
 
     // Create Memory with the audio path the board config declares
     let mut memory = Memory::with_audio_path(hw.audio_path.clone());

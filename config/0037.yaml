@@ -21,6 +21,12 @@ soc:
 audio:
   output: audser
 
+# Boot straps: the key-ladder voltages (AUX ADC counts) that select image A
+# (USB DFU) at power-on. This board's ch1 window is 219..257, the same as the
+# ch2 reference window, so the combination sits at the centre of both.
+boot:
+  dfu_keys: { ch1: 238, ch2: 238 }
+
 devices:
   # --- front panel: bit-bang/SPI LCD --------------------------------------
   - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }

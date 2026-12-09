@@ -47,16 +47,17 @@ impl Peripheral for EmuStrap {
 // ---------------------------------------------------------------------------
 // Front-panel key ADC (AUX ADC 0x02047048/0x0204704C) and SoC soft reset.
 //
-// imageB `boot_key_mode_detect` (@0xE0001994 in both 0286 and 0037) samples AUX ADC channel 1, waits ~1000 ticks, samples
-// channel 2 (10-bit, `(r>>1)&0x3FF`):
-//   ch1 in the model window & ch2 219..257 -> mode 1:
-//       ch1 window: 0286 (DigitRadio 580) 450..488, 0037 (Roberts) 219..257
+// imageB `boot_key_mode_detect` samples AUX ADC channel 1, waits ~1000 ticks,
+// samples channel 2 (10-bit, `(r>>1)&0x3FF`):
+//   ch1 in the board's window & ch2 219..257 -> mode 1:
 //       scratch 0x02000008 = 0x10, then the reset loop at imageB 0x264
 //       pulses 0x02000004 -> SoC reset -> ROM boot flags 0x10<<16 = 0x100000
 //       -> stage2 `(flags>>20)&3 == 1` -> image A (USB DFU).
 //   ch1 3..41 & ch2 219..257 & !(scratch bit6) -> mode 3 (scratch 0x40).
-// Which physical keys produce these voltages is NOT in the firmware: only
-// the windows are. Values below are the window centres.
+// Which physical keys produce these voltages is NOT in the firmware: only the
+// windows are, and the window is a property of the board's key ladder. The
+// board config therefore declares the combination (`boot.dfu_keys`), which is
+// what [`set_dfu_keys`] installs at boot.
 // ---------------------------------------------------------------------------
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -67,24 +68,22 @@ static ADC_OVERRIDE: [AtomicU32; ADC_CHANNELS] = [const { AtomicU32::new(0) }; A
 /// Pending SoC soft reset: 0 = none, else 0x8000_0000 | boot flags.
 static SOFT_RESET_REQ: AtomicU32 = AtomicU32::new(0);
 
-/// DFU key combination held at power-on (window centres from imageB).
-pub const DFU_KEYS_CH1_0286: u16 = 469;
-pub const DFU_KEYS_CH1_0037: u16 = 238;
-pub const DFU_KEYS_CH2: u16 = 238;
-static DFU_CH1: AtomicU32 = AtomicU32::new(DFU_KEYS_CH1_0286 as u32);
+/// DFU key combination of this board (AUX ADC ch1/ch2 window centres), or 0
+/// when the board config does not declare one.
+static DFU_CH1: AtomicU32 = AtomicU32::new(0);
+static DFU_CH2: AtomicU32 = AtomicU32::new(0);
 
-/// Select the ch1 voltage of the DFU combo from the firmware customisation
-/// id (flash 0x10800 name "ir-mmi-FS2026-0500-<id>_..."): 0037 -> 238,
-/// anything else (0286 and unknown) -> 469.
-pub fn set_dfu_model_from_flash(flash: &[u8]) {
-    let is_0037 = customisation_from_flash(flash) == Some(37);
-    DFU_CH1.store(if is_0037 { DFU_KEYS_CH1_0037 } else { DFU_KEYS_CH1_0286 } as u32, Ordering::Relaxed);
+/// Install the board's DFU key combination (`boot.dfu_keys`). Called when the
+/// machine is built from its config.
+pub fn set_dfu_keys(ch1: u16, ch2: u16) {
+    DFU_CH1.store(ch1 as u32, Ordering::Relaxed);
+    DFU_CH2.store(ch2 as u32, Ordering::Relaxed);
 }
 
 /// Firmware customisation id from the flash name field (page 128, 0x10800):
-/// `ir-mmi-FS2026-0500-0286_V2.11.12...` -> `286`. This drives the per-core
-/// peripheral profile selection in the LLE boot. Returns `None` when the
-/// field is blank (donor dumps that never held an ISU name).
+/// `ir-mmi-FS2026-0500-0286_V2.11.12...` -> `286`. This is how the boot finds
+/// `config/<id>.yaml`. Returns `None` when the field is blank (donor dumps that
+/// never held an ISU name).
 pub fn customisation_from_flash(flash: &[u8]) -> Option<u32> {
     let name = flash.get(0x10800..0x10880)?;
     let name = &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())];
@@ -92,7 +91,15 @@ pub fn customisation_from_flash(flash: &[u8]) -> Option<u32> {
     let rest = s.split("FS2026-0500-").nth(1)?;
     rest.get(..4)?.parse().ok()
 }
-pub fn dfu_keys() -> (u16, u16) { (DFU_CH1.load(Ordering::Relaxed) as u16, DFU_KEYS_CH2) }
+/// The board's DFU key combination, `None` when the board declares none (the
+/// firmware window is then never met and the combo cannot select image A).
+pub fn dfu_keys() -> Option<(u16, u16)> {
+    let ch1 = DFU_CH1.load(Ordering::Relaxed) as u16;
+    if ch1 == 0 {
+        return None;
+    }
+    Some((ch1, DFU_CH2.load(Ordering::Relaxed) as u16))
+}
 
 /// Force (Some) or release (None) the key voltage seen on an AUX ADC channel.
 pub fn set_adc_key(ch: usize, v: Option<u16>) {
@@ -103,10 +110,12 @@ pub fn adc_key(ch: usize) -> Option<u16> {
     let v = ADC_OVERRIDE.get(ch)?.load(Ordering::Relaxed);
     (v != 0).then(|| (v - 1) as u16)
 }
-/// Hold / release the DFU key combination (ch1 + ch2).
+/// Hold / release the DFU key combination (ch1 + ch2). No-op on a board whose
+/// config declares no combination.
 pub fn hold_dfu_keys(on: bool) {
-    set_adc_key(1, on.then_some(dfu_keys().0));
-    set_adc_key(2, on.then_some(DFU_KEYS_CH2));
+    let keys = if on { dfu_keys() } else { None };
+    set_adc_key(1, keys.map(|k| k.0));
+    set_adc_key(2, keys.map(|k| k.1));
 }
 /// True when the DFU combo should be held at power-on (`METAEMU_BOOT_KEYS=dfu`).
 pub fn boot_keys_dfu_from_env() -> bool {
