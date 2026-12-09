@@ -30,13 +30,14 @@ devices:
   - { kind: usb_ci,         base: 0x0200C000, name: usb }
   - { kind: emu_strap,      base: 0x03FFF000, name: emu_strap }  # stand-in for the BOOT pins
 
-  # --- debug console ------------------------------------------------------
-  # On silicon the boot console is the class-12 16550 UART0 at
-  # 0x02043100 (word-stride MMIO, low byte; see sdk fs1230/uart/uart16550.c).
-  # UART0 can also carry real traffic (0286 CD MCU via fpmcu), so instead of
-  # claiming it here each product declares the device for its own window:
-  # 0037 adds `debug_uart` @0x02043100, 0286 uses `fpmcu` @0x02043100 which
-  # already echoes the boot-ROM log.
+  # --- UART0: class-12 16550 (die) -----------------------------------------
+  # The boot console is the class-12 16550 UART0 at 0x02043100, word-stride
+  # MMIO (low byte), 20 MHz, default 115200 (sdk fs1230/uart/uart16550.c).
+  # Modelled by Fpmcu (the faithful class-12 register map). Its CD-MCU framing
+  # parser is only active if the firmware actually speaks the protocol (0286);
+  # on other boards it is dormant. Whatever the product, UART0 echoes the
+  # boot-ROM log when METAEMU_DEBUG_UART is set.
+  - { kind: fpmcu,          base: 0x02043100, name: uart0, irq: 17 }
 
 declared:
   # Block on the die, but every core seen so far reaches the dataflash through

@@ -17,9 +17,6 @@ devices:
   - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders (ch1/ch2)
 
-  # --- UART0: class-12 16550 debug console (word-stride), boot-ROM log -------
-  - { kind: debug_uart,  base: 0x02043100, name: debug_uart } # no CD MCU on the iStream2
-
   # --- amendments of die devices (I2C devices on this board) --------------
   - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 }, { addr: 0x38, dev: sta333 } ] }
   - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0xB0, dev: aw9523b } ] }
@@ -27,7 +24,9 @@ devices:
   # Not used by this product, therefore absent:
   #
   #   front_panel  0x02040000 — the iStream2 panel is the bit-bang LCD above.
-  #   fpmcu        0x02043100 — no CD mechanism.
+  #   fpmcu        0x02043100 — UART0 (class-12) is a die component provided
+  #                             by fs1230.yaml; the iStream2 has no CD
+  #                             mechanism, so the CD-MCU parser stays dormant.
   #   fsb_port     0x02017000 / 0x02019000 — no external audio DSP/CD ports wired.
   #
   # Module 'E' (Ethernet) is absent on purpose: the iStream2 has no network

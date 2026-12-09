@@ -19,7 +19,9 @@ devices:
   # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
   - { kind: front_panel, base: 0x02040000, name: front_panel }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders + FS1230 audio clock/PLL
-  - { kind: fpmcu,       base: 0x02043100, name: fpmcu, irq: 17 }   # CD mechanism MCU
+  # UART0 (class-12) used for the CD mechanism MCU is the die component from
+  # fs1230.yaml (Fpmcu model, word-stride 16550); 0286 speaks its CD-MCU
+  # framing, so no additional UART device is declared here.
 
   # --- FSB ports this board uses ------------------------------------------
   - { kind: fsb_port,    base: 0x02017000, name: "FSB port 20", irq: 37 }
