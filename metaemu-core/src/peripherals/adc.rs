@@ -30,6 +30,21 @@ pub struct AdcController {
     /// Deterministic 2-bit jitter for entropy (from AGENTS.md)
     jitter: u32,
 
+    // --- class-4 block "analog/clock" control (same 0x02047000 window) ---
+    // Driver cluster 0x8003a010..0x8003a5xx reached through dev_lookup(4,0)
+    // (device table entry at core+0x2331e4 = {class 4, base 0x02047000,
+    // secondary base 0x02045000}). FUN_8003a28c writes the two-bit field at
+    // [4:3] plus the run bit at [8] of +0x40 and then waits for bit 0 of
+    // +0x44 (FUN_b00fad4c calls it with mode 3 during board init and spins
+    // there forever if the done bit never rises).
+    /// 0x02047040: control (bits [4:3] mode, bit 8 = run)
+    sys4_ctrl: u32,
+    /// 0x02047044: status/result (bit 0 = done)
+    sys4_stat: u32,
+    /// 0x0204702c / 0x02047030: field registers (driver getters/setters)
+    sys4_2c: u32,
+    sys4_30: u32,
+
     // --- Audio clock / PLL block (same 0x02047000 window, SDK fs1230/clk) ---
     // Reconstructed registers (sdk/frontier-silicon/fs1230/clk):
     //   0x02047060 (off 0x060) Audio PLL / clock control
@@ -51,6 +66,7 @@ pub struct AdcController {
 impl AdcController {
     pub fn new(base: u32) -> Self {
         Self { base, enable: 0, config: 0, data: 0, gpio_154: 0, gpio_164: 0, jitter: 0,
+               sys4_ctrl: 0, sys4_stat: 0, sys4_2c: 0, sys4_30: 0,
                audio_pll: 0, audio_div: 0, audio_stat: 0, audio_pll_locked: false }
     }
 
@@ -68,6 +84,10 @@ impl Peripheral for AdcController {
         let offset = addr - self.base;
         if trace_mmio() { eprintln!("[ADC] R {:#x} off={:#x}", addr, offset); }
         Ok(match offset {
+            0x02C => self.sys4_2c,
+            0x030 => self.sys4_30,
+            0x040 => self.sys4_ctrl,
+            0x044 => self.sys4_stat,
             0x048 => self.config,
             0x04C => self.data,
             0x154 => self.gpio_154,
@@ -86,6 +106,16 @@ impl Peripheral for AdcController {
         let offset = addr - self.base;
         if trace_mmio() { eprintln!("[ADC] W {:#x} off={:#x} <- {:#x}", addr, offset, val); }
         match offset {
+            0x02C => { self.sys4_2c = val; }
+            0x030 => { self.sys4_30 = val; }
+            0x040 => {
+                self.sys4_ctrl = val;
+                // bit 8 = run: the block reports completion in +0x44 bit 0.
+                if val & 0x100 != 0 {
+                    self.sys4_stat |= 0x1;
+                }
+            }
+            0x044 => { self.sys4_stat = val; }
             0x048 => { self.config = val; }
             0x04C => { self.start_conversion(); }
             0x154 => { self.gpio_154 = val; }
