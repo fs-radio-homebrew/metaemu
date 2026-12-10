@@ -18,7 +18,7 @@ enum Commands {
     /// comes from config/<id>.yaml, like the flash boot.
     RunRam {
         /// Path to map.json from core_loadscript.py
-        #[arg(short, long)]
+        #[arg(long, value_name = "MAP")]
         map: PathBuf,
 
         /// Product customisation id: the machine is config/<id>.yaml
