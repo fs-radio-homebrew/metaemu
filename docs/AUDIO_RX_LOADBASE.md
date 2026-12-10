@@ -137,6 +137,46 @@ The cleanest correct shape for `METAEMU_MCP_STUB` once the RX path fires:
 3. Only then does the handler's byte accounting (`[obj+148]`, flags
    `[obj+120]`/`[obj+152]`) advance and let the decode thread resume USB refills.
 
+## 0037 / Roberts — USB MP3 playback repro (readback, no sound) + ROM slot 0x160
+
+On the **0037** (Roberts iStream2) you can get real MP3 playback engaged via the
+front panel: boot image B (`run-flash`), attach `METAEMU_USB_DIR=usb`, and inject
+a menu navigation (encoder ch100 step -1 + select = ladder ch1 index 3 on 0037):
+
+```
+METAEMU_KEYS="110000000:100:-1,...,115000000:11:3,..." \
+  metaemu-cli run-flash -f "Roberts istream2 at45db 528 22nov24.BIN"
+```
+
+This mounts the stick (USB-MSC INQUIRY/TEST-READY/READ-CAP) and starts reading
+the MP3: **17 × SCSI READ(28)** (512–2048 B) issuing right after the keys, then
+it **stalls**. `pushed=0`, audser (0x02003000) stays all-zero, and the class-20/43
+RX ISRs (0xB00FBFE4/0xB00FCDB8) + the frame parser word-read never run — exactly
+the readback/no-sound state you see in the UI.
+
+**Root cause found: ROM slot 0x160.** With `METAEMU_ROM_UNIMPL_RET0=1` the only
+unhandled slot is **0x160** (entry `0x8000215C`), called from T0 at **0xB00A1170**
+(the USB-MP3 pipeline, right after the SCSI reads, insn ≈ 131M). The caller
+`0xB00A1034` invokes it in a loop (via thunk `0xB00CADC8`) to push decoded chunks:
+
+```
+D1Ar1 = [sp-8] ; D0Ar2 = [sp-32] ; D1Ar3 = D0.5 (even count)
+D0Ar4 = [sp-24]; D1Ar5 = A0StP-0x28 ; D1.7 = D0.5<<3
+   call slot 0x160
+# caller then: remaining -= D1.7 ; buf += D1.7 ; ... loop
+```
+
+So it is a **6-argument audio/decoder transfer** (≈`8·count` bytes per chunk),
+**not** memcpy — a `memcpy(dst,src,n)` fit made `METAEMU_ROM_UNIMPL_RET0` crash to
+PC=0 (wrong copy), confirming the real signature is richer. This is the actual
+blocker between "file read" and "PCM out" on the shipped-audio board.
+
+To implement it the exact contract must be recovered (probably from the Frontier
+SDK audio/mcp output-drain code, or a matching 0286 call pattern — the ROM
+function itself is not present in any core dump). Once slot 0x160 works, the
+remaining MCP return / audser start (the 0286 story above) is the same class of
+gap.
+
 ## Still open
 
 - Recording a live dispatch (ISR b00fbfe4 + frame parser) to validate the stub
