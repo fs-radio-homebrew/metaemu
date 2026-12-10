@@ -299,6 +299,14 @@ impl UsbCi {
             eprintln!("[EHCI] qh {:#x} dev{} ep{} {} len={} -> {}", qh, addr, ep,
                 ["OUT", "IN", "SETUP", "?"][pid as usize], total,
                 match &res { UsbResult::Ok(d) => format!("ok {}", if pid == 1 { d.len() } else { total }), UsbResult::Nak => "NAK".into(), UsbResult::Stall => "STALL".into() });
+            // Bulk-out command block: show where the firmware built it and which CDB
+            // opcode it carries, so a stalled BOT state is readable from the log.
+            if pid == 0 && ep == crate::peripherals::usb_host_fat32::EP_BULK_OUT && total >= 16 {
+                let a = bus_addr(0);
+                eprintln!("[EHCI]   cbw buf={:#x} sig={:#010x} tag={} cdb={:#04x}/{:#04x} dlen={}",
+                    a, rd32(mem, a).unwrap_or(0), rd32(mem, a + 4).unwrap_or(0),
+                    rd8(mem, a + 15), rd8(mem, a + 16), rd32(mem, a + 8).unwrap_or(0));
+            }
             if matches!(res, UsbResult::Stall) {
                 // A stall is almost always a qHD the model decoded differently
                 // from the firmware: show the raw words (addr|ep|speed|mps, S/C-mask).

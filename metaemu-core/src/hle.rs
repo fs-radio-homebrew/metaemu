@@ -83,8 +83,26 @@ const SIGS: &[(Kind, &[u32])] = &[
 /// (Kind::DspSkip) because the emulator has no DSP template/accumulator model.
 const DSP_PROLOGUE: &[u32] = &[0xA3090C20, 0x86080626, 0xB9081FE8];
 
+/// Entry of the DSP-buffer kernels without the standard prologue, e.g.
+/// 0xB008F4C0 (`MOV D0FrT,TXMODE` then DSP buffer-register moves, tail-
+/// called from 0xB008F65C): same skip treatment when the body uses
+/// unexecutable DSP instructions before its epilogue.
+const DSP_TXMODE_ENTRY: &[u32] = &[0xA309_0020];
+
 fn is_dsp_insn(w: u32) -> bool {
     crate::isa::lookup(w).map_or(false, |t| t.ty != crate::isa::InsnType::Gp)
+}
+
+/// DSP instructions the emulator still cannot execute even via the GP
+/// handlers: template definitions (T0..T3, dual-issue DLT bodies are built
+/// on them), DSP buffer-register moves (major 9) and DgetSet forms. Plain
+/// DSP-pipe ALU ops ("DL" MOV/ADD/MUL/ASL/...) are executed by cpu.rs.
+fn is_unexecutable_dsp(w: u32) -> bool {
+    crate::isa::lookup(w).map_or(false, |t| {
+        t.ty == crate::isa::InsnType::Dsp
+            && (matches!(t.enc, crate::isa::Enc::Dtemplate | crate::isa::Enc::DgetSet)
+                || (t.enc == crate::isa::Enc::Dalu && t.opc >> 28 == 9))
+    })
 }
 
 /// Instructions between two signature scans while routines are missing.
@@ -276,7 +294,7 @@ impl MetaCpu {
     fn hle_scan(&mut self) {
         self.hle.scans += 1;
         fn scan_words(base: u32, rd: impl Fn(usize) -> u32, n: usize, found: &mut Vec<(u32, Kind, &'static [u32])>) {
-            let mut firsts: Vec<u32> = SIGS.iter().map(|s| s.1[0]).chain([DSP_PROLOGUE[0]]).collect();
+            let mut firsts: Vec<u32> = SIGS.iter().map(|s| s.1[0]).chain([DSP_PROLOGUE[0], DSP_TXMODE_ENTRY[0]]).collect();
             firsts.sort_unstable();
             firsts.dedup();
             for i in 0..n.saturating_sub(16) {
@@ -287,8 +305,19 @@ impl MetaCpu {
                         found.push((base + 4 * i as u32, kind, sig));
                     }
                 }
+                if w0 == DSP_TXMODE_ENTRY[0]
+                    && (0..128).take_while(|&k| k == 0 || rd(i + k - 1) != 0xA320_08A0)
+                        .any(|k| is_unexecutable_dsp(rd(i + k)))
+                {
+                    found.push((base + 4 * i as u32, Kind::DspSkip, DSP_TXMODE_ENTRY));
+                }
                 if w0 == DSP_PROLOGUE[0] && rd(i + 1) == DSP_PROLOGUE[1] && rd(i + 2) == DSP_PROLOGUE[2]
-                    && (3..20).any(|k| is_dsp_insn(rd(i + k)))
+                    && ((3..20).any(|k| is_dsp_insn(rd(i + k)))
+                        // Stop at the epilogue (MOV PC,D1RtP): the window must
+                        // not spill into the next function (the DSP library
+                        // packs these kernels back to back).
+                        || (0..128).take_while(|&k| k == 0 || rd(i + k - 1) != 0xA320_08A0)
+                            .any(|k| is_unexecutable_dsp(rd(i + k))))
                 {
                     found.push((base + 4 * i as u32, Kind::DspSkip, DSP_PROLOGUE));
                 }

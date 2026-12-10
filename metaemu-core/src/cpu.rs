@@ -982,6 +982,25 @@ impl MetaCpu {
         // HLE of hot arithmetic leaf routines (ROM division, libgcc, OpenSSL
         // bn_asm): see hle.rs.
         if let Some(r) = self.hle_step(t, pc) { return Ok(r); }
+        // METAEMU_TRACE_ROMLIB=1: log the string helpers the USB file-type
+        // lookup goes through. The firmware classifies a directory entry with
+        // strrchr(name,'.') (slot 0x148) + strcasecmp(tail, ".mp3") (slot 0x120)
+        // against the table at A1GbP+0xB8E8; the slot stubs are at
+        // 0x80001FFC + slot, and the arguments are still live there.
+        if pc == 0x8000_2144 || pc == 0x8000_211C {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *ON.get_or_init(|| env_on!("METAEMU_TRACE_ROMLIB")) {
+                let r = self.active_regs_ref();
+                let (a, b) = (r.d1[3], r.d0[3]);
+                if pc == 0x8000_2144 {
+                    eprintln!("[ROMLIB] strrchr({:08x} {:?}, {:?}) cc={} T{}", a,
+                        self.rd_cstr(a, 64), b as u8 as char, self.instruction_count, t);
+                } else {
+                    eprintln!("[ROMLIB] strcasecmp({:08x} {:?}, {:08x} {:?}) cc={} T{}", a,
+                        self.rd_cstr(a, 64), b, self.rd_cstr(b, 64), self.instruction_count, t);
+                }
+            }
+        }
         // ROM API slots 0x2F8 / 0x2FC: UART open(cfg) / write(handle, len,
         // buf, done_cb) (sdk/docs/INPUT_SEARCH.md). The 0286 core uses them
         // for the CD-drive MCU link (UART0, 19200 baud) as soon as the CD
@@ -1070,7 +1089,24 @@ impl MetaCpu {
             _ => 1,
         };
         match flow {
-            Flow::Next => self.threads[t].regs.pc = pc.wrapping_add(4),
+            Flow::Next => {
+                let r = &mut self.threads[t].regs;
+                let mut np = pc.wrapping_add(4);
+                // TXL1/TXL2 hardware loops (CT.5/6/7 and CT.8/9/10 = START/
+                // END/COUNT): the body START..END executes COUNT+1 times;
+                // falling through END with COUNT != 0 decrements COUNT and
+                // jumps back to START. Firmware pattern: COUNT = n-1 with a
+                // BMI guard for n == 0 (e.g. ring-buffer push 0xB008F414,
+                // FIR loop 0xB0090A70). TXL2 is the inner loop, check first.
+                if r.ct[8] != 0 && pc == r.ct[9] && r.ct[10] != 0 {
+                    r.ct[10] -= 1;
+                    np = r.ct[8];
+                } else if r.ct[5] != 0 && pc == r.ct[6] && r.ct[7] != 0 {
+                    r.ct[7] -= 1;
+                    np = r.ct[5];
+                }
+                r.pc = np;
+            }
             Flow::Jump(a) => self.threads[t].regs.pc = a,
             Flow::Stop(what) => {
                 let name = self.decode.get(insn).map(|t| t.name).unwrap_or("?");
@@ -1555,7 +1591,26 @@ impl MetaCpu {
     }
 
     fn exec(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
-        if tp.ty != InsnType::Gp {
+        // DSP-pipe versions of the plain GP ALU ops (binutils "DL" prefix,
+        // e.g. DL MOV D0.5,D0Re0 = 0x00280114): same encoding fields and
+        // register operands as Enc::Alu, only the execution pipe differs
+        // (pipe-select bits 4/8-10). Route DSP ALU forms through the GP
+        // handlers by major opcode (see Enc::Dalu dispatch below). The args
+        // field is a union of a template's forms; per metag-dis.c
+        // print_dalu the accumulator/QUICKRoT special forms are selected
+        // per-word by bits 7 (ACC2 src), 6+8 (XACC), 7+2 (DACC dest) and
+        // 6 (QUICKRoT) when the template carries the matching DSP_ARGS_*
+        // bit; forms 16+ (args >= 0x8000) are MAC/DSP-register forms.
+        // Exclude those words (they keep bailing) and execute plain forms.
+        // False positives cannot occur for GP words: a GP encoding matches
+        // its GP template first in OPTAB order.
+        let dsp_alu = tp.ty == InsnType::Dsp && tp.enc == Enc::Dalu
+            && tp.args < 0x8000
+            && !(tp.args & 0x02 != 0 && w & 0x80 != 0)
+            && !(tp.args & 0x08 != 0 && (w >> 6) & 5 == 5)
+            && !(tp.args & 0x10 != 0 && w & 0x84 != 0)
+            && !(tp.args & 0x04 != 0 && w & 0x40 != 0);
+        if tp.ty != InsnType::Gp && !dsp_alu {
             bail!("DSP/FPU instruction not implemented");
         }
         self.trace_copy_func(pc, w);
@@ -1623,6 +1678,13 @@ impl MetaCpu {
                 Ok(Flow::Jump(target))
             }
             Enc::Alu => self.exec_alu(w, pc, tp),
+            // DSP-pipe ALU/shift/bitop forms (see dsp_alu above): same field
+            // layout as their GP counterparts, dispatched by major opcode.
+            Enc::Dalu => match tp.opc >> 28 {
+                5 => self.exec_shift(w, tp),
+                7 => self.exec_bitop(w, tp),
+                _ => self.exec_alu(w, pc, tp),
+            },
             Enc::Cmp => self.exec_cmp(w, tp),
             Enc::Shift => self.exec_shift(w, tp),
             Enc::MovU2U => {
@@ -1707,6 +1769,7 @@ impl MetaCpu {
                 Ok(if su == U_PC || du == U_PC { Flow::Jump(np) } else { Flow::Next })
             }
             Enc::GetSet => self.exec_get_set(w, tp),
+            Enc::Xfr => self.exec_xfr(w, tp),
             Enc::GetSetExt => self.exec_get_set_ext(w, tp),
             Enc::MgetMset => self.exec_mget_mset(w, tp),
             Enc::CondSet => {
@@ -1751,7 +1814,9 @@ impl MetaCpu {
         let unit_bit = (w >> 24) & 1;
         let ca = (w >> 5) & 1 != 0;
         let se = (w >> 1) & 1 != 0;
-        if tp.args & 1 != 0 { bail!("QUICKRoT ALU not implemented"); }
+        // NB: for DSP templates args&1 is DSP_ARGS_1 (3 register operands),
+        // not GP_ARGS_QR, so the QUICKRoT bail applies to GP templates only.
+        if tp.args & 1 != 0 && tp.ty == InsnType::Gp { bail!("QUICKRoT ALU not implemented"); }
         // o1z (bit 2) only exists in the unconditional forms; in conditional
         // forms bits 1..4 are the condition code.
         let o1z = !cond && matches!(major, 0 | 1 | 8) && (w >> 2) & 1 != 0;
@@ -1810,9 +1875,10 @@ impl MetaCpu {
             4 => { let r = a ^ b; if setf { self.flags_logic(r) } else { r } }
             8 => if (w >> 27) & 1 != 0 { a.wrapping_sub(b) } else { a.wrapping_add(b) },
             6 => match tp.name {
-                // ASSUME: MULD = 32x32->low 32, MULW = 16x16 unsigned
-                n if n.starts_with("MULD") => a.wrapping_mul(b),
+                // ASSUME: MULD = 32x32->low 32, MULW = 16x16 unsigned; plain
+                // MUL (incl. DSP-pipe DL MUL) likewise low 32.
                 n if n.starts_with("MULW") => (a & 0xffff).wrapping_mul(b & 0xffff),
+                n if n.starts_with("MUL") => a.wrapping_mul(b),
                 _ => bail!("multiply variant not implemented"),
             },
             _ => bail!("ALU major {:#x} not implemented", major),
@@ -1871,12 +1937,14 @@ impl MetaCpu {
         let a = self.rd(base, (w >> 14) & 31).unwrap();
         let sh = if imm { (w >> 9) & 31 } else { self.rd(base, (w >> 9) & 31).unwrap() & 31 };
         let n = tp.name;
-        let r = if n.starts_with("LSL") { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant") };
+        // ASL (arithmetic shift left) is bit-identical to LSL for integers.
+        let is_left = n.starts_with("LSL") || n.starts_with("ASL");
+        let r = if is_left { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant ({})", n) };
         if (w >> 27) & 1 != 0 { // ASSUME: bit 27 = S (flags) like the ALU
             // C = last bit shifted out (unchanged for a zero shift). The TBI timer
             // routine (0x80022560: LSRS D1Ar5,D1Ar5,#1 ; MOVCS TXTIMERI,...) depends
             // on it: without C the MEOS tick timer is never armed.
-            let c = if sh == 0 { None } else if n.starts_with("LSL") { Some((a >> (32 - sh)) & 1 != 0) } else { Some((a >> (sh - 1)) & 1 != 0) };
+            let c = if sh == 0 { None } else if is_left { Some((a >> (32 - sh)) & 1 != 0) } else { Some((a >> (sh - 1)) & 1 != 0) };
             self.upd_flags(Some(r == 0), Some((r as i32) < 0), c, None);
         }
         match self.wr(du, (w >> 19) & 31, r) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
@@ -1927,7 +1995,20 @@ impl MetaCpu {
         } else { (basev.wrapping_add(off), None) };
         if is_get && ru == U_RD {
             // Read-pipeline prefetch (MOVx RA,[...]): queue the loaded value.
-            let (lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            // The port register/view selects the extracted form of the load
+            // result (regtab RD unit): RABZ/RAWZ/RADZ = zero-extended
+            // byte/halfword/word, RABX/RAWX = sign-extended byte/halfword,
+            // RA/RD = full. The Huffman walk at 0xB0090210 loads its table
+            // entry with MOVD RAWX and uses the result as a small node
+            // offset, so the halfword sign-extension must happen here.
+            let (mut lo, hi) = match self.ld(addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            lo = match rn {
+                24 => lo & 0xff,
+                25 => lo & 0xffff,
+                28 => lo as u8 as i8 as i32 as u32,
+                29 => lo as u16 as i16 as i32 as u32,
+                _ => lo,
+            };
             if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
             self.active_regs().rd_fifo.borrow_mut().push_back((lo, hi));
         } else if !is_get && ru == U_RD {
@@ -1946,6 +2027,36 @@ impl MetaCpu {
             if let Err(e) = self.st(addr, size, lo, hi) { bail!("{}", e) }
             if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
         }
+        Ok(Flow::Next)
+    }
+
+    /// XFRD/XFRL: pipelined transfer through the read pipeline. The oldest
+    /// queued RD result is stored to the destination address and a new load
+    /// from the source address is queued, so a primed loop copies one word
+    /// per XFR while loads run ahead (e.g. 0xB008FB60: six MOVD RA loads,
+    /// then XFRD/SETD drain). us/ud select the base post-increment by the
+    /// offset register on each side (binutils print_xfr field layout).
+    fn exec_xfr(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let size = if tp.name.starts_with("XFRL") { 8 } else { 4 };
+        let src_unit = short_unit(w >> 2);
+        let src_base_no = (w >> 19) & 31;
+        let src_off_no = (w >> 14) & 31;
+        let dst_unit = short_unit(w);
+        let dst_base_no = (w >> 9) & 31;
+        let dst_off_no = (w >> 4) & 31;
+        let us = (w >> 27) & 1 != 0;
+        let ud = (w >> 26) & 1 != 0;
+        let src_base = self.rd(src_unit, src_base_no).unwrap_or(0);
+        let src_off = self.rd(src_unit, src_off_no).unwrap_or(0);
+        let dst_base = self.rd(dst_unit, dst_base_no).unwrap_or(0);
+        let dst_off = self.rd(dst_unit, dst_off_no).unwrap_or(0);
+        let (lo, hi) = self.active_regs_ref().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+        if let Err(e) = self.st(dst_base.wrapping_add(dst_off), size, lo, hi) { bail!("{}", e) }
+        let src_addr = src_base.wrapping_add(src_off);
+        let (lo2, hi2) = match self.ld(src_addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+        self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
+        if us { let _ = self.wr(src_unit, src_base_no, src_addr); }
+        if ud { let _ = self.wr(dst_unit, dst_base_no, dst_base.wrapping_add(dst_off)); }
         Ok(Flow::Next)
     }
 

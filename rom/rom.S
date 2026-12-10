@@ -11,7 +11,7 @@
 	.extern _rom_crc16
 	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr, _rom_cache_range
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
-	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy
+	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy, _rom_strrchr, _rom_strcasecmp, _rom_get_le16, _rom_get_le32, _rom_put_le16, _rom_put_le32
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
 	.extern _rom_boot_trampoline
@@ -81,7 +81,7 @@ _rom_start:
 	B	_rom_strcmp	/* slot 0x0b0 */
 	B	_rom_api_unimpl	/* slot 0x0b4 */
 	B	_rom_strcpy	/* slot 0x0b8 */
-	B	_rom_api_unimpl	/* slot 0x0bc */
+	B	_rom_isalnum	/* slot 0x0bc */
 	B	_rom_api_unimpl	/* slot 0x0c0 */
 	B	_rom_api_unimpl	/* slot 0x0c4 */
 	B	_rom_api_unimpl	/* slot 0x0c8 */
@@ -106,7 +106,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x114 */
 	B	_rom_memcmp	/* slot 0x118 */
 	B	_rom_api_unimpl	/* slot 0x11c */
-	B	_rom_api_unimpl	/* slot 0x120 */
+	B	_rom_strcasecmp	/* slot 0x120: case-insensitive compare (rom_api.c) */
 	B	_rom_api_unimpl	/* slot 0x124 */
 	B	_rom_api_unimpl	/* slot 0x128 */
 	B	_rom_strlen	/* slot 0x12c */
@@ -116,7 +116,7 @@ _rom_start:
 	B	_rom_strncmp	/* slot 0x13c */
 	B	_rom_strncpy	/* slot 0x140 */
 	B	_rom_api_unimpl	/* slot 0x144 */
-	B	_rom_api_unimpl	/* slot 0x148 */
+	B	_rom_strrchr	/* slot 0x148: last occurrence of a char (extension) */
 	B	_rom_api_unimpl	/* slot 0x14c */
 	B	_rom_api_unimpl	/* slot 0x150 */
 	B	_rom_api_unimpl	/* slot 0x154 */
@@ -139,10 +139,10 @@ _rom_start:
 	B	_rom_get_be32	/* slot 0x198 */
 	B	_rom_put_be16	/* slot 0x19c (hyp) */
 	B	_rom_put_be32	/* slot 0x1a0 */
-	B	_rom_api_unimpl	/* slot 0x1a4 */
-	B	_rom_api_unimpl	/* slot 0x1a8 */
-	B	_rom_api_unimpl	/* slot 0x1ac */
-	B	_rom_api_unimpl	/* slot 0x1b0 */
+	B	_rom_get_le16	/* slot 0x1a4: LE twin of get_be16 (UTF-16LE text walk) */
+	B	_rom_get_le32	/* slot 0x1a8 (hyp: LE twin of get_be32) */
+	B	_rom_put_le16	/* slot 0x1ac (hyp: LE twin of put_be16) */
+	B	_rom_put_le32	/* slot 0x1b0 (hyp: LE twin of put_be32) */
 	B	_rom_api_unimpl	/* slot 0x1b4 */
 	B	_rom_crc16	/* slot 0x1b8 */
 	B	_rom_api_unimpl	/* slot 0x1bc */

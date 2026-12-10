@@ -1,6 +1,10 @@
 # Rust build artifacts
 /target/
 
+# Local USB mass-storage image for the emulated stick (test media, never
+# commit): `METAEMU_USB_DIR=usb ./target/release/metaemu-ui <flash> 2`
+/usb/
+
 # Downloaded SDL dependencies, runtime captures and build packages
 /deps/
 /dist/

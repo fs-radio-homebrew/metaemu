@@ -198,6 +198,42 @@ char *rom_strchr(const char *s, int c)
 	}
 }
 
+/* 0x148 strrchr(s, c) -> last occurrence of c in s, or NULL (c == 0 finds
+ * the terminator). Two callers pin the contract:
+ *  - 0xB03CB048: p = strrchr(name, '.'); the result is passed straight to the
+ *    0x120 compare against the extension table at A1GbP+0xB8E8 (".mp3" ->
+ *    0x13, ".flac" -> 0x22, ...) — the pointer to the '.' is what gets
+ *    matched, so the terminator is kept in the result;
+ *  - 0xB0508A8C: p = strrchr(path, '/'); base = p + 1; strlen(base) gives the
+ *    basename length. NULL means "no separator".
+ * Unimplemented, the firmware spins in _rom_api_unimpl right after reading the
+ * USB root directory, so the file type never resolves ("Please wait"). */
+char *rom_strrchr(const char *s, int c)
+{
+	const char *hit = 0;
+	for (;; s++) {
+		if ((unsigned char)*s == (unsigned char)c) hit = s;
+		if (!*s) break;
+	}
+	return (char *)hit;
+}
+
+/* 0x120 strcasecmp(a, b) -> 0 on match. Caller 0xB03CB064 compares
+ * strrchr(name, '.') with the lowercase extension table; siblings 0x0B0
+ * (strcmp) and 0x118 (memcmp) are already implemented and imported by the
+ * same core, so this slot is the case-insensitive compare (a file named
+ * "X.MP3" must still resolve). 0xB044B5AC chains three of these against
+ * rodata strings (on/off-style enum by name). */
+int rom_strcasecmp(const char *a, const char *b)
+{
+	for (;; a++, b++) {
+		unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb || !ca) return (int)ca - (int)cb;
+	}
+}
+
 /* 0x0B8 strcpy(dst, src) -> dst. Caller 0xB04E096C (stack buffer, string). */
 char *rom_strcpy(char *dst, const char *src)
 {
@@ -281,6 +317,41 @@ unsigned char *rom_put_be16(unsigned char *p, u32 v)
 	return p + 2;
 }
 
+/* Little-endian counterparts of the 0x194..0x1A0 block, completing the
+ * symmetric octet get16/get32/put16/put32 in both byte orders.
+ * 0x1A4 get_le16 is PROVEN by its only caller, the UTF-16 text conversion
+ * at 0xB056EC58 case 1: bytes FF FE (LE BOM) are walked with this slot in
+ * exactly the loop 0xB056EC18 uses for bytes FE FF (BE BOM) with 0x194
+ * get_be16 — each call reads one code unit through (p, &tmp) and the caller
+ * stores tmp back as a native u16, so the LE branch needs the LE getter.
+ * Without it the firmware parks in _rom_api_unimpl on the first ID3 text
+ * frame of a USB track (0xB056ED04) and playback never starts. 0x1A8 has
+ * no caller in the 0037 core; 0x1AC/0x1B0 are the put siblings (callers
+ * 0xB056626C and 0xB05662D0 pass (dst, value) and chain the returned ptr). */
+const unsigned char *rom_get_le16(const unsigned char *p, unsigned short *out)
+{
+	*out = (unsigned short)(p[0] | (unsigned short)p[1] << 8);
+	return p + 2;
+}
+
+const unsigned char *rom_get_le32(const unsigned char *p, u32 *out)
+{
+	*out = (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+	return p + 4;
+}
+
+unsigned char *rom_put_le16(unsigned char *p, u32 v)
+{
+	p[0] = v; p[1] = v >> 8;
+	return p + 2;
+}
+
+unsigned char *rom_put_le32(unsigned char *p, u32 v)
+{
+	p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+	return p + 4;
+}
+
 /* 0x134 copy string (dst, src, size) -> dst. HYPOTHESIS: bounded copy that
  * always terminates (caller 0xB04C6A3C copies a 0x31-byte snprintf result).
  * Never writes more than `size` bytes. */
@@ -291,4 +362,22 @@ char *rom_strlcpy(char *dst, const char *src, u32 size)
 	for (; i + 1 < size && src[i]; i++) dst[i] = src[i];
 	dst[i] = 0;
 	return dst;
+}
+
+/* 0x0BC isalnum(c) -> nonzero for [0-9A-Za-z], else 0.
+ * Used by the media-URL parser at 0xB03EEFC0, which walks a text object one
+ * character at a time and, for each char, either accepts it through this slot
+ * (ret != 0 -> next char), accepts one of the RFC 3986 extra characters
+ * '.', '+', '-' or '%', or bails out (0xB03EF438); ':' ends the scheme.
+ * The object it parses is the resolved media URL of the selected row
+ * ("usb://0/track02.mp3", length 41 in the object header at 0xB0987FE0), so
+ * the predicate has to accept letters: without this slot the firmware parks in
+ * _rom_api_unimpl the moment the user opens a track. */
+int rom_isalnum(int c)
+{
+	unsigned int u = (unsigned char)c;
+	if (u >= '0' && u <= '9') return 1;
+	if (u >= 'A' && u <= 'Z') return 1;
+	if (u >= 'a' && u <= 'z') return 1;
+	return 0;
 }

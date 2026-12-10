@@ -86,6 +86,9 @@ fn rd32(b: &[u8], o: usize) -> Result<u32> {
 
 /// Full-LLE flash boot with an explicit boot-strap selection (`image_a` = USB DFU).
 pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
+    // The UI passes --usb-dir explicitly; headless runs (metaemu-cli run-flash)
+    // only ever set METAEMU_USB_DIR, so honour it here as the common default.
+    let usb_dir = usb_dir.or_else(|| std::env::var_os("METAEMU_USB_DIR").map(std::path::PathBuf::from));
     println!("=== FULL LLE flash boot: {} (image {}) ===", flash_path, if image_a { "A/DFU" } else { "B" });
     let flash = At45dbFlash::from_file(flash_path)?;
     println!("[BOOT] flash: {} pages x 528 B = {} bytes", flash.num_pages(), flash.size());
