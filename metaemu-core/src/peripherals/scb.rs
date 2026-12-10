@@ -52,6 +52,10 @@ pub const SCB2_IRQ: u32 = 18;
 /// waiting semaphore). Bit 0x80 (-> 0x8003AEF0) is a different event.
 const ST_DONE: u32 = 0x200;
 
+/// Status bit 0x10: "TX FIFO has room" — raised as soon as a transfer starts so
+/// that the firmware ISR (which feeds the bytes to +0x10) gets an interrupt.
+const ST_TXROOM: u32 = 0x10;
+
 // ========================================================================
 // I2C Slave Device Models
 // ========================================================================
@@ -486,6 +490,7 @@ impl Scb {
                 }
             }
         }
+        self.status &= !ST_TXROOM;
         self.status |= ST_DONE;
         self.update_irq();
     }
@@ -499,6 +504,10 @@ impl Scb {
         self.current_slave_addr = self.slave_addr();
         self.pending_count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
         self.tx_buffer.clear();
+        // A real SCB asserts "TX FIFO has room" after the start so that the
+        // firmware ISR can push the data bytes to +0x10. Without it the driver
+        // waits for an interrupt that never comes and the transfer deadlocks.
+        self.status |= ST_TXROOM;
         if self.trace {
             eprintln!("[SCB] arm: addr={:#04x} count={}", self.current_slave_addr, self.pending_count);
         }
@@ -511,7 +520,9 @@ impl Peripheral for Scb {
         let v = match off {
             0x10 => self.rx.pop_front().unwrap_or(0) as u32,
             0x2C => self.status,
-            0x70 => 0, // never busy (instant complete)
+            // bit0 busy, bit1 TX FIFO has room: while a transfer is armed the
+            // FIFO accepts bytes, so the ISR keeps feeding +0x10.
+            0x70 => if self.armed { 0x2 } else { 0 },
             0x78 => self.rx.len() as u32,
             o => match Self::src_bit(o) {
                 Some(b) => { let s = (self.status >> b) & 1; self.status &= !(1 << b); s }
@@ -533,7 +544,7 @@ impl Peripheral for Scb {
             // Arming the DONE (0x200) mask with the start armed (+0x6C bit0)
             // begins a (fresh or chained) master transfer. Delivery is deferred
             // until the bytes arrive via +0x10.
-            0x30 if val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 => {
+            0x30 if val & ST_DONE != 0 && self.regs[0x6C / 4] & 1 != 0 && !self.armed => {
                 self.arm_transfer();
             }
             0x6C => {
@@ -551,6 +562,10 @@ impl Peripheral for Scb {
             // one at a time. Deliver once the expected count has been reached.
             0x10 => {
                 self.tx_buffer.push(val as u8);
+                // The FIFO still has room: the ISR may push the next byte.
+                if self.armed { self.status |= ST_TXROOM; }
+                // Some drivers program the length in +0x38 (count - 1) and
+                // expect the end-of-transfer as soon as the last byte is in.
                 if self.armed && self.pending_count > 0 && self.tx_buffer.len() >= self.pending_count {
                     self.execute_transfer();
                 }
