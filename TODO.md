@@ -212,8 +212,8 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 ## Audio / output (futuro)
 
-- [ ] Route audio output verso Windows/Linux.
-- [ ] Leggere un MP3 per emulare radio FM/DAB.
+- [x] Route audio output verso Windows/Linux (SDL live in metaemu-ui + WAV sink `--audio-wav` nel CLI headless; vedi docs/AUDIO.md).
+- [ ] Leggere un MP3 per emulare radio FM/DAB (bloccato dai kernel DSP skippati: B0090A70/B008F780/B00906A4/B008F4C0/B0088838).
 
 ## Strumenti / CI — FATTO
 
