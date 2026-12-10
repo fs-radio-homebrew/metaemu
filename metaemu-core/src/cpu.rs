@@ -980,23 +980,54 @@ impl MetaCpu {
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
         }
-        // METAEMU_TRACE_DRAIN: dump ABI regs at the class-20 RX ISR entry
-        // (0xB009A8D8, arg1 = ctx in D1Ar1) and at ROM slot 0x268 entries
-        // (0x80002264) from METAEMU_TRACE_DRAIN_FROM insns on (FSB RX drain
-        // bring-up; capped). Also prints the dword at [A0StP-8] (the drain's
-        // saved frame-header word).
-        if env_on!("METAEMU_TRACE_DRAIN") && (pc == 0x8000_2264 || pc == 0xB009_A8D8) {
-            static FROM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-            let from = *FROM.get_or_init(|| std::env::var("METAEMU_TRACE_DRAIN_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(545_000_000));
-            if self.instruction_count >= from {
-                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 400 {
-                    let r = self.active_regs_ref();
-                    let sp = r.a0[0];
-                    eprintln!("[DRAIN] T{} pc={:08x} rtP={:08x} d1ar1={:08x} d0ar2={:08x} d1ar3={:08x} d0ar4={:08x} d1ar5={:08x} sp={:08x} [sp-8]={:08x} gbp={:08x} insn={}",
-                        t, pc, r.d1[4], r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], sp, self.rd32(sp.wrapping_sub(8)), r.a1[0], self.instruction_count);
-                }
+        // METAEMU_TRACE_DRAIN: dump ABI regs at the FSB RX ISR entries
+        // (class-20 = 0xB00FBFE4, class-43 = 0xB00FCDB8; arg1 = ctx in D1Ar1)
+        // and at ROM slot 0x268 entries (0x80002264) from METAEMU_TRACE_DRAIN_FROM
+        // insns on (FSB RX drain bring-up; capped). Also prints the dword at
+        // [A0StP-8] (the drain's saved frame-header word). 0xB00FBFE4 is the
+        // real runtime class-20 ISR; the old label 0xB009A8D8 was a stale load
+        // base and never fired (see docs/AUDIO_RX_LOADBASE.md).
+        if env_on!("METAEMU_TRACE_DRAIN") && (pc == 0x8000_2264 || pc == 0xB00F_BFE4 || pc == 0xB00F_CDB8) {
+            use std::sync::atomic::{AtomicU32, AtomicU64};
+            // Per-site classification (real runtime addresses, docs/AUDIO_RX_LOADBASE.md):
+            //   rtP 0x800384c4 = descriptor/table-store caller (wants the ADDR; identity ok)
+            //   rtP 0x8003854c = frame parser FUN_800384fc word reader (wants the next WORD); the ISR
+            //                    drains via this when a frame arrives
+            //   rtP 0x80038694 = FUN_8003865c word writer (reads a value, stores to channel data reg)
+            //   rtP 0x800386fc = the drain caller the old stub keyed on
+            //   pc 0xB00FBFE4/0xB00FCDB8 = the RX ISRs themselves (ctx in D1Ar1)
+            let site: u32 = if pc == 0xB00F_BFE4 { 1 }
+                else if pc == 0xB00F_CDB8 { 2 }
+                else { match self.active_regs_ref().d1[4] {
+                    0x8003_84c4 => 10,   // table/store (noise)
+                    0x8003_854c => 20,   // frame parser word read
+                    0x8003_8694 => 30,   // FUN_8003865c writer
+                    0x8003_86fc => 40,   // old drain site
+                    _          => 99, } };
+            static C: [AtomicU32; 8] = [AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),
+                AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0),AtomicU32::new(0)];
+            let idx = match site { 1=>0, 2=>1, 10=>2, 20=>3, 30=>4, 40=>5, _=>6 };
+            static TOTAL: AtomicU64 = AtomicU64::new(0);
+            let tot = TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let c = C[idx].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // print a sample line for the interesting (non-table-store) sites, and a
+            // rolling summary every power-of-two hits so the noise can't starve the log.
+            if site != 10 && c < 12 {
+                let r = self.active_regs_ref();
+                let sp = r.a0[0];
+                eprintln!("[DRAIN] T{} pc={:08x} rtP={:08x} d1ar1={:08x} d0ar3={:08x} d0ar5={:08x} sp={:08x} insn={}",
+                    t, pc, r.d1[4], r.d1[3], r.d0[3], r.d1[1], sp, self.instruction_count);
+            }
+            if tot & (tot - 1) == 0 || tot % 100_000 == 0 {
+                eprintln!("[DRAIN] total={} isr20={} isr43={} table={} frameparser={} writer3865c={} drain386fc={} other={}",
+                    tot,
+                    C[0].load(std::sync::atomic::Ordering::Relaxed),
+                    C[1].load(std::sync::atomic::Ordering::Relaxed),
+                    C[2].load(std::sync::atomic::Ordering::Relaxed),
+                    C[3].load(std::sync::atomic::Ordering::Relaxed),
+                    C[4].load(std::sync::atomic::Ordering::Relaxed),
+                    C[5].load(std::sync::atomic::Ordering::Relaxed),
+                    C[6].load(std::sync::atomic::Ordering::Relaxed));
             }
         }
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
