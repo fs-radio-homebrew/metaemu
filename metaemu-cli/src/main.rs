@@ -1,8 +1,113 @@
 use clap::{Parser, Subcommand};
-use metaemu_core::{create_cpu_from_ram_image, MetaCpu, StopReason};
+use metaemu_core::{AudioFormat, create_cpu_from_ram_image, MetaCpu, StopReason};
 use metaemu_core::peripherals::{UsbDevice, UsbHost};
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
+
+/// Streaming PCM16 WAV sink fed from the emulated audio bus: the headless
+/// counterpart of the SDL host output in metaemu-ui. Samples are drained
+/// periodically from `cpu.memory.audio` and appended; the 44-byte header is
+/// patched in at the end. If the firmware changes the stream format
+/// mid-run the file is restarted (logged).
+struct WavSink {
+    path: PathBuf,
+    file: std::io::BufWriter<fs::File>,
+    fmt: AudioFormat,
+    generation: u64,
+    samples: u64,
+}
+
+impl WavSink {
+    fn new(path: PathBuf, fmt: AudioFormat, generation: u64) -> anyhow::Result<Self> {
+        let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
+        file.write_all(&[0u8; 44])?; // header placeholder, patched at finalize
+        eprintln!("[AUDIO] WAV sink {} ({} Hz x{} ch)", path.display(), fmt.sample_rate, fmt.channels);
+        Ok(Self { path, file, fmt, generation, samples: 0 })
+    }
+
+    fn write_samples(&mut self, samples: &[i16]) -> anyhow::Result<()> {
+        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        for v in samples { bytes.extend_from_slice(&v.to_le_bytes()); }
+        self.file.write_all(&bytes)?;
+        self.samples += samples.len() as u64;
+        Ok(())
+    }
+
+    fn finalize(mut self) -> anyhow::Result<()> {
+        self.file.flush()?;
+        let mut f = self.file.into_inner()?;
+        let data = (self.samples * 2) as u32;
+        let ch = self.fmt.channels.max(1) as u32;
+        let mut h: Vec<u8> = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&(36 + data).to_le_bytes());
+        h.extend_from_slice(b"WAVE");
+        h.extend_from_slice(b"fmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&(ch as u16).to_le_bytes());
+        h.extend_from_slice(&self.fmt.sample_rate.to_le_bytes());
+        h.extend_from_slice(&(self.fmt.sample_rate * ch * 2).to_le_bytes());
+        h.extend_from_slice(&(ch as u16 * 2).to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&data.to_le_bytes());
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(&h)?;
+        eprintln!("[AUDIO] WAV {} finalized: {} samples ({:.2} s)", self.path.display(), self.samples,
+            self.samples as f64 / (self.fmt.sample_rate as f64 * ch as f64));
+        Ok(())
+    }
+}
+
+fn audio_sink_path(flag: Option<&PathBuf>) -> Option<PathBuf> {
+    flag.cloned().or_else(|| std::env::var_os("METAEMU_AUDIO_WAV").map(PathBuf::from))
+}
+
+fn audio_open(cpu: &MetaCpu, path: Option<PathBuf>) -> Option<WavSink> {
+    let path = path?;
+    let bus = &cpu.memory.audio;
+    match WavSink::new(path, bus.format(), bus.generation()) {
+        Ok(s) => Some(s),
+        Err(e) => { eprintln!("[AUDIO] WAV sink disabled: {e}"); None }
+    }
+}
+
+fn audio_drain(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> {
+    let Some(s) = sink.as_mut() else { return Ok(()) };
+    let bus = &cpu.memory.audio;
+    if bus.generation() != s.generation {
+        let path = s.path.clone();
+        eprintln!("[AUDIO] stream format changed, restarting WAV {}", path.display());
+        let fmt = bus.format();
+        let gen = bus.generation();
+        // Drop the old sink without patching its header (superseded file).
+        *sink = Some(WavSink::new(path, fmt, gen)?);
+        return audio_drain(cpu, sink);
+    }
+    let samples = bus.drain(usize::MAX);
+    if !samples.is_empty() {
+        // One-line progress so a silent run is distinguishable from a broken sink.
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let peak = samples.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+            eprintln!("[AUDIO] first PCM from firmware: {} samples, peak {}", samples.len(), peak);
+        }
+        sink.as_mut().unwrap().write_samples(&samples)?;
+    }
+    Ok(())
+}
+
+fn audio_finish(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> {
+    audio_drain(cpu, sink)?;
+    let bus = &cpu.memory.audio;
+    let (pushed, dropped) = bus.stats();
+    eprintln!("[AUDIO] bus: pushed={} dropped={} buffered={} fmt={} Hz x{} ch",
+        pushed, dropped, bus.buffered(), bus.format().sample_rate, bus.format().channels);
+    if let Some(s) = sink.take() { s.finalize()?; }
+    Ok(())
+}
 
 #[derive(Parser)]
 #[command(name = "metaemu")]
@@ -64,6 +169,12 @@ enum Commands {
 
         #[arg(long)]
         dump_regs: bool,
+
+        /// Route the emulated PCM output to a host WAV file (also
+        /// METAEMU_AUDIO_WAV). Without this the headless run only counts
+        /// the samples on the audio bus; metaemu-ui plays them live via SDL.
+        #[arg(long = "audio-wav", value_name = "FILE")]
+        audio_wav: Option<PathBuf>,
     },
 
     /// Same, but starting from the real ROM boot code
@@ -125,6 +236,11 @@ enum Commands {
         /// Print the device map the hardware config produces, then exit
         #[arg(long)]
         dump_hw: bool,
+
+        /// Route the emulated PCM output to a host WAV file (also
+        /// METAEMU_AUDIO_WAV)
+        #[arg(long = "audio-wav", value_name = "FILE")]
+        audio_wav: Option<PathBuf>,
     },
 
     /// DFU over the emulated USB bus (full LLE): boots image A (USB DFU
@@ -172,15 +288,15 @@ fn main() -> anyhow::Result<()> {
         Commands::RunRam { map, id, hw, max_instr, step, breakpoint, dump_regs } => {
             run_ram(&map, id, hw, max_instr, step, breakpoint, dump_regs)
         }
-        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs } => {
-            run_flash(&flash, max_instr, step, breakpoint, dump_regs)
+        Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs, audio_wav } => {
+            run_flash(&flash, max_instr, step, breakpoint, dump_regs, audio_wav)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir, hw, autodetect_hw, dump_hw } => {
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir, hw, autodetect_hw, dump_hw, audio_wav } => {
             let net = if net || !net_fwd.is_empty() || wifi {
                 let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
                 Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
             } else { None };
-            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi, usb_dir, hw, autodetect_hw, dump_hw)
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, save_flash, net, wifi, usb_dir, hw, autodetect_hw, dump_hw, audio_wav)
         }
         Commands::Dfu { flash, download, upload, max_len, status, save_flash, verbose, force } => {
             run_dfu(&flash, download, upload, max_len, status, save_flash, verbose, force)
@@ -285,12 +401,14 @@ fn run_flash(
     step: bool,
     breakpoints: Vec<u32>,
     dump_regs: bool,
+    audio_wav: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode from {} ===", flash_path.display());
 
     let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
     let mut cpu = metaemu_core::create_cpu_from_flash_lle(flash_str, None)?;
     println!("Flash boot: CPU initialized (LLE)");
+    let mut audio_sink = audio_open(&cpu, audio_sink_path(audio_wav.as_ref()));
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);
@@ -412,8 +530,9 @@ Executed: {} instructions", executed);
             io::stdout().flush()?;
         }
         // METAEMU_LCD_TRACE: log framebuffer changes (see `lcd_trace`).
-        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); }
+        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
     }
+    audio_finish(&cpu, &mut audio_sink)?;
 
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
@@ -513,6 +632,7 @@ fn run_flash_rom(
     hw: Option<PathBuf>,
     autodetect_hw: bool,
     dump_hw: bool,
+    audio_wav: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     println!("=== metaemu: Flash Boot Mode (ROM path) ===");
     println!("Using REAL ROM boot code at 0x80005000");
@@ -527,6 +647,7 @@ fn run_flash_rom(
     }
     let mut cpu = metaemu_core::create_cpu_from_flash_lle_rom(flash_str, usb_dir.clone())?;
     println!("Flash boot (ROM path): CPU initialized");
+    let mut audio_sink = audio_open(&cpu, audio_sink_path(audio_wav.as_ref()));
     if let Some(cfg) = net {
         if wifi {
             metaemu_netbridge::attach_wifi(&cpu, cfg)?;
@@ -638,8 +759,9 @@ Executed: {} instructions", executed);
         // METAEMU_LCD_TRACE=1: log every front-panel framebuffer change (checked
         // every 1M insns) with instruction count, emulated time and wall time;
         // METAEMU_LCD_TRACE=prefix also saves each frame as prefix_<insn>.pgm.
-        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); }
+        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
     }
+    audio_finish(&cpu, &mut audio_sink)?;
 
     println!("
 

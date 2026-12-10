@@ -1,10 +1,27 @@
 # Audio path — findings (0037 / 0286)
 
 Status: **serial audio port modelled; PCM capture implemented at the DMA
-layer; the audible path is declared per product in the board config.** The host
-side is `metaemu-core/src/audio.rs` (`AudioBus`) drained by SDL3
-(`metaemu-ui/src/audio.rs`); the producer is `Memory::capture_audio` (see
-`metaemu-core/src/memory.rs`).
+layer; the host sink exists in both frontends** — SDL3 live playback in
+`metaemu-ui` (`metaemu-ui/src/audio.rs`, F9 test tone / F10 mute) and a
+streaming WAV file sink in the headless CLI (`--audio-wav FILE` /
+`METAEMU_AUDIO_WAV` on `run-flash` and `run-flash-rom`, samples drained
+from the bus every 1M instructions and the header patched at exit). Every
+headless run also prints `[AUDIO] bus: pushed=… dropped=…` at exit. The
+core side is `metaemu-core/src/audio.rs` (`AudioBus`) and the producer
+is `Memory::capture_audio` (see `metaemu-core/src/memory.rs`).
+
+**Verified empty on the USB-MP3 path (750M-insn run):** `pushed=0`. The
+0037 firmware never writes the audser window `0x02003000` in the whole
+run, and after decode starts (~540M insns) it issues no MMIO/DMA kick at
+all — the META DSP transform kernels are still skipped via `DspSkip`
+(`METAEMU_TRACE_DSPKIP=1` shows the exact pattern: `B0090A70` ×1,
+`B00906A4` ×2, `B008F780` ×30 with output stride 0x90, `B008F4C0` ×33,
+`B0088838` ×12, last hit at insn 540443401, then the Huffman walk spins
+without ever completing a frame). So the host routing is complete but
+starved: real PCM appears only once the DSP template/buffer kernels
+execute (or are HLE-reconstructed). The capture tap itself already
+covers both audser MDC TX DMA and, when the class-20 FSB port path is
+modelled, the FSB PCM messages.
 
 ## `audio:` — wiring the board to the host sink
 
@@ -109,14 +126,22 @@ loader), so no consumer has a stale second bus.
   still correct because it is on the die.
 
 ## Next steps
-1. Boot 0037 far enough to see the class-38 start (`CTRL |= 0x01`) and the
+1. Implement the skipped DSP transform kernels (template/DLT execution
+   or per-kernel HLE): `B0090A70` (IMDCT-class, args
+   `[buf, 0x240, 0, 0x1E]`), `B008F780` (DSP-RAM FIR/polyphase, output
+   stride 0x90, coeff struct at args[2]), `B00906A4`, `B008F4C0`
+   (DSP-buffer copy), `B0088838`. Until a frame completes, the bus stays
+   at `pushed=0` (see Status above).
+2. Boot 0037 far enough to see the class-38 start (`CTRL |= 0x01`) and the
    first MDC TX start with a non-SPI1 periph select; run with
    `METAEMU_TRACE_MMIO=1` and watch for `[AUDSER] PCM … samples, peak …`.
-2. Confirm the sample format from the observed buffer length / rate: the bus
-   currently assumes 48 kHz stereo, interleaved `i16`.
-3. If a core raises the audser completion IRQ, un-stub `Audser`'s `irq`/`irq_num`
+3. Confirm the sample format from the observed buffer length / rate: the bus
+   currently assumes 48 kHz stereo, interleaved `i16` (MP3 USB playback
+   is expected at 44.1 kHz — `set_format` must be driven by the audser
+   config / FSB PCM header when capture first fires).
+4. If a core raises the audser completion IRQ, un-stub `Audser`'s `irq`/`irq_num`
    (kept wired for exactly that).
-4. S/PDIF (class 43 at 0x02019000) is still only declared: its window shares
+5. S/PDIF (class 43 at 0x02019000) is still only declared: its window shares
    the GPIO chip-select space at 0x02050000.
-5. Find the STA333 volume field (the firmware writes 61 registers); until then
+6. Find the STA333 volume field (the firmware writes 61 registers); until then
    the stage forwards at unity gain and only the PT2314 volume is applied.

@@ -373,6 +373,9 @@ impl MetaCpu {
         let r = &self.threads[t].regs;
         // ABI: D1Ar1 = D1.3, D0Ar2 = D0.3, D1Ar3 = D1.2, D0Ar4 = D0.2.
         let args = [r.d1[3], r.d0[3], r.d1[2], r.d0[2]];
+        if kind == Kind::DspSkip && env_on!("METAEMU_TRACE_DSPKIP") {
+            eprintln!("[DSPKIP] pc={:08x} ret={:08x} args={:08x?} insn={}", pc, r.d1[4], args, self.instruction_count);
+        }
         let (ret, sp) = (r.d1[4], r.a0[0]);
         let out = self.hle_eval(kind, args)?;
         if verify {
