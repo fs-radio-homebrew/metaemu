@@ -159,14 +159,25 @@ int rom_snprintf(char *buf, u32 size, const char *fmt, ...)
 	return r;
 }
 
-/* 0x268 addr(obj) -> u32. HYPOTHESIS: virtual -> bus/physical address of a
- * buffer for a peripheral DMA. Caller (0037 core 0xB04CF6EC) passes a DDR
- * object (A1GbP+0x1FD740 = 0xB07B4DE8) and writes the result to the
- * unidentified block's register 0x02062088, followed by +0x8C = -1,
- * +0x90 = 0x337. metaemu DMA engines use virtual addresses, so identity is
- * consistent with the rest of the model. */
-u32 rom_bus_addr(const void *p)
+/* 0x268 u32 bus_addr(const void *p) -> u32. Callers: FSB RX drain
+ * (0x800386AC via stub 0x80010268) with p = ctx+80 base + chan<<5,
+ * result compared against the frame header word; FSB channel poll
+ * (0x80038628) with p = base+0x20+(idx<<5), result merged into the
+ * per-channel word at +28; 0xB04CF6EC with a DDR object pointer, result
+ * written to MMIO 0x02062088; 0xB0376A14 stores the result into a table
+ * slot. Identity (virt == bus in this model) is the only semantics
+ * consistent with all boot callers — see the note in the body. */
+u32 rom_bus_addr(const volatile u32 *p)
 {
+	/* REVERTED to identity: a windowed deref (FSB MMIO window only) broke
+	 * FSB channel init at boot (ISR stats stayed zero, READs dropped
+	 * 227 -> 136), and a full deref crashed the boot outright (~60M
+	 * insns). The FSB poll at 0x80038628 merges the result into a status
+	 * word and 0xB0376A14 stores it into a table slot — both need the
+	 * address. The RX drain (0x800386AC) comparing the result against
+	 * the frame header word remains unexplained under identity (maybe
+	 * the header word *is* a bus address on HW); left as identity until
+	 * the chctx ring fields (+80/+88/+92/+104) are dumped at runtime. */
 	return (u32)p;
 }
 

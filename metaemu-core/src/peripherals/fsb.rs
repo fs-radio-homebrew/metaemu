@@ -130,6 +130,25 @@ impl FsbEngine {
         Some((ch as u8, self.chans[ch].addr))
     }
 
+    /// Pop one MCP->META RX word for the firmware RX drain (0x800386AC).
+    /// The drain helper (ROM slot 0x268, called at 0x800386f8) receives a
+    /// ring-slot pointer (ctx+0x128+80 base + chan<<5; class-20 ring at
+    /// 0xB0271560, channel 5) and must return the next word from that
+    /// channel's data-register FIFO. Channel is picked by slot range
+    /// (observed node rings: ch5 0xB0271560.., ch6 0xB0271620..), falling
+    /// back to whichever of ch5/ch6 has queued words. Empty queue reads 0,
+    /// like the hardware data register.
+    pub fn mcp_pop_word(&mut self, slot: u32) -> u32 {
+        let preferred = if (0xB027_1560..0xB027_1600).contains(&slot) { 5 }
+            else if (0xB027_1620..0xB027_1700).contains(&slot) { 6 }
+            else { 5 };
+        let other = if preferred == 5 { 6 } else { 5 };
+        for ch in [preferred, other] {
+            if let Some(w) = self.chans[ch].rxq.pop_front() { return w; }
+        }
+        0
+    }
+
     /// One descriptor's data phase against the addressed peripheral.
     /// Only the SPIM data register is modelled (AT45 slave transaction).
     pub fn list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> {
@@ -170,14 +189,19 @@ impl FsbEngine {
             let payload = std::mem::take(&mut c.mcp_tx);
             let mode = std::env::var("METAEMU_MCP_STUB").unwrap_or_default();
             let (wtype, body): (u32, Vec<u8>) = if mode == "pcm" { (0x14, payload[..payload.len().min(12)].to_vec()) } else { (0x80, Vec::new()) };
+            let hdr = wtype | (0 << 8) | (((body.len() as u32) & 0xffff) << 16);
             let mut words: Vec<u32> = Vec::new();
-            words.push(wtype | (0 << 8) | (((body.len() as u32) & 0xffff) << 16));
+            words.push(hdr);
             for chunk in body.chunks(4) {
                 let mut b = [0u8; 4];
                 b[..chunk.len()].copy_from_slice(chunk);
                 words.push(u32::from_le_bytes(b));
             }
+            // Frame format (decoded from 0x800386AC): the RX drain reads
+            // words until one equals the first word (header repeated as
+            // terminator); the ISR then requires count > 3 to dispatch.
             while words.len() < 4 { words.push(0); }
+            words.push(hdr);
             if trace_mmio() { eprintln!("[MCP-STUB] ch{} return type={:#x} len={} words={}", ch, wtype, body.len(), words.len()); }
             c.rxq.extend(words);
             c.status |= 0x2_0000 | 0x2; // RX pending (list bit17 + message bit1: the class-20 ISR at 0xB009A8D8 gates on raw status bit1 via fsb_chan_status 0x80038390)

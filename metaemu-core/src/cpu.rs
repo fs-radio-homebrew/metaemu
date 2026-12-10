@@ -980,6 +980,25 @@ impl MetaCpu {
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
         }
+        // METAEMU_TRACE_DRAIN: dump ABI regs at the class-20 RX ISR entry
+        // (0xB009A8D8, arg1 = ctx in D1Ar1) and at ROM slot 0x268 entries
+        // (0x80002264) from METAEMU_TRACE_DRAIN_FROM insns on (FSB RX drain
+        // bring-up; capped). Also prints the dword at [A0StP-8] (the drain's
+        // saved frame-header word).
+        if env_on!("METAEMU_TRACE_DRAIN") && (pc == 0x8000_2264 || pc == 0xB009_A8D8) {
+            static FROM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            let from = *FROM.get_or_init(|| std::env::var("METAEMU_TRACE_DRAIN_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(545_000_000));
+            if self.instruction_count >= from {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 400 {
+                    let r = self.active_regs_ref();
+                    let sp = r.a0[0];
+                    eprintln!("[DRAIN] T{} pc={:08x} rtP={:08x} d1ar1={:08x} d0ar2={:08x} d1ar3={:08x} d0ar4={:08x} d1ar5={:08x} sp={:08x} [sp-8]={:08x} gbp={:08x} insn={}",
+                        t, pc, r.d1[4], r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], sp, self.rd32(sp.wrapping_sub(8)), r.a1[0], self.instruction_count);
+                }
+            }
+        }
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
         if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
         if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
@@ -1115,9 +1134,30 @@ impl MetaCpu {
         // idle_skip_pause, so this is a no-op during normal execution.
         self.idle_skip();
 
-        let flow = match self.decode.get(insn) {
-            None => Flow::Stop("no matching opcode template".into()),
-            Some(tp) => self.exec(insn, pc, tp)?,
+        // FSB RX drain helper: ROM slot 0x268 (0x80002264) called from
+        // 0x800386f8 (return 0x800386fc) inside the drain 0x800386AC.
+        // Evidence (METAEMU_TRACE_DRAIN): arg1 = ring slot ptr
+        // (ctx+0x128+80 base + chan<<5, 32-byte slots), arg2 = frame
+        // header word; the return value is compared against the header
+        // (terminator). The real ROM helper reads the next word from the
+        // channel data-register FIFO into the slot; our identity
+        // _rom_bus_addr returns the slot address, which never equals the
+        // header, so frames never terminated and the RX handler was
+        // never dispatched. Emulate just this call site: pop one word
+        // from the MCP RX queue, store it at *slot, return it. Other
+        // slot-0x268 callers (poll 0x80038628, table store 0xB0376A14,
+        // DDR object 0xB04CF6EC) keep the identity implementation.
+        let flow = if pc == 0x8000_2264 && self.active_regs_ref().d1[4] == 0x8003_86fc {
+            let slot = self.active_regs_ref().d1[3];
+            let word = self.fsb.as_ref().map(|f| f.lock().unwrap().mcp_pop_word(slot)).unwrap_or(0);
+            self.wr32(slot, word);
+            self.active_regs().d0[0] = word;
+            Flow::Jump(0x8003_86fc)
+        } else {
+            match self.decode.get(insn) {
+                None => Flow::Stop("no matching opcode template".into()),
+                Some(tp) => self.exec(insn, pc, tp)?,
+            }
         };
         // Charge this instruction's cycle cost to the NEXT tick_timers() call.
         // (Cycle-accurate CPI model; `taken` = the PC was redirected.)

@@ -38,27 +38,48 @@ on the FSB/MCP return path — now characterised in detail:
   (RX pending — the ISR gates on it via `fsb_chan_status`
   `0x80038390`, which extracts bits `0x32` from +0x0C; `read32 +0x0C`
   now ORs those raw low bits into the synthesized list status) and
-  pulses IRQ37/38. The ISR-side code does consume the queued words
-  (pop trace), one word per entry, but decode still blocks at ~611M
-  insns (227 READs, `pushed=0`).
-- **Why the return never lands — MEOS TBI wakeup:** the class-20 ISR
-  statistics block (`A1GbP+0x14370` = `0xB05CBA18`) stays all-zero in
-  the stub runs: the ISR is never dispatched after ~540M insns.
-  IRQ37 is routed to trigger 4 on thread0, which after boot parks in
-  the MEOS TBI wait (`80022808: MOV D0Ar4,TXSTATI` …) with `istat=1`;
-  our `check_triggers` early-returns on `istat`, and the blocking
-  TXSTATI-read wake path never vectors the external IRQ, so the
-  trigger is acked by the TBI code path without the handler running.
-  Fixes landed alongside (HW semantics, no regression — 0286 smoke
-  run clean, 0037 boot identical): `deliver()` no longer drops
-  triggers for parked threads (latched in TXSTATI),
-  `SystemIrqController::pulse()` re-latches edge IRQs, and
-  `deliver_irqs()` preempt-switches to a parked thread with an
-  unmasked pending external trigger. The remaining modelling gap is
-  the TBI wakeup itself (external IRQ taken from a blocking TXSTATI
-  read with `istat=1`) plus the exact MCP frame format the handler
-  dispatch (`800386AC` ring fields at ctx+0x128: +80 base, +88 limit,
-  +92 cur, +104 remaining) expects.
+  pulses IRQ37/38. The ISR consumes the queued words (frame header by
+  direct data-reg read, payload via the drain — see next bullet), but
+  decode still blocks at ~611M insns (227 READs, `pushed=0`).
+- **TBI dispatch actually works; the drain was the block.** Correction
+  of the earlier TBI-wakeup theory: thread0's GbP is `0xB00CD838`
+  (not T2's `0xB05B76A8`), so the ISR stats block is at
+  `0xB00E1BA8` — and it is nonzero: the MEOS TBI wait
+  (`80022808: MOV D0Ar4,TXSTATI`) returns on the routed trigger, the
+  generic dispatcher (`8003BB64`, HWSTAT bitmap scan) calls the
+  class-20 ISR `0xB009A8D8` with ctx `0xB00CC108` (channel field
+  `ctx+336 = 5`, handler table at `ctx+440 = 0x820087c8` DSPRAM
+  channel blocks, callback `ctx+12 = 0xB009F2E4`). The real block was
+  the RX drain `0x800386AC`: it calls ROM slot `0x268`
+  (`0x80002264`, via stub `0x80010268`) with arg1 = ring slot pointer
+  (`ctx+0x128+80` base `0xB0271560` + `chan<<5`, 4 slots of 32 B,
+  `+88`=4 slots, `+92`=cur, `+104`=4 words max per call) and compares
+  the return value against the frame header word (terminator). Our
+  identity `_rom_bus_addr` returned the slot *address*, which never
+  equals the header, so the drain always exhausted its 4 words and
+  returned 0 (stats[+32]) without dispatching. A pure deref
+  (`return *p`) crashed the boot and a windowed deref broke channel
+  init — other slot-0x268 callers (poll `0x80038628`, table store
+  `0xB0376A14`) need the address. **Fix landed:** scoped HLE in
+  `cpu.rs` at the drain call site only (`pc==0x80002264 &&
+  D1RtP==0x800386fc`): pop one word from the MCP RX queue
+  (`FsbEngine::mcp_pop_word`, channel by slot range), store it at
+  `*slot`, return it in `D0Re0`. With the stub frame
+  `[hdr, payload…, hdr]` the drain now terminates (count=4>3),
+  posts the DSPRAM channel counter (`0x8003513C`) and reaches the
+  dispatch dequeue loop (`0xB009A3F0` on the `ctx+0x1a0` queue:
+  head/tail/count/cap=4/base `0xB02715E0`, 16-byte entries whose
+  word0 is a message-struct pointer consumed by handler
+  `0xB009F2E4`). ISR stats at 560M with stub: `[+12]`=3 entries,
+  `[+24]`=`[+28]`=3 dispatched, `[+32]`/`[+36]`=0. Decode still
+  blocks at ~611M insns (227 READs, `pushed=0`): the handler/queue
+  consumer semantics (what wakes the decode thread, and the MCP
+  IMDCT that turns the packed spectral payloads into PCM) are the
+  remaining gap. The granule buffer `0x820036c8` holds saturated
+  spectral coefficients (slope ratio ~1.3, repeated `0x80000000`),
+  so a direct host-side PCM tap on it is not viable without an IMDCT.
+  `METAEMU_TRACE_DRAIN=1` (from `METAEMU_TRACE_DRAIN_FROM`, default
+  545M) dumps ISR/drain ABI regs at `0xB009A8D8`/`0x80002264`.
 - `METAEMU_TRACE_MDC=1` prints every list node with its periph
   select; `METAEMU_TRACE_DSPKIP=1` now also dumps `d0[8..15]`,
   `d1[8..15]` and `tmpl[0..6]` at kernel entry;
@@ -193,18 +214,21 @@ loader), so no consumer has a stale second bus.
   still correct because it is on the die.
 
 ## Next steps
-1. Model the MEOS TBI wakeup for external IRQs (thread0 blocked in a
-   TXSTATI read at `80022808` with `istat=1`): when a routed external
-   trigger is pending, the wait must return/vector so the firmware TBI
-   dispatch runs the handler (`0xB009A8D8`). Verify with the ISR stats
-   block at `0xB05CBA18` (irq counter at +12 must grow) under
-   `METAEMU_MCP_STUB=pcm`. Then pin the MCP frame format expected by
-   the RX handler dispatch (`800386AC` ring fields at ctx+0x128) and
-   adjust the stub message (type/stream/len/payload) until its
-   handler signals the decode thread and `i2sSendAudio`/audser TX
-   starts. The `{1,2}` class-20 payloads are most likely legitimate
-   packed coded data (GP bit-packer `B03B2D40`), so H9 details are
-   probably *not* the blocker any more.
+1. Chase the handler/queue consumer path: the ISR dispatch now runs
+   (stats `0xB00E1BA8`: `[+24]`/`[+28]` grow under `METAEMU_MCP_STUB=pcm`),
+   dequeuing 16-byte entries from the `ctx+0x1a0` queue (base
+   `0xB02715E0`) into handler `0xB009F2E4`, which treats entry word0 as a
+   message-struct pointer (reads `[msg+24]`, `[msg+36]`, calls
+   `0xB009C158`) and does stream byte accounting on the object at
+   `[GbP+0x1491c]`. Work out (a) who enqueues message structs (the drain
+   slots at `0xB0271560` are 32-byte TX descriptor nodes — are they also
+   the RX message structs, and what should slot word0 contain beyond our
+   stub payload?), (b) what event the decode thread waits on to resume
+   USB refills (byte counter `[obj+148]` threshold? flag bytes
+   `[obj+120]`/`[obj+152]`?), and (c) whether `i2sSendAudio`/audser TX
+   starts once the handler accepts frames. The `{1,2}` class-20 payloads
+   are most likely legitimate packed coded data (GP bit-packer
+   `B03B2D40`), so H9 details are probably *not* the blocker any more.
 2. Boot 0037 far enough to see the class-38 start (`CTRL |= 0x01`) and the
    first MDC TX start with a non-SPI1 periph select; run with
    `METAEMU_TRACE_MDC=1` and watch for `[AUDSER] PCM … samples, peak …`.
