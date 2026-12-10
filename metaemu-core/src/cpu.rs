@@ -1155,7 +1155,11 @@ impl MetaCpu {
             eprintln!("INSN T{} {:08x}: {:08x}  {:12} {}", t, pc, insn, mnemonic, args);
         }
         trace!("T{} {:08x}: {:08x}", t, pc, insn);
-        if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; }
+        if self.profile.is_some() {
+            static PF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            let from = *PF.get_or_init(|| std::env::var("METAEMU_PROFILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+            if self.instruction_count >= from { if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; } }
+        }
         self.trace.push((t as u8, pc, insn));
 
         // Strada 1: when every running thread is spinning in kernel/ROM code (or
@@ -1181,11 +1185,13 @@ impl MetaCpu {
         // METAEMU_TRACE_S160=1: log ROM slot 0x160 calls (args + first src/dst words).
         if pc == 0x8000_215C && env_on!("METAEMU_TRACE_S160") {
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400 {
                 let r = self.active_regs_ref();
                 let a = [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1]];
                 let ret = r.d1[4];
+                let nz = (0..a[2].min(0x400) * 2).filter(|&k| self.rd32(a[1] + 4 * k) != 0).count();
                 let src: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[1] + 4 * k))).collect();
+                eprintln!("[S160] src nonzero words: {}", nz);
                 let ctx: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[0] + 4 * k))).collect();
                 eprintln!("[S160] T{} ret={:08x} args={:08x?} out*={:08x} insn={}\n  src: {}\n  ctx: {}",
                     t, ret, a, self.rd32(a[4]), self.instruction_count, src.join(" "), ctx.join(" "));

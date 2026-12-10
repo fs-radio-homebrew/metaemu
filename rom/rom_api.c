@@ -375,16 +375,18 @@ char *rom_strlcpy(char *dst, const char *src, u32 size)
 	return dst;
 }
 
-/* Slot 0x160 - stream chunk consumer (USB-MP3 path, caller 0xB00A1034).
- * Observed args: D1Ar1 ctx (0xB0271718), D0Ar2 src (advances 0x800/call),
- * D1Ar3 n (0x100, last 0x80), D0Ar4 running 32-bit accumulator, D1Ar5 out*
- * (stack), D0Ar6 n again. The caller reads *out after the call and advances
- * its buffer/counters by (*out << 3). HYPOTHESIS: consume all n units and
- * report *out = n, return 0. Real routine semantics still unknown. */
-u32 rom_dsp_mbox_write(void *ctx, const void *src, u32 n, u32 acc, u32 *out, u32 n2)
+/* Slot 0x160 - PCM frame converter (USB/stream audio path, caller
+ * 0xB00A1034, 0037/0286). Contract from the caller loop: (ctx, src, n,
+ * dst, &out, max): src advances by n*8 bytes per call (n stereo frames of
+ * 2x32 bit), dst and the caller's output counters advance by *out*8. The
+ * real ROM routine (likely sample-rate/format conversion with state in
+ * ctx) is unknown: HYPOTHESIS = pass-through copy of min(n, max) frames. */
+u32 rom_dsp_mbox_write(void *ctx, const u32 *src, u32 n, u32 *dst, u32 *out, u32 max)
 {
-	(void)ctx; (void)src; (void)acc; (void)n2;
-	if (out) *out = n;
+	u32 i, k = n < max ? n : max;
+	(void)ctx;
+	for (i = 0; i < 2 * k; i++) dst[i] = src[i];
+	if (out) *out = k;
 	return 0;
 }
 
@@ -404,4 +406,66 @@ int rom_isalnum(int c)
 	if (u >= 'A' && u <= 'Z') return 1;
 	if (u >= 'a' && u <= 'z') return 1;
 	return 0;
+}
+
+/* 0x0C0 isalpha(c) -> nonzero for [A-Za-z], else 0.
+ * Identified from the format-spec parser at 0xB04905E0 (0286): the first
+ * character of an identifier is accepted when this slot returns nonzero
+ * (0xB049074C: CMP ret,#0; BNE into the continuation loop), or when it is
+ * '_' or ':' (compared inline by the caller); continuation characters go
+ * through isalnum (0x0BC) or '.', '-', '_', ':'. Callers test ==0/!=0 only,
+ * so returning 1/0 matches rom_isalnum. */
+int rom_isalpha(int c)
+{
+	unsigned int u = (unsigned char)c;
+	if (u >= 'A' && u <= 'Z') return 1;
+	if (u >= 'a' && u <= 'z') return 1;
+	return 0;
+}
+
+/* 0x0D8 isxdigit(c) -> nonzero for [0-9A-Fa-f], else 0.
+ * Identified from the same parser at 0xB04905E0: after a "#x" prefix
+ * (chars '#'=0x23 then 'x'=0x78, compared inline) it accumulates
+ * val = val*16 + hexval(c) in a loop that exits when this slot returns 0
+ * (0xB0490670: CMP ret,#0; BEQ done), with the digit conversion in a
+ * separate helper. The decimal twin loop tests '0'..'9' inline. */
+int rom_isxdigit(int c)
+{
+	unsigned int u = (unsigned char)c;
+	if (u >= '0' && u <= '9') return 1;
+	if (u >= 'A' && u <= 'F') return 1;
+	if (u >= 'a' && u <= 'f') return 1;
+	return 0;
+}
+
+/* 0x0E0 tolower(c) -> 'A'..'Z' mapped to 'a'..'z', else unchanged.
+ * Identified from text_tolower_inplace (0286 fileoff 0x056314 =
+ * FUN_b0455544), which runs this slot over every character of a text
+ * object in place, and from FUN_b0455640, the case-insensitive text
+ * equality that applies it to both sides. Direction proof: callers then
+ * strcmp (case-sensitive) the result against lowercase literals -
+ * "chunked" (Transfer-Encoding, 0xB0711E90) and "file" (URL scheme,
+ * 0xB0712A44) - which only tolower can match from mixed-case input.
+ * Callers mask the argument/result with 0xFF; we mask on entry too. */
+int rom_tolower(int c)
+{
+	unsigned int u = (unsigned char)c;
+	if (u >= 'A' && u <= 'Z') return (int)(u + ('a' - 'A'));
+	return (int)u;
+}
+
+/* 0x124 strcat(dst, src) -> dst. Identified from its call sites: the
+ * destination is first emptied (*dst = 0) or filled with strcpy (slot
+ * 0x0B8), then this slot appends one or more global strings in sequence
+ * (e.g. 0xB04E9C8C strcpy then 0xB04E9CA0 append; 0xB04F39F0/3A30/3A3C/
+ * 3A50 appends four fragments into the same buffer). Two arguments and
+ * no length anywhere: unbounded append, i.e. strcat. The return value
+ * (dst) is ignored by the observed callers. */
+char *rom_strcat(char *dst, const char *src)
+{
+	char *d = dst;
+	while (*d) d++;
+	while ((*d++ = *src++) != '\0')
+		;
+	return dst;
 }
