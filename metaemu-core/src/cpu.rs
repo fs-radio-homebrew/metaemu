@@ -645,23 +645,15 @@ impl MetaCpu {
             // conversion and polls +0x4c bit0 (done); sample = (v & 0x7ff) >> 1
             // (10 bit). The boot entropy gatherer (b03b72c4) feeds the sample
             // LSB through a von Neumann extractor (b03b7184): a constant
-            // sample never yields a bit and hangs boot. A real ADC always has
-            // LSB noise -> mid-scale + deterministic 2-bit jitter.
+            // sample never yields a bit and hangs boot. The board's straps
+            // and the noise both come from peripherals::adc::sample, the same
+            // function the modelled ADC answers with — a board must not
+            // change behaviour depending on whether `kind: adc` is in its
+            // config.
             0x0204_704c => {
                 // Channel selected by the last 0x02047048 write ((ch<<3)|0xC002).
                 let ch = ((self.mmio_regs.get(&0x0204_7048).copied().unwrap_or(0) >> 3) & 7) as usize;
-                if let Some(k) = crate::peripherals::adc_key(ch).or_else(|| crate::peripherals::panel_adc(ch)) {
-                    let j = (self.instruction_count as u32 >> 4) & 1; // 1 LSB of noise
-                    return (((k as u32 + j) & 0x3FF) << 1) | 1;
-                }
-                let mut x = self.instruction_count ^ 0x9E37_79B9_7F4A_7C15;
-                x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33;
-                // Key ladders (ch1, ch2): no key pressed = near full scale. The
-                // kernel key scanner (0x8003DB6C, 0037) maps samples 0..966 to
-                // keys 0..8 per channel and >= 967 to "none"; mid-scale reads
-                // as two keys held forever.
-                let sample = if ch == 1 || ch == 2 { 0x3FC + (x as u32 & 3) } else { 0x200 + (x as u32 & 3) };
-                (sample << 1) | 1
+                crate::peripherals::sample(ch, self.instruction_count)
             }
             _ => v,
         }

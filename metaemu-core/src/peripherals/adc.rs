@@ -15,48 +15,55 @@
 use crate::peripherals::{trace_mmio, DmaJob, Peripheral};
 use std::sync::Mutex;
 
+/// Sample presented on reads of +0x4C: bit 0 = done, bits [10:1] = 10-bit value.
+///
+/// This is the *board* half of the ADC: which voltage each AUX channel sits at
+/// depends on the straps (key ladder, DFU combination, panel ladder), and the
+/// firmware turns those counts into keys / boot modes. Two callers need it, so
+/// it lives here:
+///
+///   * [`AdcController`], when the class-4 block is mapped (every product),
+///   * the CPU's unmapped-MMIO fallback (`cpu::mmio_read`), for a board whose
+///     config does not declare an ADC.
+///
+/// Keeping one implementation is what makes a mapped and an unmapped ADC
+/// behave the same: a board does not lose its DFU combination just because a
+/// `kind: adc` line was added to its config.
+///
+pub fn sample(ch: usize, tick: u64) -> u32 {
+    // Injected level wins: METAEMU_KEYS, the held DFU combination, the panel
+    // ladder. `tick` supplies 1 LSB of noise so the boot entropy gatherer
+    // (von Neumann extractor over the sample LSB) always makes progress.
+    if let Some(k) = crate::peripherals::adc_key(ch).or_else(|| crate::peripherals::panel_adc(ch)) {
+        let j = (tick as u32) & 1;
+        return (((k as u32 + j) & 0x3FF) << 1) | 1;
+    }
+    let mut x = tick ^ 0x9E37_79B9_7F4A_7C15;
+    x ^= x >> 33; x = x.wrapping_mul(0xff51_afd7_ed55_8ccd); x ^= x >> 33;
+    // Key ladders (ch1, ch2): no key pressed = near full scale. The kernel key
+    // scanner maps 0..966 to keys 0..8 per channel and >= 967 to "none"; a
+    // mid-scale reading looks like two keys held forever. Other channels
+    // (thermistor, signal level) sit mid-scale.
+    let s = if ch == 1 || ch == 2 { 0x3FC + (x as u32 & 3) } else { 0x200 + (x as u32 & 3) };
+    (s << 1) | 1
+}
+
 pub struct AdcController {
     base: u32,
-    /// 0x02047158: ADC enable (bit 5)
-    enable: u32,
-    /// 0x02047048: GPIO/ADC config
-    config: u32,
-    /// 0x0204704C: ADC data register (bit 0 = done, bits [10:1] = sample)
+    /// Register file for the whole 0x02047000 window.
+    ///
+    /// Every offset is write-through: what the firmware writes it can read
+    /// back, exactly like the unmapped-MMIO fallback in `cpu::mmio_read`
+    /// (which returns the last written value). That matters because the boot
+    /// code sets up GPIO/pinmux/clock registers in this window and reads them
+    /// back; answering 0 to those reads sends it down a different path and it
+    /// never reaches the panel driver. Only the registers below with real
+    /// semantics override the stored value.
+    regs: std::collections::BTreeMap<u32, u32>,
+    /// 0x0204704C: last converted sample (reads re-sample; see `data`)
     data: u32,
-    /// 0x02047154: GPIO register (bit 0 = SPI1 CS?)
-    gpio_154: u32,
-    /// 0x02047164: GPIO register (bits 0-1 = SPI1 CLK/MOSI?)
-    gpio_164: u32,
     /// Deterministic 2-bit jitter for entropy (from AGENTS.md)
     jitter: u32,
-
-    // --- class-4 block "analog/clock" control (same 0x02047000 window) ---
-    // Driver cluster 0x8003a010..0x8003a5xx reached through dev_lookup(4,0)
-    // (device table entry at core+0x2331e4 = {class 4, base 0x02047000,
-    // secondary base 0x02045000}). FUN_8003a28c writes the two-bit field at
-    // [4:3] plus the run bit at [8] of +0x40 and then waits for bit 0 of
-    // +0x44 (FUN_b00fad4c calls it with mode 3 during board init and spins
-    // there forever if the done bit never rises).
-    /// 0x02047040: control (bits [4:3] mode, bit 8 = run)
-    sys4_ctrl: u32,
-    /// 0x02047044: status/result (bit 0 = done)
-    sys4_stat: u32,
-    /// 0x0204702c / 0x02047030: field registers (driver getters/setters)
-    sys4_2c: u32,
-    sys4_30: u32,
-
-    // --- Audio clock / PLL block (same 0x02047000 window, SDK fs1230/clk) ---
-    // Reconstructed registers (sdk/frontier-silicon/fs1230/clk):
-    //   0x02047060 (off 0x060) Audio PLL / clock control
-    //   0x02047150 (off 0x150) Audio clock divider
-    //   0x02047160 (off 0x160) Audio clock status
-    //   0x02047304 (off 0x304) PLL lock status (bit 0 = locked)
-    /// 0x02047060: audio PLL control word (written once; sets the PLL)
-    audio_pll: u32,
-    /// 0x02047150: audio clock divider
-    audio_div: u32,
-    /// 0x02047160: audio clock status
-    audio_stat: u32,
     /// PLL locked flag. Raised when the audio PLL is programmed so the
     /// firmware's clk_pll_wait_lock() loop on 0x02047304 bit 0 completes
     /// instead of spinning for ever (lock reads were 0 before this change).
@@ -65,18 +72,23 @@ pub struct AdcController {
 
 impl AdcController {
     pub fn new(base: u32) -> Self {
-        Self { base, enable: 0, config: 0, data: 0, gpio_154: 0, gpio_164: 0, jitter: 0,
-               sys4_ctrl: 0, sys4_stat: 0, sys4_2c: 0, sys4_30: 0,
-               audio_pll: 0, audio_div: 0, audio_stat: 0, audio_pll_locked: false }
+        Self { base, regs: Default::default(), data: 0, jitter: 0, audio_pll_locked: false }
     }
 
     fn start_conversion(&mut self) {
-        // Simulate ADC conversion: 10-bit sample + done bit.
-        // Use deterministic 2-bit jitter (sample = 0x200 + (x & 3)) per AGENTS.md.
-        let sample = 0x200 + (self.jitter & 3);
-        self.data = (sample << 1) | 1; // bit 0 = done, bits [10:1] = sample
+        // A write to +0x4C starts a conversion; it completes at once, so the
+        // next read of the register re-samples (see `sample`).
         self.jitter = self.jitter.wrapping_add(1);
+        let ch = ((self.reg(0x048) >> 3) & 7) as usize;
+        self.data = sample(ch, self.jitter as u64);
     }
+
+    /// Last sample the block converted (dumps/debug); reads of +0x4C take a
+    /// fresh one.
+    pub fn last_sample(&self) -> u32 { self.data }
+
+    fn reg(&self, off: u32) -> u32 { self.regs.get(&off).copied().unwrap_or(0) }
+    fn set(&mut self, off: u32, val: u32) { self.regs.insert(off, val); }
 }
 
 impl Peripheral for AdcController {
@@ -84,21 +96,20 @@ impl Peripheral for AdcController {
         let offset = addr - self.base;
         if trace_mmio() { eprintln!("[ADC] R {:#x} off={:#x}", addr, offset); }
         Ok(match offset {
-            0x02C => self.sys4_2c,
-            0x030 => self.sys4_30,
-            0x040 => self.sys4_ctrl,
-            0x044 => self.sys4_stat,
-            0x048 => self.config,
-            0x04C => self.data,
-            0x154 => self.gpio_154,
-            0x158 => self.enable,
-            0x164 => self.gpio_164,
-            // Audio clock / PLL block
-            0x060 => self.audio_pll,
-            0x150 => self.audio_div,
-            0x160 => self.audio_stat,
+            // Done bit: the driver cluster (FUN_8003a28c) polls bit 0 here
+            // after starting the block and spins for ever if it never rises.
+            0x044 => self.reg(0x044) | 1,
+            // Channel selected by the last 0x02047048 write ((ch<<3)|
+            // 0xC002). Conversion is instantaneous: each read returns a
+            // fresh sample, which is what lets the boot entropy gatherer
+            // collect bits instead of hanging on a constant word.
+            0x04C => {
+                self.jitter = self.jitter.wrapping_add(1);
+                let ch = ((self.reg(0x048) >> 3) & 7) as usize;
+                sample(ch, self.jitter as u64)
+            }
             0x304 => if self.audio_pll_locked { 0x1 } else { 0x0 }, // PLL_LOCK bit 0
-            _ => 0,
+            _ => self.reg(offset),
         })
     }
 
@@ -106,26 +117,14 @@ impl Peripheral for AdcController {
         let offset = addr - self.base;
         if trace_mmio() { eprintln!("[ADC] W {:#x} off={:#x} <- {:#x}", addr, offset, val); }
         match offset {
-            0x02C => { self.sys4_2c = val; }
-            0x030 => { self.sys4_30 = val; }
             0x040 => {
-                self.sys4_ctrl = val;
                 // bit 8 = run: the block reports completion in +0x44 bit 0.
-                if val & 0x100 != 0 {
-                    self.sys4_stat |= 0x1;
-                }
+                self.set(0x040, val);
+                if val & 0x100 != 0 { let s = self.reg(0x044) | 0x1; self.set(0x044, s); }
             }
-            0x044 => { self.sys4_stat = val; }
-            0x048 => { self.config = val; }
-            0x04C => { self.start_conversion(); }
-            0x154 => { self.gpio_154 = val; }
-            0x158 => { self.enable = val; }
-            0x164 => { self.gpio_164 = val; }
-            // Audio clock / PLL block
-            0x060 => { self.audio_pll = val; self.audio_pll_locked = true; }
-            0x150 => { self.audio_div = val; }
-            0x160 => { self.audio_stat = val; }
-            _ => {}
+            0x04C => self.start_conversion(),
+            0x060 => { self.set(0x060, val); self.audio_pll_locked = true; }
+            _ => self.set(offset, val),
         }
         Ok(())
     }
