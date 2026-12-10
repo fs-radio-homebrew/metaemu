@@ -1066,7 +1066,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             Arc::new(Mutex::new(scb::Scb::with_devices(base, ctx.irq.clone(), irq, &slaves, &audio)))
         }
         DevKind::Sdio => {
-            let mut mmc = dw_mmc::Blk02062::new(base);
+            let mut mmc = dw_mmc::DwMmc::new(base);
             mmc.irq = Some(ctx.irq.clone());
             mmc.irq_num = irq;
             if d.has("sd8782") {

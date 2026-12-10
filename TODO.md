@@ -24,7 +24,7 @@ ADC start su registro sbagliato, `GpioInputStatus` oscurato da `uct_reg`.
 | Base | 0037 (boot) | 0286 |
 |---|---|---|
 | `0x02050000` | GpioBanks (CS SPI / D-C LCD) | S/PDIF TX |
-| `0x02062000` | `dw_mmc::Blk02062` (SDIO) | DisplayController (NE8251) |
+| `0x02062000` | `dw_mmc::DwMmc` (SDIO) | DisplayController (NE8251) |
 | `0x04000000` | coremem RAM bank (16 MB) | MEOS FunctionTable |
 
 **Aggiornamento**: la mappa hardware ora è *dati*, non codice — `config/<id>.yaml`

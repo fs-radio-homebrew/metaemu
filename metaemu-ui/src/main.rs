@@ -1025,7 +1025,7 @@ ENVIRONMENT VARIABLES
   METAEMU_TRACE_BOOTFN=1       imageB boot function names
   METAEMU_TRACE_SD8782=1      SDIO WiFi (sd8782) register access trace
   METAEMU_TRACE_SDIO=1        SDIO card interrupt trace
-  METAEMU_TRACE_MOV / _COPYFUNC / _SCB / _BLK02062   targeted traces
+  METAEMU_TRACE_MOV / _COPYFUNC / _SCB / _DW_MMC     targeted traces
   METAEMU_KICK_TRACE=1         thread KICK writes
   METAEMU_SWAP_DBG=1           SWAP instruction details
   METAEMU_CALLWATCH=a[,b..]    log calls to these PCs (hex) with arguments

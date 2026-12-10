@@ -2103,10 +2103,10 @@ impl MetaCpu {
     /// backend must call whenever it has frames for the radio, or None if
     /// this board has no WiFi chip.
     pub fn attach_wifi(&self, backend: Arc<dyn crate::peripherals::ksz8851::EthBackend>) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        let p = self.memory.get_peripheral(crate::peripherals::dw_mmc::BLK02062_BASE)?;
+        let p = self.memory.get_peripheral(crate::peripherals::dw_mmc::DW_MMC_BASE)?;
         let mut mmc = p.lock().unwrap();
-        let blk = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::Blk02062>()?;
-        let dev = blk.sdio_dev.as_mut()?;
+        let host = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::DwMmc>()?;
+        let dev = host.sdio_dev.as_mut()?;
         dev.backend = Some(backend);
         // Mark firmware as ready so the RX path is active.
         dev.fw_ready = true;
@@ -2115,8 +2115,8 @@ impl MetaCpu {
             let p = p.clone();
             move || {
                 if let Some(mut mmc) = p.lock().ok() {
-                    if let Some(blk) = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::Blk02062>() {
-                        blk.poll_net();
+                    if let Some(host) = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::DwMmc>() {
+                        host.poll_net();
                     }
                 }
             }

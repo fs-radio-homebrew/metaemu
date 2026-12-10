@@ -33,12 +33,12 @@
 //! For CMD52 the response goes to RESP0 (+0x30); for CMD53 data is transferred
 //! via DMA descriptors or the PIO FIFO.
 //!
-//! METAEMU_TRACE_BLK02062=1 logs all register accesses and SDIO commands.
+//! METAEMU_TRACE_DW_MMC=1 logs all register accesses and SDIO commands.
 
 use crate::peripherals::Peripheral;
 use crate::peripherals::sd8782::Sd8782;
 
-pub const BLK02062_BASE: u32 = 0x0206_2000;
+pub const DW_MMC_BASE: u32 = 0x0206_2000;
 
 // ---- DesignWare MMC register offsets ----------------------------------
 
@@ -132,7 +132,7 @@ fn idmac_clear_own(mem: &mut crate::memory::Memory, addr: u32, des0: u32) {
 }
 
 /// DesignWare MMC/SD host controller with optional SDIO device.
-pub struct Blk02062 {
+pub struct DwMmc {
     base: u32,
     regs: [u32; 0x100], // covers up to offset 0x3FC
     trace: bool,
@@ -163,18 +163,18 @@ pub struct Blk02062 {
     /// True when a command done interrupt is pending auto-clear.
     cmd_done_pending: bool,
     /// True while an IDMAC descriptor walk is pending (performed in
-    /// [`Blk02062::bus_poll`]).
+    /// [`DwMmc::bus_poll`]).
     dma_active: bool,
     /// Direction of the active IDMAC transfer: false = card->host (read).
     dma_write: bool,
 }
 
-impl Blk02062 {
+impl DwMmc {
     pub fn new(base: u32) -> Self {
         Self {
             base,
             regs: [0; 0x100],
-            trace: std::env::var_os("METAEMU_TRACE_BLK02062").is_some(),
+            trace: std::env::var_os("METAEMU_TRACE_DW_MMC").is_some(),
             sdio_dev: None,
             fifo: std::collections::VecDeque::new(),
             data_xfer_active: false,
@@ -392,7 +392,7 @@ impl Blk02062 {
 
         // IDMAC path: when the driver armed a descriptor list (DBADDR != 0)
         // the bulk data moves through the internal DMA controller, walked in
-        // [`Blk02062::bus_poll`], and *not* through the PIO FIFO.
+        // [`DwMmc::bus_poll`], and *not* through the PIO FIFO.
         if self.dma_mode() && total_bytes > 0 {
             self.dma_active = true;
             self.dma_write = rw;
@@ -484,7 +484,7 @@ impl Blk02062 {
 
     /// Walk one IDMAC descriptor chain, moving up to `data_byte_count` bytes
     /// between guest RAM (descriptors rooted at `dbaddr`) and the SDIO card.
-    /// Only called from [`Blk02062::bus_poll`] while a DMA transfer is pending.
+    /// Only called from [`DwMmc::bus_poll`] while a DMA transfer is pending.
     fn dma_walk(&mut self, mem: &mut crate::memory::Memory) {
         if !self.dma_active {
             return;
@@ -654,7 +654,7 @@ impl Blk02062 {
     }
 }
 
-impl Peripheral for Blk02062 {
+impl Peripheral for DwMmc {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let off = (addr - self.base) as usize;
         // FIFO read: pop a word from the queue.

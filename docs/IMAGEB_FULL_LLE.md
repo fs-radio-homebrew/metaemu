@@ -18,7 +18,7 @@ prima si chiamava `ImageA`).
 | 61.3M→ | MEOS gira su T0 e T2 (kick/scheduler); init driver | |
 | 61.34M | driver SCB/I2C porta 0 (`0x02045400`) configurato come slave (indirizzo 2) | modellato (`scb.rs`), non bloccante |
 | 61.48M | task applicativi su T2 (mailbox con timeout 1 s, polling ADC) | |
-| 61.62M | init host SD **DesignWare MMC** `0x02062000` | modellato (`blk02062.rs`); poi in attesa |
+| 61.62M | init host SD **DesignWare MMC** `0x02062000` | modellato (`dw_mmc.rs`); poi in attesa |
 | 61.34M | task su T0 avvia trasferimenti I2C (master, maschera `0x258`) e aspetta il semaforo | sbloccato: fine trasferimento = bit di stato `0x200` |
 | >61.6M | T0 → `thread_create` → slot ROM `0x280` non implementato | **blocco attuale** |
 
