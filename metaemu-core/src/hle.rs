@@ -93,15 +93,19 @@ fn is_dsp_insn(w: u32) -> bool {
     crate::isa::lookup(w).map_or(false, |t| t.ty != crate::isa::InsnType::Gp)
 }
 
-/// DSP instructions the emulator still cannot execute even via the GP
-/// handlers: template definitions (T0..T3, dual-issue DLT bodies are built
-/// on them), DSP buffer-register moves (major 9) and DgetSet forms. Plain
-/// DSP-pipe ALU ops ("DL" MOV/ADD/MUL/ASL/...) are executed by cpu.rs.
+/// DSP instructions the emulator still cannot execute: template-usage
+/// dual-issue forms (DLT/DT: bit25=0,bit1=1 — the GP-side operands are
+/// dummies and the real op is the template's, whose execution is not
+/// modelled yet), DgetSet forms and the MAC/accumulator register forms
+/// (args >= 0x8000). Plain DSP-pipe ALU ops, template definitions
+/// (stored) and major-9 MOVs (DSP reg moves + DSPRAM operands) are
+/// executed by cpu.rs.
 fn is_unexecutable_dsp(w: u32) -> bool {
     crate::isa::lookup(w).map_or(false, |t| {
         t.ty == crate::isa::InsnType::Dsp
-            && (matches!(t.enc, crate::isa::Enc::Dtemplate | crate::isa::Enc::DgetSet)
-                || (t.enc == crate::isa::Enc::Dalu && t.opc >> 28 == 9))
+            && (matches!(t.enc, crate::isa::Enc::DgetSet)
+                || (t.enc == crate::isa::Enc::Dalu
+                    && ((w & 0x0200_0002) == 0x2 || t.args >= 0x8000)))
     })
 }
 
@@ -215,6 +219,8 @@ impl MetaCpu {
             // Audio DSP kernel we cannot run: return at once (D0Re0 = 0,
             // buffers left untouched). Avoids the stop on the first DSP
             // template instruction; the processed audio is not modelled.
+            // METAEMU_DSPKIP_EXCLUDE=<pc,pc,...> runs the listed kernels
+            // for real (template-execution bring-up).
             Kind::DspSkip => {
                 if env_on!("METAEMU_NO_DSP_SKIP") { return None; }
                 Out { d0: Some(0), d1: None, writes: vec![], cycles: 200 }
@@ -375,6 +381,13 @@ impl MetaCpu {
         let args = [r.d1[3], r.d0[3], r.d1[2], r.d0[2]];
         if kind == Kind::DspSkip && env_on!("METAEMU_TRACE_DSPKIP") {
             eprintln!("[DSPKIP] pc={:08x} ret={:08x} args={:08x?} insn={}", pc, r.d1[4], args, self.instruction_count);
+        }
+        // METAEMU_DSPKIP_EXCLUDE=<pc,pc,...>: run the listed DSP kernels
+        // for real instead of skipping (template-execution bring-up).
+        if kind == Kind::DspSkip {
+            static EXCLUDE: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+            let ex = EXCLUDE.get_or_init(|| std::env::var("METAEMU_DSPKIP_EXCLUDE").map(|v| v.split(',').filter_map(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default());
+            if ex.contains(&pc) { return None; }
         }
         let (ret, sp) = (r.d1[4], r.a0[0]);
         let out = self.hle_eval(kind, args)?;

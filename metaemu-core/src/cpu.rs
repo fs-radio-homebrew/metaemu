@@ -107,11 +107,27 @@ pub struct RegisterFile {
     /// whose (lo, hi) result is queued; each read of RD pops the oldest one
     /// (e.g. `SETB [D1.5++],RD`, 0x80010488 in the stage3 LZO copy loop).
     pub rd_fifo: std::cell::RefCell<std::collections::VecDeque<(u32, u32)>>,
+    /// DSP template definitions T0..TF: four 5-bit register codes each
+    /// (bits 19/14/9/4 of the D insn; codes >15 select DSPRAM buffer
+    /// operands per binutils metag_dsp_tmpl_regtab). Execution of the
+    /// template side of DLT insns is not modelled yet (DspSkip covers
+    /// the kernels that use it), but the definitions are stored so the
+    /// state is faithful when template execution lands.
+    pub tmpl: [[u32; 4]; 16],
+    /// DSP RAM pointer registers per data unit (index: D0=0, D1=1;
+    /// regs 0..15 = AR.0 AR.1 AW.0 AW.1 BR.0 BR.1 BW.0 BW.1 ARI.0
+    /// ARI.1 AWI.0 AWI.1 BRI.0 BRI.1 BWI.0 BWI.1, binutils dsp_regtab).
+    pub dsp_ram_regs: [[u32; 16]; 2],
+    /// DSP accumulators AC0.0..3 / AC1.0..3 as 32-bit parts.
+    pub acc: [[u32; 4]; 2],
+    /// DSP local RAM windows per data unit (separate from GP memory;
+    /// addressed by the DSPRAM buffer operands AW/AR/BW/BR + index).
+    pub dsp_ram: [Vec<u8>; 2],
 }
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default() }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]] }
     }
 }
 
@@ -1606,11 +1622,15 @@ impl MetaCpu {
         // its GP template first in OPTAB order.
         let dsp_alu = tp.ty == InsnType::Dsp && tp.enc == Enc::Dalu
             && tp.args < 0x8000
+            // Template-usage dual-issue forms (DLT/DT: bits 25=0,1=1 per
+            // print_dalu is_template): the GP-side operands are dummies and
+            // the real operation is the template's, not modelled yet.
+            && (w & 0x0200_0002) != 0x2
             && !(tp.args & 0x02 != 0 && w & 0x80 != 0)
             && !(tp.args & 0x08 != 0 && (w >> 6) & 5 == 5)
             && !(tp.args & 0x10 != 0 && w & 0x84 != 0)
             && !(tp.args & 0x04 != 0 && w & 0x40 != 0);
-        if tp.ty != InsnType::Gp && !dsp_alu {
+        if tp.ty != InsnType::Gp && !dsp_alu && tp.enc != Enc::Dtemplate {
             bail!("DSP/FPU instruction not implemented");
         }
         self.trace_copy_func(pc, w);
@@ -1770,6 +1790,15 @@ impl MetaCpu {
             }
             Enc::GetSet => self.exec_get_set(w, tp),
             Enc::Xfr => self.exec_xfr(w, tp),
+            // DSP template definition (D T0..TF #f0,#f1,#f2,#f3): store the
+            // four 5-bit register codes; template-number from the template
+            // name's low opcode bits (TEMPLATE_INSN opc|n).
+            Enc::Dtemplate => {
+                let n = (tp.opc & 0xf) as usize;
+                let r = self.active_regs();
+                r.tmpl[n] = [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31];
+                Ok(Flow::Next)
+            }
             Enc::GetSetExt => self.exec_get_set_ext(w, tp),
             Enc::MgetMset => self.exec_mget_mset(w, tp),
             Enc::CondSet => {
@@ -1805,8 +1834,108 @@ impl MetaCpu {
         r
     }
 
+    /// DSPRAM buffer-operand address for register code 16..31 (binutils
+    /// metag_dsp_tmpl_regtab): 16..19 = A?.0(+ARI/AWI forms), 20..23 = A?.1,
+    /// 24..27 = B?.0, 28..31 = B?.1, where A = AW (store) / AR (load) and
+    /// B = BW (store) / BR (load). Codes 17/21/25/29 post-increment the base
+    /// register; the others with an index register post-increment the index.
+    /// Step is one 32-bit element (ASSUME: DSPRAM accesses are word-sized;
+    /// internal consistency is what matters — DSPRAM is only reached via
+    /// DSP operands). Applies the post-increment side effect.
+    fn dsp_ram_addr(&mut self, unit1: bool, code: u32, store: bool) -> u32 {
+        // dsp_ram_regs indices: AR.0=0 AR.1=1 AW.0=2 AW.1=3 BR.0=4 BR.1=5
+        // BW.0=6 BW.1=7 ARI.0=8 ARI.1=9 AWI.0=10 AWI.1=11 BRI.0=12
+        // BRI.1=13 BWI.0=14 BWI.1=15.
+        let (base_i, idx_i, inc_base) = match code {
+            16 => (if store { 2 } else { 0 }, None, false),
+            17 => (if store { 2 } else { 0 }, None, true),
+            18 => (if store { 2 } else { 0 }, Some(if store { 10 } else { 8 }), false),
+            19 => (if store { 2 } else { 0 }, Some(if store { 11 } else { 9 }), false),
+            20 => (if store { 3 } else { 1 }, None, false),
+            21 => (if store { 3 } else { 1 }, None, true),
+            22 => (if store { 3 } else { 1 }, Some(if store { 10 } else { 8 }), false),
+            23 => (if store { 3 } else { 1 }, Some(if store { 11 } else { 9 }), false),
+            24 => (if store { 6 } else { 4 }, None, false),
+            25 => (if store { 6 } else { 4 }, None, true),
+            26 => (if store { 6 } else { 4 }, Some(if store { 14 } else { 12 }), false),
+            27 => (if store { 6 } else { 4 }, Some(if store { 15 } else { 13 }), false),
+            28 => (if store { 7 } else { 5 }, None, false),
+            29 => (if store { 7 } else { 5 }, None, true),
+            30 => (if store { 7 } else { 5 }, Some(if store { 14 } else { 12 }), false),
+            _ => (if store { 7 } else { 5 }, Some(if store { 15 } else { 13 }), false),
+        };
+        let r = &mut self.active_regs().dsp_ram_regs[unit1 as usize];
+        let addr = r[base_i].wrapping_add(idx_i.map_or(0, |i| r[i]));
+        if inc_base { r[base_i] = r[base_i].wrapping_add(4); }
+        if let Some(i) = idx_i { r[i] = r[i].wrapping_add(4); }
+        addr
+    }
+
+    fn dsp_ram_read(&mut self, unit1: bool, code: u32) -> u32 {
+        let a = self.dsp_ram_addr(unit1, code, false);
+        let ram = &self.active_regs().dsp_ram[unit1 as usize];
+        let mut v = 0u32;
+        for k in 0..4u32 { v |= (ram[(a.wrapping_add(k) as usize) % ram.len()] as u32) << (8 * k); }
+        v
+    }
+
+    fn dsp_ram_write(&mut self, unit1: bool, code: u32, val: u32) {
+        let a = self.dsp_ram_addr(unit1, code, true);
+        let ram = &mut self.active_regs().dsp_ram[unit1 as usize];
+        let len = ram.len();
+        for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % len] = (val >> (8 * k)) as u8; }
+    }
+
+    /// DSP register-file read by dsp_regtab number: 0..15 = RAM pointer
+    /// regs, 16..19 = accumulator parts AC?.0..3.
+    fn dsp_reg_read(&self, unit1: bool, code: u32) -> u32 {
+        let r = self.active_regs_ref();
+        if code < 16 { r.dsp_ram_regs[unit1 as usize][code as usize] }
+        else { r.acc[unit1 as usize][(code - 16) as usize] }
+    }
+
+    fn dsp_reg_write(&mut self, unit1: bool, code: u32, val: u32) {
+        let r = self.active_regs();
+        if code < 16 { r.dsp_ram_regs[unit1 as usize][code as usize] = val; }
+        else { r.acc[unit1 as usize][(code - 16) as usize] = val; }
+    }
+
+    /// Major-9 DSP MOV (opc 0x91/0x92, print_dalu OPC_9 group):
+    /// 0x91: dest = DSP reg (bits19), src = GP reg / ACC (bit7) / imm5 (bit1);
+    /// 0x92: dest = GP reg (bits19), src = DSP reg (bits9).
+    /// bit0 = data unit (D1), bit2 = dual-unit (not modelled: bail).
+    fn exec_dsp_mov9(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        if w & 0x4 != 0 { bail!("dual-unit DSP MOV9 not implemented at {:08x}", w); }
+        let unit1 = w & 1 != 0;
+        let base = if unit1 { U_D1 } else { U_D0 };
+        let minor91 = (tp.opc >> 24) & 0xff == 0x91;
+        let dest_code = (w >> 19) & 31;
+        let src_code = (w >> 9) & 31;
+        let val: u32 = if w & 0x2 != 0 {
+            sext(src_code, 5) as u32
+        } else if minor91 {
+            if w & 0x80 != 0 {
+                if !(16..20).contains(&src_code) { bail!("DSP MOV9 ACC src code {}", src_code); }
+                self.dsp_reg_read(unit1, src_code)
+            } else {
+                self.rd(base, src_code).unwrap_or(0)
+            }
+        } else {
+            if src_code >= 20 { bail!("DSP MOV9 DSP src code {}", src_code); }
+            self.dsp_reg_read(unit1, src_code)
+        };
+        if minor91 {
+            if dest_code >= 20 { bail!("DSP MOV9 DSP dest code {}", dest_code); }
+            self.dsp_reg_write(unit1, dest_code, val);
+        } else {
+            match self.wr(base, dest_code, val) { Ok(Some(t)) => return Ok(Flow::Jump(t)), Ok(None) => {}, Err(e) => bail!("{}", e) }
+        }
+        Ok(Flow::Next)
+    }
+
     fn exec_alu(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
         let major = tp.opc >> 28;
+        if major == 9 && tp.ty == InsnType::Dsp { return self.exec_dsp_mov9(w, tp); }
         let is_addr = major == 8;
         let imm = (w >> 25) & 1 != 0;
         let cond = (w >> 26) & 1 != 0;
@@ -1853,11 +1982,13 @@ impl MetaCpu {
                 b = v;
             }
         } else {
-            a = self.rd(base, s1n).unwrap();
+            // DSP register codes >15 select DSPRAM buffer operands
+            // (lookup_any_reg_name: 16..31 = AW/AR/BW/BR + index forms).
+            a = if tp.ty == InsnType::Dsp && s1n > 15 { self.dsp_ram_read(base == U_D1, s1n) } else { self.rd(base, s1n).unwrap() };
             b = if o2r {
                 let u = o2r_unit(base, s2n >> 3);
                 match self.rd(u, s2n & 7) { Some(v) => v, None => bail!("o2r source unit {}", u) }
-            } else {
+            } else if tp.ty == InsnType::Dsp && s2n > 15 { self.dsp_ram_read(base == U_D1, s2n) } else {
                 self.rd(base, s2n).unwrap()
             };
             if cond {
@@ -1884,6 +2015,10 @@ impl MetaCpu {
             _ => bail!("ALU major {:#x} not implemented", major),
         };
         // ALU ops with o1z and the SUB opcode are NEG; handled by a=0 above.
+        if tp.ty == InsnType::Dsp && dn > 15 && (du == U_D0 || du == U_D1) {
+            self.dsp_ram_write(du == U_D1, dn, res);
+            return Ok(Flow::Next);
+        }
         match self.wr(du, dn, res) {
             Ok(Some(t)) => Ok(Flow::Jump(t)),
             Ok(None) => Ok(Flow::Next),
