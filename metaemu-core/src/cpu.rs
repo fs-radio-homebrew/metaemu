@@ -1178,6 +1178,19 @@ impl MetaCpu {
         // from the MCP RX queue, store it at *slot, return it. Other
         // slot-0x268 callers (poll 0x80038628, table store 0xB0376A14,
         // DDR object 0xB04CF6EC) keep the identity implementation.
+        // METAEMU_TRACE_S160=1: log ROM slot 0x160 calls (args + first src/dst words).
+        if pc == 0x8000_215C && env_on!("METAEMU_TRACE_S160") {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+                let r = self.active_regs_ref();
+                let a = [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1]];
+                let ret = r.d1[4];
+                let src: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[1] + 4 * k))).collect();
+                let ctx: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[0] + 4 * k))).collect();
+                eprintln!("[S160] T{} ret={:08x} args={:08x?} out*={:08x} insn={}\n  src: {}\n  ctx: {}",
+                    t, ret, a, self.rd32(a[4]), self.instruction_count, src.join(" "), ctx.join(" "));
+            }
+        }
         let flow = if pc == 0x8000_2264 && self.active_regs_ref().d1[4] == 0x8003_86fc {
             let slot = self.active_regs_ref().d1[3];
             let word = self.fsb.as_ref().map(|f| f.lock().unwrap().mcp_pop_word(slot)).unwrap_or(0);

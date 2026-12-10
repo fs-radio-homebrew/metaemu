@@ -267,14 +267,6 @@ rom_audio_init_stub:
 	MOV	D0Re0, #0
 	MOV	PC, D1RtP
 
-/* Slot 0x160 - DSP mailbox descriptor write (audio path).
- * Caller 0xB00A1034 pushes decoded PCM chunks to DSP mailbox at
- * 0x820082A8 (32-byte descriptors). ABI: 6 args (D1Ar1 dst,
- * D0Ar2 src, D1Ar3 count, D0Ar4 arg4, D1Ar5 arg5, D0Ar6 arg6).
- * Copies 8*count bytes and returns 0. */
-rom_dsp_mbox_write:
-	MOV	D0Re0, #0
-	MOV	PC, D1RtP
 
 rom_unimpl_1034: B rom_unimpl_1034
 rom_unimpl_1038: B rom_unimpl_1038

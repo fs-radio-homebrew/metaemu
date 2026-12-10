@@ -375,31 +375,17 @@ char *rom_strlcpy(char *dst, const char *src, u32 size)
 	return dst;
 }
 
-/* Slot 0x160 - DSP mailbox descriptor write (audio path).
- * Caller 0xB00A1034 in the USB-MP3 decode pipeline (core 0037/0286), right
- * after SCSI reads. Called in a loop to push decoded PCM chunks from the
- * META-side decoder buffer into the DSP shared-RAM mailbox descriptors at
- * 0x820082A8 (32-byte records). ABI: 6 args in D1Ar1/D0Ar2/D1Ar3/D0Ar4/
- * D1Ar5/D0Ar6 per the Metag C convention.
- *   dst_desc = D1Ar1   (target descriptor in DSP mailbox 0x820082A8 + idx*0x20)
- *   src_data = D0Ar2   (decoded PCM in META RAM)
- *   count    = D1Ar3   (even word count; each word = 4 bytes; payload = 8*count bytes)
- *   arg4     = D0Ar4   (DSP mailbox context / head-tail pointers)
- *   arg5     = D1Ar5   (stack frame base A0StP-0x28)
- *   arg6     = D0Ar6   (aux)
- * The function copies 8*count bytes (e.g. count=4 -> 32 bytes = one descriptor)
- * and updates the mailbox head/tail. Returns 0 on success.
- * Without this the firmware parks in _rom_api_unimpl at 0x8000215C after
- * the first SCSI reads and USB-MP3 playback never advances (pushed=0). */
-void rom_dsp_mbox_write(void *dst_desc, const void *src_data, u32 count,
-                        void *arg4, void *arg5, u32 arg6)
+/* Slot 0x160 - stream chunk consumer (USB-MP3 path, caller 0xB00A1034).
+ * Observed args: D1Ar1 ctx (0xB0271718), D0Ar2 src (advances 0x800/call),
+ * D1Ar3 n (0x100, last 0x80), D0Ar4 running 32-bit accumulator, D1Ar5 out*
+ * (stack), D0Ar6 n again. The caller reads *out after the call and advances
+ * its buffer/counters by (*out << 3). HYPOTHESIS: consume all n units and
+ * report *out = n, return 0. Real routine semantics still unknown. */
+u32 rom_dsp_mbox_write(void *ctx, const void *src, u32 n, u32 acc, u32 *out, u32 n2)
 {
-    (void)arg4; (void)arg5; (void)arg6;
-    u8 *d = (u8 *)dst_desc;
-    const u8 *s = (const u8 *)src_data;
-    u32 bytes = count * 8u;   // each 'count' unit = 8 bytes payload
-    u32 i;
-    for (i = 0; i < bytes; i++) d[i] = s[i];
+	(void)ctx; (void)src; (void)acc; (void)n2;
+	if (out) *out = n;
+	return 0;
 }
 
 /* 0x0BC isalnum(c) -> nonzero for [0-9A-Za-z], else 0.
