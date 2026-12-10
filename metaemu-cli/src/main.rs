@@ -411,6 +411,8 @@ Executed: {} instructions", executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
+        // METAEMU_LCD_TRACE: log framebuffer changes (see `lcd_trace`).
+        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); }
     }
 
     println!("\n\nFinal state (after {} instructions):", executed);
@@ -593,7 +595,7 @@ Reached max instructions ({})", max_instr);
         }
 
         let reason = cpu.step()?;
-        executed += 1;        executed += 1;
+        executed += 1;
 
         match reason {
             StopReason::None => {}

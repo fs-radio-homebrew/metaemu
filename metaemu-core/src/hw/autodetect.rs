@@ -31,13 +31,33 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
     let mut declared: Vec<String> = Vec::new();
 
     // --- display transport: the OEM choice the firmware spells out ----------
-    if has("OLED_FP_242") {
-        devices.push(DevCfg::new(DevKind::FrontPanel, 0x0204_0000).named("front_panel"));
-        declared.push("NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine".into());
-    } else if has("OLED_IDX_205") {
-        devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
-    } else if has("TFT") {
-        devices.push(DevCfg::new(DevKind::DisplayCtrl, 0x0400_0000).named("display_ctrl"));
+    // A decoded controller init sequence plus an SPI master beats the
+    // `OLED_FP_242` byte pattern, which also fires on SPI SSD1309 builds
+    // (0286, 0513). See `hwdetect::transport`.
+    let ctrl = core.and_then(|c| {
+        crate::hwdetect::init_sequences(c).into_iter().find_map(|(_, b)| crate::hwdetect::classify_init(&b))
+    });
+    match crate::hwdetect::transport(&feats, ctrl.is_some()) {
+        crate::hwdetect::PanelTransport::ThreeLane => {
+            devices.push(DevCfg::new(DevKind::FrontPanel, 0x0204_0000).named("front_panel"));
+            declared.push("NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine".into());
+        }
+        crate::hwdetect::PanelTransport::Spi => {
+            devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
+            declared.push(format!(
+                "{} on the SPI1 master (GPIO chip-select + D/C)",
+                ctrl.as_deref().unwrap_or("SSD1309-compatible 128x64 OLED")
+            ));
+        }
+        crate::hwdetect::PanelTransport::BitBang => {
+            devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
+            declared.push("graphic OLED on the bit-bang cmd/data registers at 0x02058000".into());
+        }
+        crate::hwdetect::PanelTransport::Lcdc => {
+            devices.push(DevCfg::new(DevKind::DisplayCtrl, 0x0400_0000).named("display_ctrl"));
+            declared.push("colour 18-bit RGB TFT on the LCDC (0x04000000)".into());
+        }
+        _ => {}
     }
 
     // --- keys / audio clock ------------------------------------------------

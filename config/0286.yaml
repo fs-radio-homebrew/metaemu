@@ -33,7 +33,14 @@ boot:
 
 devices:
   # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
-  - { kind: front_panel, base: 0x02040000, name: front_panel }
+  # Driven through the SPI1 master (0x02043300) with chip-select on GPIO
+  # bank1 pin7 and D/C on bank8 pin10, not through the 0x02041200 3-lane
+  # engine: a 300M-instruction watch shows zero accesses in
+  # 0x02040000..0x02041FFF while 0x020433xx carries the SSD1309 init
+  # (fd 12 ae d5 a0 a8 3f d3 00 40 d8 04 20 02 a0 c0 da 12 81 ff d9 82
+  # db 34 a4 a6 af) and the frame writes. `lcd_panel` mirrors the controller
+  # RAM so both the UI and the CLI can read the framebuffer back.
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders + FS1230 audio clock/PLL
   # UART0 (class-12) used for the CD mechanism MCU is the die component from
   # fs1230.yaml (Fpmcu model, word-stride 16550); 0286 speaks its CD-MCU
@@ -50,11 +57,10 @@ devices:
   # Not used by this product, therefore absent (each one is a real choice, not a
   # default):
   #
-  #   display_ctrl 0x02062000 — the NE8251 is driven through the front-panel
-  #                            engine (write port 0x02041200), and 0x02062000 is
-  #                            the SDIO host of the Wi-Fi module.
-  #   lcd_panel    0x03FFE000 — no bit-bang LCD on this board.
+  #   front_panel  0x02040000 — the 3-lane streaming engine; the NE8251 here is
+  #                            programmed over SPI1, so this window stays silent.
+  #   display_ctrl 0x02062000 — the SDIO host of the Wi-Fi module, not a display.
 
 declared:
-  - "NE8251 OLED module: SSD1309-compatible controller behind the front-panel serial engine"
+  - "NE8251 OLED module: SSD1309-compatible 128x64 controller on SPI1 (GPIO CS + D/C)"
   - "FS1230 audio DSP / MCP path (no model yet)"

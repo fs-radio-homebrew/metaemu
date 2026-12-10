@@ -603,3 +603,53 @@ the 0xB03751B4 calls (0xB0379xxx) wait on, i.e. which init before audio blocks.
   kernel must spawn the audio task and the display/UI init must run).
 - The blackbox (flag set + direct call) is committed as opt-in tooling
   (METAEMU_BLACKBOX=1, bbcall examples); it does not alter normal boot.
+
+## Update 2025-12-10 — 0286 display: wrong transport in the product config (fixed)
+
+The 0286 / TechniSat DigitRadio 580 panel did not appear because the product
+layer declared the wrong transport, not because the firmware was stuck.
+
+Evidence (all measured, `run-flash` on `dump/backup 580.bin`):
+
+| Probe | Result |
+|-------|--------|
+| `METAEMU_WATCH=0x02040000:0x2000` (300M insns) | 0 accesses to `0x02041200`…`0x02041FFF` → the 3-lane front-panel engine is never used |
+| writes at `0x02051004` / `0x02058004` | PHP GPIO: flash CS + LCD CS, LCD D/C on bank8 pin10 |
+| `METAEMU_TRACE_MMIO` around the display init | the SSD1309 sequence `fd 12 ae d5 a0 a8 3f d3 00 40 d8 04 20 02 a0 c0 da 12 81 ff d9 82 db 34 a4 a6 af` is shifted out through the **SPI1 master `0x02043300`** |
+
+So the firmware programs the panel over SPI1 (GPIO chip select + D/C) and the
+`OLED_FP_242` byte signature (`" "…`, `"\x20\x90\x00\x02"` ×3) is a false positive
+on this build — it also fires on 0513, which is an SPI SSD1309 board as well.
+`hwdetect::display_transport` already preferred the SPI verdict; `hw/autodetect`
+did not, and `config/0286.yaml` hard-coded `front_panel 0x02040000`.
+
+Changes:
+
+- `metaemu-core/src/hwdetect.rs`: `PanelTransport` enum + `transport()`, so the
+  decision (controller init sequence + SPI ⇒ SPI panel, else `OLED_FP_242` ⇒
+  3-lane) exists once; `display_transport()` now formats it.
+- `metaemu-core/src/hw/autodetect.rs`: branch on `transport()`. 0286 and 0513
+  now autodetect `lcd_panel 0x03FFE000`, 0037/0052 keep `front_panel 0x02040000`.
+- `config/0286.yaml`: `front_panel` → `lcd_panel { base: 0x03FFE000 }`.
+- `metaemu-cli`: `run-flash`'s loop now calls `lcd_trace()` (it only did so in
+  `run-flash-rom`, so `METAEMU_LCD_TRACE` silently produced nothing), and the
+  duplicated `executed += 1` in `run-flash-rom` was removed (it doubled the
+  instruction counter and skipped every 1M checkpoint).
+
+Result (`run-flash -m 600000000`, `METAEMU_LCD_TRACE=/tmp/frag`):
+
+```text
+[LCD] change at insn=1000000  lit_px=0
+[LCD] change at insn=80000000 lit_px=83     boot splash (big font)
+[LCD] change at insn=81000000 lit_px=450
+[LCD] change at insn=82000000 lit_px=732
+[LCD] change at insn=282000000 lit_px=1071  first full screen
+[LCD] change at insn=284000000 lit_px=649   "Ustawienia internetu" / separator /
+                                            "Proszę czekać" / "Trwa łączenie..."
+[LCD] change … every 1M insns, 649 ↔ 645    blinking prompt: the UI is alive
+```
+
+The framebuffer is plain 1bpp page-major (bit0 = topmost row of the page) and is
+**not** rotated or mirrored: the text is upright and left-to-right, drawn with the
+proportional GFX font (glyphs 5..7 px wide, 7 rows tall, first text line at y=2).
+`METAEMU_LCD_DUMP=out.pgm` writes it as PGM; `lit_px=649` is that screen.

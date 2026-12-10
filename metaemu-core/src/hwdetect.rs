@@ -153,15 +153,36 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
     None
 }
 
+/// Panel transport, as decided from the signatures.
+///
+/// The order matters: a byte signature only proves that the driver *can* drive
+/// that transport, while a controller init sequence proves what the panel is.
+/// `OLED_FP_242` (`"\x20\x90\x00\x02"` …) is a four-byte pattern that also
+/// occurs in builds whose panel is an SPI SSD1309 (0286, 0513), so it must lose
+/// against a decoded init sequence plus an SPI master.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelTransport { Lcdc, Seg, BitBang, Spi, ThreeLane, Unknown }
+
+pub fn transport(feats: &[(&str, &str)], ctrl_found: bool) -> PanelTransport {
+    let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
+    if has("TFT") { PanelTransport::Lcdc }
+    else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { PanelTransport::Seg }
+    else if has("OLED_IDX_205") { PanelTransport::BitBang }
+    else if ctrl_found && has("SPI") { PanelTransport::Spi }
+    else if has("OLED_FP_242") { PanelTransport::ThreeLane }
+    else { PanelTransport::Unknown }
+}
+
 /// How the panel is driven, from the transport signatures.
 pub fn display_transport(feats: &[(&str, &str)], ctrl_found: bool) -> &'static str {
-    let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
-    if has("TFT") { "LCDC 0x04000000 scanning a RAM framebuffer (18-bit RGB)" }
-    else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { "segment LCD driver" }
-    else if has("OLED_IDX_205") { "bit-bang, indexed cmd/data regs at 0x02058000" }
-    else if ctrl_found && has("SPI") { "SPI master, D/C on write-masked GPIO bank" }
-    else if has("OLED_FP_242") { "0x02041200 3-lane streaming engine" }
-    else { "unknown" }
+    match transport(feats, ctrl_found) {
+        PanelTransport::Lcdc => "LCDC 0x04000000 scanning a RAM framebuffer (18-bit RGB)",
+        PanelTransport::Seg => "segment LCD driver",
+        PanelTransport::BitBang => "bit-bang, indexed cmd/data regs at 0x02058000",
+        PanelTransport::Spi => "SPI master, D/C on write-masked GPIO bank",
+        PanelTransport::ThreeLane => "0x02041200 3-lane streaming engine",
+        PanelTransport::Unknown => "unknown",
+    }
 }
 
 /// Summarise the display type from the feature set.
