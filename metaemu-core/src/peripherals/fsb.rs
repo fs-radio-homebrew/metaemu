@@ -24,6 +24,12 @@ pub struct FsbChannel {
     pub list_pending: bool,
     /// MDC interrupt line (32+ch) currently asserted.
     pub irq_line: bool,
+    /// MCP->META RX word queue (FSB message words for class-20/43 ports,
+    /// popped by reads of the channel data register +0x00). Fed by the
+    /// METAEMU_MCP_STUB model in list_exchange/list_done.
+    pub rxq: std::collections::VecDeque<u32>,
+    /// Accumulated TX payload bytes for the in-flight class-20/43 list.
+    pub mcp_tx: Vec<u8>,
 }
 
 /// SPIM data register (0x02043360) as encoded in a descriptor/config word:
@@ -127,6 +133,13 @@ impl FsbEngine {
     /// One descriptor's data phase against the addressed peripheral.
     /// Only the SPIM data register is modelled (AT45 slave transaction).
     pub fn list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> {
+        // MCP stub: remember bulk payloads sent to the class-20/43 ports
+        // (periph selects 0x5c00 / 0x6400) so list_done can synthesise the
+        // MCP->META return message (see list_done).
+        if to_periph && matches!(periph & 0x7f_ffff, 0x5c00 | 0x6400) && std::env::var_os("METAEMU_MCP_STUB").is_some() {
+            let ch = if periph & 0x7f_ffff == 0x5c00 { 5 } else { 6 };
+            self.chans[ch].mcp_tx.extend_from_slice(tx);
+        }
         if periph & 0x7F_FFFF != MDC_PERIPH_SPIM_DATA {
             return if to_periph { Vec::new() } else { vec![0xFF; len] };
         }
@@ -146,6 +159,31 @@ impl FsbEngine {
         let c = &mut self.chans[ch as usize];
         c.status |= 0x2_0000 | 0x20_0000;
         c.ctrl_raw &= !0x4_0000;
+        // MCP stub: after a class-20/43 bulk TX list, the (unmodelled) audio
+        // coprocessor answers with an FSB message on the same channel:
+        // header word (type | stream<<8 | len<<16) + payload words, then
+        // RX-pending status + IRQ so the firmware RX ISR (0xB009A8D8 class
+        // 20) runs and can signal the parked decode thread. Message type
+        // from METAEMU_MCP_STUB: "eoc" (default, len 0) or "pcm" (payload =
+        // the TX bytes just sent, header len = byte count capped).
+        if std::env::var_os("METAEMU_MCP_STUB").is_some() && (ch == 5 || ch == 6) {
+            let payload = std::mem::take(&mut c.mcp_tx);
+            let mode = std::env::var("METAEMU_MCP_STUB").unwrap_or_default();
+            let (wtype, body): (u32, Vec<u8>) = if mode == "pcm" { (0x14, payload[..payload.len().min(12)].to_vec()) } else { (0x80, Vec::new()) };
+            let mut words: Vec<u32> = Vec::new();
+            words.push(wtype | (0 << 8) | (((body.len() as u32) & 0xffff) << 16));
+            for chunk in body.chunks(4) {
+                let mut b = [0u8; 4];
+                b[..chunk.len()].copy_from_slice(chunk);
+                words.push(u32::from_le_bytes(b));
+            }
+            while words.len() < 4 { words.push(0); }
+            if trace_mmio() { eprintln!("[MCP-STUB] ch{} return type={:#x} len={} words={}", ch, wtype, body.len(), words.len()); }
+            c.rxq.extend(words);
+            c.status |= 0x2_0000 | 0x2; // RX pending (list bit17 + message bit1: the class-20 ISR at 0xB009A8D8 gates on raw status bit1 via fsb_chan_status 0x80038390)
+            self.irq.lock().unwrap().pulse(mdc_irq(ch as u32));
+            c.irq_line = true;
+        }
         let chan_irq = c.ctrl_raw & 0x8000_0000 != 0;
         let spim_irq = {
             let mut bus = self.spi1.lock().unwrap();
@@ -177,7 +215,16 @@ impl Peripheral for FsbEngine {
         Ok(match off {
             0x00 => {
                 // Data register - TX push / RX pop depending on dir bit
-                if c.ctrl_raw & 0x0400_0000 != 0 {
+                if !c.rxq.is_empty() {
+                    // MCP->META FSB message word queue (class-20/43 stub).
+                    let w = c.rxq.pop_front().unwrap();
+                    if std::env::var_os("METAEMU_MCP_STUB").is_some() {
+                        static POPN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let n = POPN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n < 8 || n % 10000 == 0 { eprintln!("[MCP-STUB] pop#{n} ch{} word={:08x} left={}", ch, w, c.rxq.len()); }
+                    }
+                    w
+                } else if c.ctrl_raw & 0x0400_0000 != 0 {
                     // Peripheral -> memory (RX): pop from bus RX FIFO
                     let mut bus = self.spi1.lock().unwrap();
                     if !bus.rx.is_empty() {
@@ -197,12 +244,17 @@ impl Peripheral for FsbEngine {
                 // COMPLETE, bit16 (0x10000) = channel BUSY/active. While a DMA is
                 // in flight the channel is busy (0x10000); once serviced
                 // (dma_done) it is complete and no longer busy -> 0x20000.
+                // Low raw status bits (error 0x32 / RX-pending bit1) are ORed
+                // in: fsb_chan_status (0x80038390) extracts exactly those
+                // bits from +0x0C for the class-20/43 message ISRs, while
+                // list polling waits for the synthesized 0x20000.
+                let low = c.status & 0x32;
                 if c.dma_done {
-                    0x20000
+                    0x20000 | low
                 } else if c.ctrl_raw & 0x1_0000 != 0 {
-                    0x10000 // started, not yet serviced
+                    0x10000 | low // started, not yet serviced
                 } else {
-                    0
+                    low
                 }
             }
             0x10 => 0, // Cleared at init
@@ -248,7 +300,7 @@ impl Peripheral for FsbEngine {
             0x08 => c.config = val,
             0x0C => {
                 c.status &= !val; // write-1-to-clear (dma_chan_clear_irq)
-                if c.irq_line && c.status & 0x30_0000 == 0 {
+                if c.irq_line && (c.status & 0x30_0000 == 0 || (c.status & 0x2 == 0 && c.rxq.is_empty())) {
                     c.irq_line = false;
                     self.irq.lock().unwrap().set_level(mdc_irq(ch as u32), false);
                 }

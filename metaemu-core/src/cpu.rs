@@ -477,7 +477,27 @@ impl MetaCpu {
         if self.irq_status.load(std::sync::atomic::Ordering::Acquire) & IRQ_ST_ACTIVE == 0 { return 0; }
         let irq = self.irq_controller.lock().unwrap();
         let n = irq.deliver(&mut self.threads);
+        drop(irq);
         if n != 0 { debug!("delivered {} external IRQ triggers", n); }
+        // HWVEC preemption: on HW an IRQ routed to a parked thread's trigger
+        // preempts the running thread and vectors into the target thread's
+        // ISR context. Our per-thread check_triggers only runs on the active
+        // thread, so switch to a parked thread with an unmasked pending
+        // external trigger (e.g. FSB IRQ37 -> trig4 on parked thread0;
+        // without this the class-20 RX ISR never ran and MP3 decode deadlocked
+        // waiting for the MCP return message).
+        let cur = self.active_thread as usize;
+        for t in 0..self.threads.len() {
+            if t == cur { continue; }
+            let th = &self.threads[t];
+            if th.running || th.halted { continue; }
+            let r = &th.regs;
+            if r.tr[2] & r.tr[3] & 0xF0 != 0 {
+                if env_on!("METAEMU_TRACE_TRIG") { eprintln!("PREEMPT T{} -> parked T{} (trig pend {:04x} mask {:04x}) insn={}", cur, t, r.tr[2], r.tr[3], self.instruction_count); }
+                self.active_thread = t as u8;
+                break;
+            }
+        }
         n
     }
     /// Call once per instruction to run the optional IRQ 33 self-test after the

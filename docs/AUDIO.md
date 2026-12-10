@@ -17,18 +17,52 @@ below) now runs all DSP kernels for real: in a 750M run with
 the decoder calls `B0088838` ×3456, `B008F4C0` ×10368, `B008F780` ×7044,
 `B00906A4` ×526, `B0090A70` ×276, reads 227 SCSI READ(10) (was 135 with
 kernels skipped, frozen at lba 10554) and then blocks, last kernel entry
-at ~611M insns. The remaining gap is downstream of the META-side decode:
-FSB TX lists to the class-20 port (`periph=0x5c00` → `0x02017000`, 2304-byte
-buffers at `0xB02112F8`… on ch5, mirrored on class-43/ch6) flow but their
-payload content is still suspect (near-constant `{1,2}` word pattern —
-template-field semantics may still be off in detail), there are no RX
-lists back from the MCP and no audser MDC TX at all (the firmware never
-writes `0x02003000` in this run). So real PCM still does not reach the
-bus: either the MCP-side return path (FSB DATA_PCM RX messages) needs
-modelling, or the kernel outputs feeding the class-20 buffers are still
-wrong. `METAEMU_TRACE_MDC=1` prints every list node with its periph
-select; `METAEMU_TRACE_DSPKIP=1` now also dumps `d0[8..15]`, `d1[8..15]`
-and `tmpl[0..6]` at kernel entry.
+at ~611M insns. The remaining gap is downstream of the META-side decode,
+on the FSB/MCP return path — now characterised in detail:
+
+- The Huffman granule buffer `0x820036c8` after the kernels holds
+  Q31-looking stereo values (`0x3C000000`, `0xDE000000`, …). The GP
+  bit-packer on T2 (`B03B2D40`, SETB bit packing with mod-8 counters)
+  then packs coded data into the class-20 TX buffers — the
+  near-constant `{1,2}` word pattern in `0xB02112F8` is most likely
+  *legitimate packed spectral/code data for the MCP* (small quantised
+  coefficients), not destroyed PCM.
+- No RX lists back from the MCP and no audser MDC TX at all (the
+  firmware never writes `0x02003000` in this run). The MCP return is
+  expected as FSB *messages* (PIO words on the engine channel data
+  register, RX ISR `0xB009A8D8` class-20 / `0xB009B338` class-43).
+- **MCP stub (env-gated, default off):** `METAEMU_MCP_STUB=eoc|pcm`
+  in `FsbEngine` — on each class-20/43 TX list completion it queues a
+  synthetic RX message (header word `type | stream<<8 | len<<16` +
+  payload words) on that channel's new `rxq`, sets raw status bit1
+  (RX pending — the ISR gates on it via `fsb_chan_status`
+  `0x80038390`, which extracts bits `0x32` from +0x0C; `read32 +0x0C`
+  now ORs those raw low bits into the synthesized list status) and
+  pulses IRQ37/38. The ISR-side code does consume the queued words
+  (pop trace), one word per entry, but decode still blocks at ~611M
+  insns (227 READs, `pushed=0`).
+- **Why the return never lands — MEOS TBI wakeup:** the class-20 ISR
+  statistics block (`A1GbP+0x14370` = `0xB05CBA18`) stays all-zero in
+  the stub runs: the ISR is never dispatched after ~540M insns.
+  IRQ37 is routed to trigger 4 on thread0, which after boot parks in
+  the MEOS TBI wait (`80022808: MOV D0Ar4,TXSTATI` …) with `istat=1`;
+  our `check_triggers` early-returns on `istat`, and the blocking
+  TXSTATI-read wake path never vectors the external IRQ, so the
+  trigger is acked by the TBI code path without the handler running.
+  Fixes landed alongside (HW semantics, no regression — 0286 smoke
+  run clean, 0037 boot identical): `deliver()` no longer drops
+  triggers for parked threads (latched in TXSTATI),
+  `SystemIrqController::pulse()` re-latches edge IRQs, and
+  `deliver_irqs()` preempt-switches to a parked thread with an
+  unmasked pending external trigger. The remaining modelling gap is
+  the TBI wakeup itself (external IRQ taken from a blocking TXSTATI
+  read with `istat=1`) plus the exact MCP frame format the handler
+  dispatch (`800386AC` ring fields at ctx+0x128: +80 base, +88 limit,
+  +92 cur, +104 remaining) expects.
+- `METAEMU_TRACE_MDC=1` prints every list node with its periph
+  select; `METAEMU_TRACE_DSPKIP=1` now also dumps `d0[8..15]`,
+  `d1[8..15]` and `tmpl[0..6]` at kernel entry;
+  `METAEMU_TRACE_TRIG=1` logs trigger vectoring/preemption.
 
 ### DSP template execution (H9) — what landed
 
@@ -159,14 +193,18 @@ loader), so no consumer has a stale second bus.
   still correct because it is on the die.
 
 ## Next steps
-1. Pin down the FSB/MCP return path: why do class-20 TX buffers
-   (`0xB02112F8` ring, 2304 B) contain a near-constant `{1,2}` pattern
-   while the Huffman granule buffer (`0x820036C8`) holds rich spectral
-   values? Either H9 template details are still off (check the
-   DT-store src nets in `B008F780`/`B00906A4` priming), or the pattern
-   is legitimate coded/spectral data for the MCP. Then model the
-   MCP→META return (FSB `DATA_PCM` RX messages, RX ISR `0xB009A8D8`)
-   or tap the class-20 payloads if they already carry PCM.
+1. Model the MEOS TBI wakeup for external IRQs (thread0 blocked in a
+   TXSTATI read at `80022808` with `istat=1`): when a routed external
+   trigger is pending, the wait must return/vector so the firmware TBI
+   dispatch runs the handler (`0xB009A8D8`). Verify with the ISR stats
+   block at `0xB05CBA18` (irq counter at +12 must grow) under
+   `METAEMU_MCP_STUB=pcm`. Then pin the MCP frame format expected by
+   the RX handler dispatch (`800386AC` ring fields at ctx+0x128) and
+   adjust the stub message (type/stream/len/payload) until its
+   handler signals the decode thread and `i2sSendAudio`/audser TX
+   starts. The `{1,2}` class-20 payloads are most likely legitimate
+   packed coded data (GP bit-packer `B03B2D40`), so H9 details are
+   probably *not* the blocker any more.
 2. Boot 0037 far enough to see the class-38 start (`CTRL |= 0x01`) and the
    first MDC TX start with a non-SPI1 periph select; run with
    `METAEMU_TRACE_MDC=1` and watch for `[AUDSER] PCM … samples, peak …`.

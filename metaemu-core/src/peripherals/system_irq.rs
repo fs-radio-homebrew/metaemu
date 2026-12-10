@@ -59,6 +59,9 @@ impl SystemIrqController {
     /// Assert an external IRQ from a device. `level` holds the source active
     /// until `set_level(irq, false)`; edge sources pulse it.
     pub fn trigger(&mut self, irq: u32) { self.set_level(irq, true); }
+    /// Pulse an IRQ line: deassert then assert, so edge-sensitive sources
+    /// re-latch their pending bit even if the line was left asserted.
+    pub fn pulse(&mut self, irq: u32) { self.set_level(irq, false); self.set_level(irq, true); }
     pub fn is_enabled(&self, irq: u32) -> bool { irq < 128 && self.enabled & (1u128 << irq) != 0 }
     pub fn set_level(&mut self, irq: u32, active: bool) {
         if irq >= 128 { return; }
@@ -109,7 +112,18 @@ impl SystemIrqController {
             }
             if !(4..8).contains(&trig) { continue; }
             let thread = (trig - 4) as usize;
-            if thread >= threads.len() || !threads[thread].running { continue; }
+            if thread >= threads.len() { continue; }
+            // NOTE: do not skip parked (scheduler-blocked) threads. On HW the
+            // HWVEC trigger interrupts the target thread's context wherever
+            // it is (the MEOS idle/ISR context runs even while the thread is
+            // parked on a semaphore); dropping the trigger here meant the
+            // class-20 FSB RX ISR (IRQ37 -> trig4/thread0) never ran while
+            // thread0 was parked, deadlocking MP3 decode (no MCP return
+            // message was ever consumed). Latch the TXSTATI bit regardless;
+            // the thread takes the interrupt when next scheduled.
+            if sysirq_trace() && !threads[thread].running {
+                eprintln!("[SYSIRQ]   -> to trigger {} on PARKED thread {}", trig, thread);
+            }
             if sysirq_trace() {
                 eprintln!("[SYSIRQ]   -> to trigger {} on thread {}", trig, thread);
             }

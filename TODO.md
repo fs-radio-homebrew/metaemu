@@ -213,7 +213,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 ## Audio / output (futuro)
 
 - [x] Route audio output verso Windows/Linux (SDL live in metaemu-ui + WAV sink `--audio-wav` nel CLI headless; vedi docs/AUDIO.md).
-- [ ] Leggere un MP3 per emulare radio FM/DAB (template DSP eseguiti via H9: kernel reali, 227 READ, poi blocco sul ritorno FSB/MCP o sui payload class-20 ancora sospetti — vedi docs/AUDIO.md).
+- [ ] Leggere un MP3 per emulare radio FM/DAB (template DSP eseguiti via H9: kernel reali, 227 READ, poi blocco sul ritorno FSB/MCP — payload {1,2} probabilmente dati codificati legittimi; stub MCP env-gated in fsb.rs; il collo di bottiglia residuo è il wakeup TBI di MEOS per IRQ esterne su thread parcheggiato — vedi docs/AUDIO.md).
 
 ## Strumenti / CI — FATTO
 
