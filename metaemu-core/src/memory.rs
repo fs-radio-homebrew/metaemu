@@ -646,7 +646,7 @@ impl Memory {
             if to_periph && crate::peripherals::is_audser_select(periph) { self.capture_audio(&tx); }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
-            if trace_mmio() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
+            if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
             if cnt & 0x8000_0000 != 0 { irq = true; break; }
             let n = next & 0x03FF_FFFF;
             if n == 0 { break; }

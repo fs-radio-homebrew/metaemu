@@ -10,18 +10,51 @@ headless run also prints `[AUDIO] bus: pushed=… dropped=…` at exit. The
 core side is `metaemu-core/src/audio.rs` (`AudioBus`) and the producer
 is `Memory::capture_audio` (see `metaemu-core/src/memory.rs`).
 
-**Verified empty on the USB-MP3 path (750M-insn run):** `pushed=0`. The
-0037 firmware never writes the audser window `0x02003000` in the whole
-run, and after decode starts (~540M insns) it issues no MMIO/DMA kick at
-all — the META DSP transform kernels are still skipped via `DspSkip`
-(`METAEMU_TRACE_DSPKIP=1` shows the exact pattern: `B0090A70` ×1,
-`B00906A4` ×2, `B008F780` ×30 with output stride 0x90, `B008F4C0` ×33,
-`B0088838` ×12, last hit at insn 540443401, then the Huffman walk spins
-without ever completing a frame). So the host routing is complete but
-starved: real PCM appears only once the DSP template/buffer kernels
-execute (or are HLE-reconstructed). The capture tap itself already
-covers both audser MDC TX DMA and, when the class-20 FSB port path is
-modelled, the FSB PCM messages.
+**Verified empty on the USB-MP3 path (750M-insn run):** `pushed=0` — but
+no longer because of skipped kernels. Template execution (H9 model, see
+below) now runs all DSP kernels for real: in a 750M run with
+`METAEMU_DSPKIP_EXCLUDE=b0090a70,b00906a4,b008f780,b008f4c0,b0088838,b008f960,b008fba4`
+the decoder calls `B0088838` ×3456, `B008F4C0` ×10368, `B008F780` ×7044,
+`B00906A4` ×526, `B0090A70` ×276, reads 227 SCSI READ(10) (was 135 with
+kernels skipped, frozen at lba 10554) and then blocks, last kernel entry
+at ~611M insns. The remaining gap is downstream of the META-side decode:
+FSB TX lists to the class-20 port (`periph=0x5c00` → `0x02017000`, 2304-byte
+buffers at `0xB02112F8`… on ch5, mirrored on class-43/ch6) flow but their
+payload content is still suspect (near-constant `{1,2}` word pattern —
+template-field semantics may still be off in detail), there are no RX
+lists back from the MCP and no audser MDC TX at all (the firmware never
+writes `0x02003000` in this run). So real PCM still does not reach the
+bus: either the MCP-side return path (FSB DATA_PCM RX messages) needs
+modelling, or the kernel outputs feeding the class-20 buffers are still
+wrong. `METAEMU_TRACE_MDC=1` prints every list node with its periph
+select; `METAEMU_TRACE_DSPKIP=1` now also dumps `d0[8..15]`, `d1[8..15]`
+and `tmpl[0..6]` at kernel entry.
+
+### DSP template execution (H9) — what landed
+
+- 64-bit accumulators (`acc` is `i64`); `tmpl_read`/`tmpl_write` resolve
+  codes 0..15 to GP regs of the unit and ≥16 to DSPRAM buffer operands.
+- `exec_dlt` executes template-usage forms (`DLT/DLZT/DLPT/DT`, bits
+  25+1 set, not major 9): fields are `[f0, src1, src2, dst]`; a load-form
+  memory operand replaces src2; ACC2 forms take src1 from the
+  accumulator (part = instruction dest field & 3); **results never go
+  to GP registers** — load forms write the accumulator `dst&3` (DACC
+  forms use the instruction part with zero/add/sub modes from bits
+  2+7), or DSPRAM when `dst ≥ 16`; store forms write the memory
+  operand. GP-destination mappings were tried first and made F4C0
+  priming clobber `D0.10`/`D0Ar6` (TXLCOUNT sources), hanging its
+  hardware loops for ~103M iterations (TXLDBG-proven); H9 fixed that.
+  F780's `T0=[0,9,18,8]` under H9 accumulates `AC0.0 += D?.9 * mem`,
+  matching the printed `DLZT MUL AC0.0` form.
+- Dual-unit execution (bit 4) in `exec_dlt`, `exec_alu` (incl. XACC
+  cross-unit accumulator ops and DACC dest / ACC2 src), `exec_shift`
+  and `exec_bitop`; `Enc::MovPort` (`MOVL/MOVB/W/D dest[,pair],RD`)
+  pops the read pipeline (MOVLNV's `NV` is the no-valid variant, not a
+  condition — exempted from the cond skip); major-9 `MOV` register
+  form reads its source from bits 14–18 and executes dual-unit when
+  bit 2 is set.
+- Template-usage detection excludes major 9 (in `print_dalu` major 9 is
+  its own group; bit 1 there is the immediate flag, not template use).
 
 ## `audio:` — wiring the board to the host sink
 
@@ -126,15 +159,19 @@ loader), so no consumer has a stale second bus.
   still correct because it is on the die.
 
 ## Next steps
-1. Implement the skipped DSP transform kernels (template/DLT execution
-   or per-kernel HLE): `B0090A70` (IMDCT-class, args
-   `[buf, 0x240, 0, 0x1E]`), `B008F780` (DSP-RAM FIR/polyphase, output
-   stride 0x90, coeff struct at args[2]), `B00906A4`, `B008F4C0`
-   (DSP-buffer copy), `B0088838`. Until a frame completes, the bus stays
-   at `pushed=0` (see Status above).
+1. Pin down the FSB/MCP return path: why do class-20 TX buffers
+   (`0xB02112F8` ring, 2304 B) contain a near-constant `{1,2}` pattern
+   while the Huffman granule buffer (`0x820036C8`) holds rich spectral
+   values? Either H9 template details are still off (check the
+   DT-store src nets in `B008F780`/`B00906A4` priming), or the pattern
+   is legitimate coded/spectral data for the MCP. Then model the
+   MCP→META return (FSB `DATA_PCM` RX messages, RX ISR `0xB009A8D8`)
+   or tap the class-20 payloads if they already carry PCM.
 2. Boot 0037 far enough to see the class-38 start (`CTRL |= 0x01`) and the
    first MDC TX start with a non-SPI1 periph select; run with
-   `METAEMU_TRACE_MMIO=1` and watch for `[AUDSER] PCM … samples, peak …`.
+   `METAEMU_TRACE_MDC=1` and watch for `[AUDSER] PCM … samples, peak …`.
+   (Avoid `METAEMU_TRACE_MMIO=1` for long runs: the ADC polling floods
+   the log — it filled /tmp once and panicked the CLI on ENOSPC.)
 3. Confirm the sample format from the observed buffer length / rate: the bus
    currently assumes 48 kHz stereo, interleaved `i16` (MP3 USB playback
    is expected at 44.1 kHz — `set_format` must be driven by the audser
