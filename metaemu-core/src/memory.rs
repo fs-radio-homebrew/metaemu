@@ -644,6 +644,12 @@ impl Memory {
             let to_periph = flags & 0x0400_0000 == 0;
             let tx: Vec<u8> = if to_periph { (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
             if to_periph && crate::peripherals::is_audser_select(periph) { self.capture_audio(&tx); }
+            // Digital audio out through the FSB engine (periph select 0x5c00,
+            // class-20 port): the firmware's S/PDIF framer (0286 FUN_b0101810,
+            // 0037 0xB009FAFC) writes interleaved L/R 32-bit words, sample in
+            // bits 8..31, flag byte (validity/channel-status/block start) in
+            // bits 0..7. The same buffers go to 0x6400 as well: capture one.
+            if to_periph && periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
             if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
@@ -678,6 +684,18 @@ impl Memory {
     /// and handed to the product's audio path (see [`crate::audio::AudioPath`]):
     /// straight to the host sink, or through the audio processor the board
     /// declares as its output so its volume/mute registers take effect.
+    /// S/PDIF-framed 32-bit words -> i16 (top 16 bits of the 24-bit sample).
+    fn capture_spdif(&self, tx: &[u8]) {
+        if std::env::var_os("METAEMU_NO_SPDIF_CAPTURE").is_some() { return; }
+        let samples: Vec<i16> = tx.chunks_exact(4).map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 16) as i16).collect();
+        if samples.is_empty() { return; }
+        if std::env::var_os("METAEMU_TRACE_SPDIF_CAPTURE").is_some() {
+            let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            eprintln!("[SPDIF-OUT] {} samples, peak {}", samples.len(), peak);
+        }
+        self.audio_path.push(&samples);
+    }
+
     fn capture_audio(&self, tx: &[u8]) {
         if tx.len() < 2 { return; }
         let mut samples: Vec<i16> = Vec::with_capacity(tx.len() / 2);

@@ -1191,7 +1191,7 @@ impl MetaCpu {
                 let ret = r.d1[4];
                 let nz = (0..a[2].min(0x400) * 2).filter(|&k| self.rd32(a[1] + 4 * k) != 0).count();
                 let src: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[1] + 4 * k))).collect();
-                eprintln!("[S160] src nonzero words: {}", nz);
+                eprintln!("[S160] src nonzero words: {} stage(D1.5)={:08x} cb={:08x} cbarg={:08x}", nz, r.d1[5], self.rd32(r.d1[5]), self.rd32(r.d1[5].wrapping_add(8)));
                 let ctx: Vec<String> = (0..8).map(|k| format!("{:08x}", self.rd32(a[0] + 4 * k))).collect();
                 eprintln!("[S160] T{} ret={:08x} args={:08x?} out*={:08x} insn={}\n  src: {}\n  ctx: {}",
                     t, ret, a, self.rd32(a[4]), self.instruction_count, src.join(" "), ctx.join(" "));
