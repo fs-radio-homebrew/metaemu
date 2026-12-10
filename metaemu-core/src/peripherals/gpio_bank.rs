@@ -117,6 +117,7 @@ impl Peripheral for GpioBanks {
                 let mut spi = self.spi.lock().unwrap();
                 if b == FLASH_CS.0 && flash_before != self.level(FLASH_CS) { spi.cs_edge(); }
                 spi.flash_cs = !self.level(FLASH_CS);
+                if std::env::var_os("METAEMU_TRACE_LCDCS").is_some() { eprintln!("[GPIOTR] b{} +{:#x} <- {:#x} lcd_cs={} dc={}", b, r, val, !self.level(LCD_CS), self.level(LCD_DC)); }
                 spi.lcd_cs = !self.level(LCD_CS);
                 spi.lcd_dc = self.level(LCD_DC);
                 drop(spi);
