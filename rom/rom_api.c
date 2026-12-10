@@ -375,13 +375,21 @@ char *rom_strlcpy(char *dst, const char *src, u32 size)
 	return dst;
 }
 
-/* Slot 0x160 - PCM frame converter (USB/stream audio path, caller
- * 0xB00A1034, 0037/0286). Contract from the caller loop: (ctx, src, n,
- * dst, &out, max): src advances by n*8 bytes per call (n stereo frames of
- * 2x32 bit), dst and the caller's output counters advance by *out*8. The
- * real ROM routine (likely sample-rate/format conversion with state in
- * ctx) is unknown: HYPOTHESIS = pass-through copy of min(n, max) frames. */
-u32 rom_dsp_mbox_write(void *ctx, const u32 *src, u32 n, u32 *dst, u32 *out, u32 max)
+/* Slot 0x160 - asynchronous sample-rate converter, process step.
+ * Sole caller: 0286 FUN_b0102bc8 @0xB0102E80 (0037 @0xB00A116C via veneer
+ * 0xB00CADC8), the FSB_TYPE_DATA_PCM (0x14) handler of the audio resampler
+ * stage. Per chunk: ctx = stage+0x1C (SRC state set up by slot 0x15C with
+ * four DSPRAM buffers 0x82005D88.., 0x100, {16 bit, 2 ch, 48000 Hz, coef
+ * table 0xB06746B8}); src = PCM payload of the incoming message (msg+0x14),
+ * n = stereo frames (len/8, cap 0x100, even); dst = payload of a freshly
+ * allocated output 0x14 message; *out = frames produced. The caller always
+ * advances src by n*8 (all input consumed), dst by *out*8, ignores the
+ * return value, then forwards the output message to the next stage
+ * (stage[0] callback). The rate ratio is programmed by FUN_b01029fc /
+ * FUN_b0102934 (in rate from the message, out 24000/48000, drift trim).
+ * Real ROM code was never dumped: this is a 1:1 pass-through, exact only
+ * when input and output rates match. */
+u32 rom_src_process(void *ctx, const u32 *src, u32 n, u32 *dst, u32 *out, u32 max)
 {
 	u32 i, k = n < max ? n : max;
 	(void)ctx;
