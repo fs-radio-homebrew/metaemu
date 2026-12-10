@@ -653,3 +653,40 @@ The framebuffer is plain 1bpp page-major (bit0 = topmost row of the page) and is
 **not** rotated or mirrored: the text is upright and left-to-right, drawn with the
 proportional GFX font (glyphs 5..7 px wide, 7 rows tall, first text line at y=2).
 `METAEMU_LCD_DUMP=out.pgm` writes it as PGM; `lit_px=649` is that screen.
+
+## Update 2025-12-10 (2) — qHD endpoint/max-packet decode (USB stick regression)
+
+`ae7cc0d` moved the EHCI queue-head decoding to a layout that turned out to be
+wrong: endpoint number bits 10:7 of dword1 and the packet size in dword2 bits
+30:16. With it, the virtual mass-storage stick attached but every Bulk-Only
+transfer stalled and the radio reported no USB device:
+
+```text
+[EHCI] qh 0xb0075e00 dev2 ep4 OUT len=31 -> STALL   (the 31-byte CBW)
+```
+
+The firmware's own qHD for the MSC bulk-out pipe is dword1 `0x80404202`,
+dword2 `0x40810800`, i.e. **addr 2 (bits 6:0), endpoint 2 (bits 11:8), full
+speed (13:12), DTC, MaxPacketLength 64 (bits 26:16)** and a dword2 that only
+carries S/C-mask + hub/port — exactly what Linux' HCD builds
+(`info1 |= epnum << 8; info1 |= devaddr; info1 |= maxp << 16`) and what the
+spec's §3.6.1 table says. Decoded at bit 7 the endpoint became 4, no model
+endpoint matched and `UsbDevice::transfer` answered Stall.
+
+Fixed in `peripherals/usb_ci.rs` (`qh_ep` = bits 11:8, `qh_maxpkt` = dword1
+bits 26:16, unit test pinned to `0x80404202`), and the reconstructed driver in
+`sdk/frontier-silicon/fs1230/ehci` now writes the same layout (it is what
+misled the earlier commit). `METAEMU_TRACE_EHCI` also dumps the first four QH
+words when a transfer stalls.
+
+Result on 0037 with `METAEMU_USB_DIR=<dir>`:
+
+```text
+[USB-MSC] FAT32 volume: 1 dirs, 1 files, 65600 clusters (2 used), 527906 sectors
+[USB-MSC] SCSI 12 / 00 / 1A / 25          INQUIRY, TUR, MODE SENSE, READ CAPACITY
+[EHCI] qh 0xb0075e00 dev2 ep2 OUT len=31 -> ok 31    CBW
+[EHCI] qh 0xb0075da0 dev2 ep1 IN  len=13 -> ok 13    CSW (status good)
+```
+
+The firmware then polls TEST UNIT READY and never issues READ(10): the known
+"USB playback stays on Loading" issue from `9c353af`, unrelated to this fix.

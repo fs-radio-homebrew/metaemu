@@ -268,7 +268,7 @@ impl UsbCi {
     /// One qTD (overlay in the QH) against the device. None = NAK.
     fn execute(&mut self, mem: &mut crate::memory::Memory, qh: u32, token: u32) -> Option<(u32, bool)> {
         let (addr, ep) = (qh_addr(rd32(mem, qh + 4).unwrap_or(0)), qh_ep(rd32(mem, qh + 4).unwrap_or(0)));
-        let maxpkt = qh_maxpkt(rd32(mem, qh + 8).unwrap_or(0));
+        let maxpkt = qh_maxpkt(rd32(mem, qh + 4).unwrap_or(0));
         let pid = (token >> 8) & 3;
         let total = ((token >> 16) & 0x7FFF) as usize;
         let cpage = (token >> 12) & 7;
@@ -299,6 +299,12 @@ impl UsbCi {
             eprintln!("[EHCI] qh {:#x} dev{} ep{} {} len={} -> {}", qh, addr, ep,
                 ["OUT", "IN", "SETUP", "?"][pid as usize], total,
                 match &res { UsbResult::Ok(d) => format!("ok {}", if pid == 1 { d.len() } else { total }), UsbResult::Nak => "NAK".into(), UsbResult::Stall => "STALL".into() });
+            if matches!(res, UsbResult::Stall) {
+                // A stall is almost always a qHD the model decoded differently
+                // from the firmware: show the raw words (addr|ep|speed|mps, S/C-mask).
+                let dw: Vec<String> = (0..4).map(|k| format!("{:08x}", rd32(mem, qh + 4 * k as u32).unwrap_or(0))).collect();
+                eprintln!("[EHCI] qh {:#x} dwords: {} (addr={} ep={} maxpkt={})", qh, dw.join(" "), addr, ep, maxpkt);
+            }
         }
         match res {
             UsbResult::Nak => None,
@@ -319,23 +325,29 @@ impl UsbCi {
 }
 
 // ---- EHCI queue-head field decoding -----------------------------------
-// Layout (EHCI 1.0 §3.6.1), the one the firmware's Jungo HCD programs:
-//   dword1 Endpoint Characteristics: Addr bits 6:0, Endpt bits 10:7,
-//          EPS bits 13:11, DTC bit 14, H bit 15
-//   dword2 Endpoint Capabilities:    MaxPacketLength bits 30:16
+// Layout (EHCI 1.0 §3.6.1, as Linux' HCD programs it in ehci-q.c:
+//   info1 |= epnum << 8; info1 |= devaddr << 0; info1 |= maxp << 16):
+//   dword1 Endpoint Characteristics: Addr bits 6:0, C bit 7, Endpt bits 11:8,
+//          EPS bits 13:12, DTC bit 14, H bit 15, MaxPacketLength bits 26:16,
+//          NakCnt bits 31:28
+//   dword2 Endpoint Capabilities:    S-mask bits 7:0, C-mask bits 15:8,
+//          hub addr bits 22:16, port bits 29:23
 //   dword3 Current qTD pointer
 //   dword4..11 overlay: Next/AltNext qTD, Token, Buffer[5]
-// The previous rev read the endpoint one bit too high (bits 11:8) and the
-// packet size out of dword1, so a real qHD decoded as ep 0 / maxpkt 0.
+//
+// The 0037 firmware's own qHD for the MSC bulk-out pipe reads
+// 0x80404202: addr 2, endpoint 2, full speed, DTC, MaxPacketLength 64 —
+// i.e. exactly the fields above (dword2 is 0x40810800, the split/CMASK
+// word, so no packet size lives there).
 
 /// Device address of a qHD (Endpoint Characteristics, bits 6:0).
 pub fn qh_addr(info1: u32) -> u8 { (info1 & 0x7F) as u8 }
 
-/// Endpoint number of a qHD (Endpoint Characteristics, bits 10:7).
-pub fn qh_ep(info1: u32) -> u8 { ((info1 >> 7) & 0xF) as u8 }
+/// Endpoint number of a qHD (Endpoint Characteristics, bits 11:8).
+pub fn qh_ep(info1: u32) -> u8 { ((info1 >> 8) & 0xF) as u8 }
 
-/// Max packet size of a qHD (Endpoint Capabilities, bits 30:16).
-pub fn qh_maxpkt(info2: u32) -> u32 { ((info2 >> 16) & 0x7FF).max(1) }
+/// Max packet size of a qHD (Endpoint Characteristics, bits 26:16).
+pub fn qh_maxpkt(info1: u32) -> u32 { ((info1 >> 16) & 0x7FF).max(1) }
 
 fn rd32(mem: &crate::memory::Memory, a: u32) -> Option<u32> {
     mem.get_slice(a, 4).ok().map(|s| u32::from_le_bytes(s.try_into().unwrap()))
@@ -425,18 +437,19 @@ mod tests {
     /// qHD fields as `sdk/frontier-silicon/fs1230/ehci/src/ehci.c` builds them
     /// (addr 1, ep 2, high speed, 512-byte packets).
     fn qh_info(addr: u32, ep: u32, speed: u32, maxpkt: u32) -> (u32, u32) {
-        let info1 = addr | (ep << 7) | (speed << 11) | (1 << 14) | (1 << 15);
-        (info1, (maxpkt & 0x7FF) << 16)
+        let info1 = addr | (ep << 8) | (speed << 12) | (1 << 14) | (1 << 15) | ((maxpkt & 0x7FF) << 16);
+        (info1, 0x4081_0800) // dword2: S-mask 0x00, C-mask 0x08, hub 0x4081 — no packet size
     }
 
     #[test]
     fn qh_fields_decode_per_ehci_layout() {
         let (info1, info2) = qh_info(1, 2, 2, 512);
-        assert_eq!((qh_addr(info1), qh_ep(info1), qh_maxpkt(info2)), (1, 2, 512));
-        // The old (wrong) decoder read the endpoint from bits 11:8 and the
-        // packet size from dword1; both must differ from the EHCI fields.
-        assert_ne!(((info1 >> 8) & 0xF) as u8, qh_ep(info1));
-        assert_eq!((info1 >> 16) & 0x7FF, 0, "MaxPacketLength is not in dword1");
+        assert_eq!((qh_addr(info1), qh_ep(info1), qh_maxpkt(info1)), (1, 2, 512));
+        // Same numbers as the firmware's own qHD for the MSC bulk-out pipe.
+        let fw = 0x8040_4202u32;
+        assert_eq!((qh_addr(fw), qh_ep(fw), qh_maxpkt(fw)), (2, 2, 64));
+        // dword2 carries the split/hub fields, never the packet size.
+        assert_ne!(qh_maxpkt(info2), 512);
     }
 
     /// A controller reset leaves the root port powered (HCSPARAMS.PPC=1), so a
