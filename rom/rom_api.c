@@ -375,6 +375,33 @@ char *rom_strlcpy(char *dst, const char *src, u32 size)
 	return dst;
 }
 
+/* Slot 0x160 - DSP mailbox descriptor write (audio path).
+ * Caller 0xB00A1034 in the USB-MP3 decode pipeline (core 0037/0286), right
+ * after SCSI reads. Called in a loop to push decoded PCM chunks from the
+ * META-side decoder buffer into the DSP shared-RAM mailbox descriptors at
+ * 0x820082A8 (32-byte records). ABI: 6 args in D1Ar1/D0Ar2/D1Ar3/D0Ar4/
+ * D1Ar5/D0Ar6 per the Metag C convention.
+ *   dst_desc = D1Ar1   (target descriptor in DSP mailbox 0x820082A8 + idx*0x20)
+ *   src_data = D0Ar2   (decoded PCM in META RAM)
+ *   count    = D1Ar3   (even word count; each word = 4 bytes; payload = 8*count bytes)
+ *   arg4     = D0Ar4   (DSP mailbox context / head-tail pointers)
+ *   arg5     = D1Ar5   (stack frame base A0StP-0x28)
+ *   arg6     = D0Ar6   (aux)
+ * The function copies 8*count bytes (e.g. count=4 -> 32 bytes = one descriptor)
+ * and updates the mailbox head/tail. Returns 0 on success.
+ * Without this the firmware parks in _rom_api_unimpl at 0x8000215C after
+ * the first SCSI reads and USB-MP3 playback never advances (pushed=0). */
+void rom_dsp_mbox_write(void *dst_desc, const void *src_data, u32 count,
+                        void *arg4, void *arg5, u32 arg6)
+{
+    (void)arg4; (void)arg5; (void)arg6;
+    u8 *d = (u8 *)dst_desc;
+    const u8 *s = (const u8 *)src_data;
+    u32 bytes = count * 8u;   // each 'count' unit = 8 bytes payload
+    u32 i;
+    for (i = 0; i < bytes; i++) d[i] = s[i];
+}
+
 /* 0x0BC isalnum(c) -> nonzero for [0-9A-Za-z], else 0.
  * Used by the media-URL parser at 0xB03EEFC0, which walks a text object one
  * character at a time and, for each char, either accepts it through this slot

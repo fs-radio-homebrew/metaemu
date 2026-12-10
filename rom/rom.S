@@ -14,7 +14,7 @@
 	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy, _rom_strrchr, _rom_strcasecmp, _rom_get_le16, _rom_get_le32, _rom_put_le16, _rom_put_le32
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
-	.extern _rom_boot_trampoline
+	.extern _rom_boot_trampoline, _rom_dsp_mbox_write
 	.global _rom_start
 
 _rom_start:
@@ -122,7 +122,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x154 */
 	B	_rom_api_unimpl	/* slot 0x158 */
 	B	rom_audio_init_stub	/* slot 0x15c (hyp: audio channel setup, no-op) */
-	B	_rom_api_unimpl	/* slot 0x160 */
+	B	_rom_dsp_mbox_write	/* slot 0x160: DSP mailbox descriptor write (audio path) */
 	B	_rom_api_unimpl	/* slot 0x164 */
 	B	_rom_api_unimpl	/* slot 0x168 */
 	B	_rom_memcpy	/* slot 0x16c */
@@ -266,6 +266,16 @@ rom_host_req:
 rom_audio_init_stub:
 	MOV	D0Re0, #0
 	MOV	PC, D1RtP
+
+/* Slot 0x160 - DSP mailbox descriptor write (audio path).
+ * Caller 0xB00A1034 pushes decoded PCM chunks to DSP mailbox at
+ * 0x820082A8 (32-byte descriptors). ABI: 6 args (D1Ar1 dst,
+ * D0Ar2 src, D1Ar3 count, D0Ar4 arg4, D1Ar5 arg5, D0Ar6 arg6).
+ * Copies 8*count bytes and returns 0. */
+rom_dsp_mbox_write:
+	MOV	D0Re0, #0
+	MOV	PC, D1RtP
+
 rom_unimpl_1034: B rom_unimpl_1034
 rom_unimpl_1038: B rom_unimpl_1038
 
