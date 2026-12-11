@@ -259,22 +259,26 @@ proprio lì (`main_data_begin=511`, reservoir al massimo). Resta da ispezionare
 a livello istruzione la contabilità del reservoir e la lettura Huffman alla
 transizione grA→grB.
 
-### Prossimi passi
+### Prossimi passi / stato conclusivo
 
-- **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
-  Resta la trappola `0x` (vedi sopra): lunghezza sempre senza prefisso `0x`.
-- **Localizzato: l'uscita dequant è la fonte** (`b0090870`/front-end), non M/S,
-  con **evento trigger al frame 5 grana B** (×88→×584) + frame 0 non-muto.
-  Diagnosi: **desync del bit-reader Huffman** al frame 5 grana B (coda di q
-  spazzatura ≥2^16). Ora: confrontare il q grezzo Huffman del frame 5 contro
-  `/tmp/ref/tq.npy` e verificare l'allineamento bit del frame 5 per confermare
-  e trovare il punto esatto (linbits/overflow, offset frame/grana);
-  cautamente il frame 0 non-muto (Xing) sulla stessa lettura.  
-- Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
-  di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
-  44,1→48 kHz).
+**Determinismo: risolto** (run identici → WAV e KDUMP byte-identici; la trappola
+`0x` di KDUMP va evitata, vedi sopra). **Localizzazione del bug audio**: front-end
+`Huffman→q→dequant` (non M/S né la sola finestra finale), con frame 0 non-muto
+a torto e **misdecode della grana B del frame 5** per un desync del bit-reader
+coerente con un errore di **bit-reservoir / `main_data_begin`**
+(`main_data_begin=511`, reservoir al massimo).
 
-## Strumenti aggiunti
+Questo percorso diagnostico è **concluso e documentato**. La causa esatta a
+livello istruzione (contabilità del reservoir / posizionamento dei bit alla
+transizione grana A→B del frame 5) richiede lo **stepping del front-end** del
+decoder MP3REF commerciale in LLE — lavoro più profondo, non ancora svolto.
+
+Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione di
+~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling 44,1→48 kHz).
+
+## Strumenti aggiunti (spostati nel repo)
+
+Harness di verifica DSP H11 ora in `tools/dsp-h11/`:`
 
 - `METAEMU_KDUMP=pc:addr:len:pfx[,…]` (+`METAEMU_KDUMP_N=n`): salva memoria a
   ingresso/uscita di un kernel; `addr` può essere `D1Ar1`… o `REG@off`
@@ -286,6 +290,7 @@ transizione grA→grB.
   `_ACC16`, `_SWAPDIR`, `_NOSWAP*`, `METAEMU_NO_MODULO`, `METAEMU_NO_DRMOD`,
   `METAEMU_XFR_PRE`.
 - `examples/tmplinfo.rs`: template/flag di una parola.
-- Harness in `/tmp/kd` (`run.sh`, `aa.py`, `lsq.py`, `syna.py`…) e riferimento
-  minimp3 strumentato in `/tmp/ref` (`tq.npy` = q interi, `thuff.f32`,
-  `tpreaa.f32`, `tpcm.s16`). **Sono in /tmp: da spostare nel repo se servono.**
+- Harness di verifica in `tools/dsp-h11/` (`run.sh`, `aa.py`, `lsq.py`, `syna.py`,
+  `syn2.py`, `wfa.py`, `ana.py`, `cmp.py`, `im.py`) con riferimento minimp3
+  strumentato in `/tmp/ref` (`tq.npy` = q interi, `thuff.f32`, `tpreaa.f32`,
+  `tpcm.s16`). Nota: `/tmp/ref` è fuori repo.}
