@@ -149,16 +149,24 @@ frame 1 **esplode**: rms 711→656→3,4·10⁶→4·10⁷ in una grana e 2,2·1
 catturato è quindi forte fin dal frame 0 e non correla con nessuna delle due
 canzoni (corr del profilo RMS 0,45 Toxicity / 0,43 Måneskin).
 
-→ resta un **bug DSP rombante** tra M/S→antialias→IMDCT→sintesi→finestra
-finale, più probabile nel passaggio `b008f4c0`→`b0088838` (overlap-add /
-cumulo non saturato o scala sbagliata). Provare la catena su un frame 1 (M/S, ext 2)
-con rms di ciascuno stadio per capire dove parte il cumulo; sospetto principale:
-la semantica di accumulo/shift del template nella finestra finale `b0088838`.
+→ resta un **bug DSP rombante** e la localizzazione è **ostacolata dal
+nondeterminismo tra run**. In un run (k1, 20 call) l'rms dell'**uscita stereo
+stessa** (`0x820036c8`) cresce via via: frame 0→4 ≈ 1–6·10³, frame 5 → 3,4·10⁴,
+frame 6 → **7,5·10⁵** — quindi il cumulo parte **prima della finestra finale**
+(già nel M/S o subito dopo), non solo in `b0088838`. Però in un altro run il
+`b0088838` mostrava blow-up già al frame 1: non è possibile allineare gli stadi
+frame-per-frame tra run diversi. I dati end-to-end (wav) restano l'unica prova
+stabile: l'audio è errato.
 
 ### Prossimi passi
 
-- Verificare `b0088838` (finestra finale), confronto PCM con
-  `/tmp/ref/tpcm.s16`.
+- **Rendere deterministici i test**: capire/eliminare il nondeterminismo
+  (timing USB/keys) prima di confrontare gli stadi tra loro; poi una singola
+  run con KDUMP multi-kernel **taggato con l'header** per associare ogni
+  grana al frame.
+- Confrontare q / uscita dequant per frame contro `/tmp/ref/tq.f32` (Huffman→q
+  e dequant sono stati verificati solo su "blocco 4", non sull'intera intro
+  silenziosa). Sospetto: il cumulo parte già nell'uscita stereo o appena dopo.
 - Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
   di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
   44,1→48 kHz).
