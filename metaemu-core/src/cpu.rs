@@ -1238,10 +1238,12 @@ impl MetaCpu {
                     let k = { let mut cnt = COUNT.lock().unwrap(); let k = cnt[i]; cnt[i] += 1; k };
                     if k >= nmax { continue; }
                     let r = self.active_regs_ref();
-                    let addr = match aspec.as_str() {
+                    let (reg, off) = match aspec.split_once('@') { Some((a, o)) => (a, u32::from_str_radix(o, 16).ok()), None => (aspec.as_str(), None) };
+                    let base = match reg {
                         "D1Ar1" => r.d1[3], "D0Ar2" => r.d0[3], "D1Ar3" => r.d1[2], "D0Ar4" => r.d0[2], "D1Ar5" => r.d1[1], "D0Ar6" => r.d0[1],
                         h => u32::from_str_radix(h, 16).unwrap_or(0),
                     };
+                    let addr = match off { Some(o) => self.rd32(base.wrapping_add(o)), None => base };
                     let path = if nmax > 1 { format!("{}.{}", pfx, k) } else { pfx.clone() };
                     let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\naddr={:08x}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1], addr);
                     let ret = r.d1[4];
@@ -2745,7 +2747,8 @@ impl MetaCpu {
         // data unit with the same register numbers (DL/DLP forms).
         // H11: dual-unit DSP immediate forms (e.g. DL AND D0.10,D0.10,#0x7f at
         // 0xB008F590) apply the same immediate in the other unit too.
-        if tmpl_h11() && tp.ty == InsnType::Dsp && (w & 0x10) != 0 && imm && !cond && !is_addr && (du == U_D0 || du == U_D1) && major <= 4 && dn < 16 {
+        // gas parse_dalu: DSP #I16 forms set bits 0..1 and use bit 2 (l1_shift=2) for L (dual).
+        if tmpl_h11() && tp.ty == InsnType::Dsp && (w & 0x4) != 0 && imm && !cond && !is_addr && (du == U_D0 || du == U_D1) && major <= 4 && dn < 16 {
             let other = if du == U_D0 { U_D1 } else { U_D0 };
             let a2 = if o1z { 0 } else { self.rd(other, dn).unwrap_or(0) };
             let r2 = match major { 0 => a2.wrapping_add(b), 1 => a2.wrapping_sub(b), 2 => a2 & b, 3 => a2 | b, _ => a2 ^ b };
