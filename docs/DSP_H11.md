@@ -157,19 +157,30 @@ voci silenziosamente e (b) una mia ipotesi di indicizzazione dei frame sui
 kernel diversa, non una deriva del run. Quindi si può confrontare gli stadi
 frame-per-frame con run separati allo stesso `-m`.
 
-Localizzazione in corso: in un run (k1, stereo `0x820036c8`) l'rms dell'uscita
-stereo cresce fino a 7,5·10⁵ nei frame successivi; il reference (`tpreaa.f32`
-post-M/S) ha i frame 0·6 = 0.000. Da definire: quanta parte del cumulo nasce già
-nella dequant (`b0090870` scrive lo stesso buffer `0x820036c8`) rispetto a
-quanto la aggiunge M/S / gli stadi seguenti.
+Localizzazione (run `pair`, `-m 400M`, stereo `b008c2e8` con header + buffer
+`0x820036c8` per call): l'uscita **dequant (`k1.in`) ≈ uscita M/S (`k1.out`)**
+→ il M/S non è la fonte. L'rms spettrale è già **non-muto** sui frame 0-4
+(777→2326→…→3900) e **esplode dal call 11** (54934) e call 12 (837778), sia
+sui frame M/S sia su quelli ext-0; a -m 400M i call 0-23 = ~12 frame. Il
+reference invece decodifica il frame 0 **interamente muto** (`tq.f32` rms=0,
+`tpcm.s16` rms=0), quindi la nostra front-end (Huffman→q→dequant) produce
+dati spettrali non-muti/blown-up laddove ci si aspetta silenzio.
+
+**Nota caveat**: i reference spettrali sono internamente incoerenti in scala
+(`tq.f32` rms ≈1–3, `tpreaa.f32` ≈0,001 — salto ~2000× tra due stadi che
+dovrebbero avere la stessa magnitudine), quindi non sono affidabili per un
+confronto assoluto. Il ground-truth affidabile resta `tpcm.s16` (i frame 0-6
+sono silenziosi), e il nostro PCM non lo rispetta.
 
 ### Prossimi passi
 
 - **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
   Resta la trappola `0x` (vedi sopra): lunghezza sempre senza prefisso `0x`.
-- Confrontare uscita dequant / stereo / antialias per frame contro
-  `/tmp/ref/tq.f32` e `tpreaa.f32` sul primo frame M/S per isolare il punto
-  del cumulo.
+- **Localizzato: l'uscita dequant è la fonte** (`b0090870`/front-end), non M/S.
+  Prossimo passo: comparare i **q interi** dell'Huffman per frame contro
+  `/tmp/ref/tq.npy` (interi, scala affidabile) per capire se il bug è nel
+  parse Huffman→q o nella dequant `x=|q|^(4/3)·2^9`; poi verificare perché il
+  frame 0 (che il reference fa muto) esce non-muto.
 - Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
   di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
   44,1→48 kHz).
