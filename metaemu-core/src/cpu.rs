@@ -1197,43 +1197,57 @@ impl MetaCpu {
         // from the MCP RX queue, store it at *slot, return it. Other
         // slot-0x268 callers (poll 0x80038628, table store 0xB0376A14,
         // DDR object 0xB04CF6EC) keep the identity implementation.
-        // METAEMU_KDUMP=pc:addr:len:prefix[,...] (hex pc/addr/len): on the first
-        // entry to `pc` dump [addr,addr+len) to prefix.in (+ regs to prefix.regs),
-        // and when that call returns dump it again to prefix.out.
+        // METAEMU_KDUMP=pc:addr:len:prefix[,...]: on entry to `pc` dump
+        // [addr,addr+len) to prefix[.k].in (+ .regs) and on return to
+        // prefix[.k].out. addr is hex or an argument register name
+        // (D1Ar1 D0Ar2 D1Ar3 D0Ar4 D1Ar5 D0Ar6) sampled at entry.
+        // METAEMU_KDUMP_N=n dumps the first n calls (files prefix.k.*).
         {
-            static KD: std::sync::OnceLock<Vec<(u32, u32, u32, String)>> = std::sync::OnceLock::new();
+            static KD: std::sync::OnceLock<Vec<(u32, String, u32, String)>> = std::sync::OnceLock::new();
             let kd = KD.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
-                Some((u32::from_str_radix(p.first()?, 16).ok()?, u32::from_str_radix(p.get(1)?, 16).ok()?, u32::from_str_radix(p.get(2)?, 16).ok()?, p.get(3)?.to_string()))
+                Some((u32::from_str_radix(p.first()?, 16).ok()?, p.get(1)?.to_string(), u32::from_str_radix(p.get(2)?, 16).ok()?, p.get(3)?.to_string()))
             }).collect()).unwrap_or_default());
-            static STATE: std::sync::Mutex<Vec<(usize, u32, u32)>> = std::sync::Mutex::new(Vec::new()); // (idx, ret, sp) pending
-            static DONE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+            static NMAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let nmax = *NMAX.get_or_init(|| std::env::var("METAEMU_KDUMP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
+            static STATE: std::sync::Mutex<Vec<(usize, u32, u32, u32, String)>> = std::sync::Mutex::new(Vec::new()); // (idx, ret, sp, addr, path)
+            static COUNT: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
             if !kd.is_empty() {
                 let dump = |cpu: &mut Self, a: u32, l: u32, path: String| {
                     let buf: Vec<u8> = (0..l).map(|i| cpu.memory.read8(a.wrapping_add(i)).unwrap_or(0)).collect();
                     let _ = std::fs::write(path, buf);
                 };
                 let sp = self.active_regs_ref().a0[0];
-                let pend: Vec<(usize, u32, u32)> = STATE.lock().unwrap().clone();
-                for (i, ret, psp) in pend {
+                let pend: Vec<(usize, u32, u32, u32, String)> = STATE.lock().unwrap().clone();
+                for (i, ret, psp, addr, path) in pend {
                     if pc == ret && sp == psp {
-                        let (_, a, l, ref pfx) = kd[i];
-                        dump(self, a, l, format!("{}.out", pfx));
-                        STATE.lock().unwrap().retain(|x| x.0 != i);
-                        eprintln!("[KDUMP] {} out insn={}", pfx, self.instruction_count);
+                        dump(self, addr, kd[i].2, format!("{}.out", path));
+                        let r = self.active_regs_ref();
+                        let mut dr = Vec::new();
+                        for u in 0..2 { dr.extend_from_slice(&r.dsp_ram[u][..0x400]); }
+                        let _ = std::fs::write(format!("{}.dspram", path), dr);
+                        STATE.lock().unwrap().retain(|x| !(x.0 == i && x.4 == path));
                     }
                 }
-                for (i, (kpc, a, l, pfx)) in kd.iter().enumerate() {
-                    if pc == *kpc && !DONE.lock().unwrap().contains(&i) {
-                        DONE.lock().unwrap().push(i);
-                        dump(self, *a, *l, format!("{}.in", pfx));
-                        let r = self.active_regs_ref();
-                        let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1]);
-                        let ret = r.d1[4];
-                        let _ = std::fs::write(format!("{}.regs", pfx), regs);
-                        STATE.lock().unwrap().push((i, ret, sp));
-                        eprintln!("[KDUMP] {} in insn={}", pfx, self.instruction_count);
-                    }
+                {
+                    let mut cnt = COUNT.lock().unwrap();
+                    if cnt.len() < kd.len() { cnt.resize(kd.len(), 0); }
+                }
+                for (i, (kpc, aspec, l, pfx)) in kd.iter().enumerate() {
+                    if pc != *kpc { continue; }
+                    let k = { let mut cnt = COUNT.lock().unwrap(); let k = cnt[i]; cnt[i] += 1; k };
+                    if k >= nmax { continue; }
+                    let r = self.active_regs_ref();
+                    let addr = match aspec.as_str() {
+                        "D1Ar1" => r.d1[3], "D0Ar2" => r.d0[3], "D1Ar3" => r.d1[2], "D0Ar4" => r.d0[2], "D1Ar5" => r.d1[1], "D0Ar6" => r.d0[1],
+                        h => u32::from_str_radix(h, 16).unwrap_or(0),
+                    };
+                    let path = if nmax > 1 { format!("{}.{}", pfx, k) } else { pfx.clone() };
+                    let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\naddr={:08x}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1], addr);
+                    let ret = r.d1[4];
+                    let _ = std::fs::write(format!("{}.regs", path), regs);
+                    dump(self, addr, *l, format!("{}.in", path));
+                    STATE.lock().unwrap().push((i, ret, sp, addr, path));
                 }
             }
         }
@@ -2036,6 +2050,7 @@ impl MetaCpu {
     /// internal consistency is what matters — DSPRAM is only reached via
     /// DSP operands). Applies the post-increment side effect.
     fn dsp_ram_addr(&mut self, unit1: bool, code: u32, store: bool) -> u32 {
+        if tmpl_h11() { return self.dsp_ram_addr_h11(unit1, code, store); }
         // dsp_ram_regs indices: AR.0=0 AR.1=1 AW.0=2 AW.1=3 BR.0=4 BR.1=5
         // BW.0=6 BW.1=7 ARI.0=8 ARI.1=9 AWI.0=10 AWI.1=11 BRI.0=12
         // BRI.1=13 BWI.0=14 BWI.1=15.
@@ -2109,7 +2124,11 @@ impl MetaCpu {
         let units: &[bool] = if dual { &[primary1, !primary1] } else { &[primary1] };
         for &unit1 in units {
             let base = if unit1 { U_D1 } else { U_D0 };
-            let val: u32 = if imm {
+            let val: u32 = if imm && tmpl_h11() {
+                // objdump: 9150000a MOV D0AWI.0,#0x1 / 914fff92 MOV D0ARI.1,#-14:
+                // signed 16-bit immediate at bits 3..18.
+                sext((w >> 3) & 0xffff, 16) as u32
+            } else if imm {
                 sext(src_code, 5) as u32
             } else if minor91 {
                 if w & 0x80 != 0 {
@@ -2466,14 +2485,14 @@ impl MetaCpu {
                     // Read pipeline: consume the oldest queued result, queue a
                     // new read from this template's address (primed by MOVx RA).
                     let (mut lo, mut hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
-                    if desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() { std::mem::swap(&mut lo, &mut hi); }
+                    if desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() && std::env::var_os("METAEMU_TMPL_NOSWAPLD").is_none() { std::mem::swap(&mut lo, &mut hi); }
                     if dual { memval[0] = lo; memval[1] = hi; } else { memval[units[0] as usize] = lo; }
                     let lo2 = self.ld32(addr).map_err(anyhow::Error::msg)?;
                     let hi2 = if dual { self.ld32(addr.wrapping_add(4)).map_err(anyhow::Error::msg)? } else { 0 };
                     self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
                 } else {
                     if load { for (k, &u) in units.iter().enumerate() { memval[u as usize] = self.ld32(addr.wrapping_add(4 * k as u32)).map_err(anyhow::Error::msg)?; } }
-                    else { store_addr = Some(addr); store_desc = desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none(); }
+                    else { store_addr = Some(addr); store_desc = desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() && std::env::var_os("METAEMU_TMPL_NOSWAPST").is_none(); }
                 }
                 if let Some((no, d)) = post { let v = self.rd(au, no).unwrap_or(0); let nv = if no == base_no { self.modwrap(au, v, v.wrapping_add(d as u32)) } else { v.wrapping_add(d as u32) }; let _ = self.wr(au, no, nv); }
             }
@@ -2497,7 +2516,6 @@ impl MetaCpu {
                     1 => v.wrapping_sub(b as i32 as i64),
                     _ => v,
                 };
-                let r = if hi32 { r >> 32 } else { r };
                 let r = r.clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32;
                 self.h11_write(u, o[0], r);
                 continue;
@@ -2505,6 +2523,8 @@ impl MetaCpu {
             if dacc && major == 6 {
                 let mut p = (a as i32 as i64) * (b as i32 as i64);
                 if frac { p = p.wrapping_shl(1); }
+                // 32H: the 40-bit accumulator collects the high (Q31) word of each product.
+                if hi32 { p >>= 32; }
                 let acc = &mut self.active_regs().acc[u as usize][(o[0] & 3) as usize];
                 *acc = match acc_mode { 0x04 => p, 0x80 => acc.wrapping_add(p), _ => acc.wrapping_sub(p) };
                 continue;
@@ -2556,7 +2576,7 @@ impl MetaCpu {
                 }
             }
         }
-        if trace_tmpl() { eprintln!("[H11] T{:X} o={:?} def={:08x} {} load={} dspram={} dual={}", n, o, dw, dtp.name, load, dspram, dual); }
+        if trace_tmpl() { eprintln!("[H11] T{:X} o={:?} def={:08x} {} load={} dspram={} dual={} s1={:08x?} s2={:08x?} mem={:08x?} acc0={:x} dr0={:x?}", n, o, dw, dtp.name, load, dspram, dual, s1, s2, memval, self.active_regs_ref().acc[0][0], self.active_regs_ref().dsp_ram_regs[0]); }
         Ok(Flow::Next)
     }
 
