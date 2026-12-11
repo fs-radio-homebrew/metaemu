@@ -406,3 +406,22 @@ Override: `METAEMU_NORM0`.
 
 Prossimo passo: isolare `f65c` vs `8838` (V-buffer dopo matrixing vs coseni
 standard; poi finestra con TXMRSIZE=0xbb0, TXL1 loop 0x899c..0x8a88 ×14).
+
+## Sintesi polifase: risolta (modulo su ADD dell'unità indirizzi)
+
+Sonda a impulso `METAEMU_SYNTHPROBE=dir` (loader.rs): al primo `842c` (ch0)
+azzera i ring V, inietta un impulso per sottobanda e richiama la sintesi via
+`guest_call` (3 chiamate = 18 slot), confronto con `tools/dsp-h11/syn.c`
+(minimp3 `mp3d_synth_granule`, float). Risultato prima del fix: chiamate 0 e 2
+esatte, chiamata 1 (ring V a 0x880) **muta**: la finestra `8838` fa
+`ADD A0.4,A0.4,A0.3` subito dopo `TXMODE=0x31E` (A0ADDR=3) e il puntatore deve
+avvolgersi nel ring `0xBB0` (11×0x110); noi applicavamo il modulo solo ai
+post-incrementi → lettura nel ring del canale 1.
+Fix: modulo anche su ADD/SUB di unità indirizzi `An=An±x` (`METAEMU_NO_MODULO_ADD`
+per disattivare). Dopo: 32/32 risposte all'impulso esatte; PCM reale vs minimp3
+scala 2^16, errore ~0,1% su tutte le grane dal frame 2.
+
+**Il decoder MP3 0037 è ora bit-accurato end-to-end (META).** Restano:
+1. il decode si ferma dopo ~102 frame (~2,7 s) — alimentazione USB/bitstream;
+2. il WAV/SDL riceve meno PCM di quanto decodificato (0,4 s su 1,2 G insn) —
+   percorso FSB_DATA_PCM → resampler slot 0x160 → audser.

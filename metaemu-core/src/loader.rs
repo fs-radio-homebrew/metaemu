@@ -203,6 +203,54 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
     let mut cpu = MetaCpu::new(memory, irq_controller);
     cpu.fsb = fsb.clone();
 
+    // METAEMU_SYNTHPROBE=dir: on the first 0037 MP3 synthesis call (0xB008842C,
+    // ch0) run impulse probes through the real routine via guest_call and dump
+    // PCM + V ring per probe, then restore memory and continue.
+    if let Ok(dir) = std::env::var("METAEMU_SYNTHPROBE") {
+        let mut done = false;
+        cpu.add_fix_hook(0xB008_842C, Box::new(move |cpu: &mut MetaCpu| {
+            if done { return; }
+            let t = cpu.active_thread as usize;
+            let r = cpu.threads[t].regs.clone();
+            let (s_in, out) = (r.d1[3], r.d1[2]);
+            if s_in != 0x8200_36C8 { return; }
+            done = true;
+            let save = |cpu: &MetaCpu, a: u32, n: u32| -> Vec<u32> { (0..n).map(|i| cpu.memory.read32(a + 4 * i).unwrap_or(0)).collect() };
+            let (m0, m0n) = (0x8200_0000u32, 0x6000u32 / 4);
+            let (o0, o0n) = (out, 0x1200u32 / 4);
+            let snap_m = save(cpu, m0, m0n);
+            let snap_o = save(cpu, o0, o0n);
+            let amp: i32 = std::env::var("METAEMU_SYNTHPROBE_AMP").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 26);
+            for k in 0..33u32 {
+                // restore, zero V rings + input spectrum (both channels)
+                for (i, v) in snap_m.iter().enumerate() { let _ = cpu.memory.write32(m0 + 4 * i as u32, *v); }
+                for a in (0x8200_0000u32..0x8200_2000).step_by(4) { let _ = cpu.memory.write32(a, 0); }
+                for a in (0x8200_36C8u32..0x8200_36C8 + 0x1200).step_by(4) { let _ = cpu.memory.write32(a, 0); }
+                if k < 32 { let _ = cpu.memory.write32(0x8200_36C8 + 4 * 18 * k, amp as u32); }
+                let mut pcm = Vec::new();
+                let mut vr = Vec::new();
+                for c in 0..3u32 {
+                    let saved = cpu.threads[t].regs.clone();
+                    let res = cpu.guest_call(t, 0xB008_842C, [s_in + 0x18 * c, r.d0[3], out + 0x600 * c, r.d0[2], r.d1[1]]);
+                    cpu.threads[t].regs = saved;
+                    if let Err(e) = res { eprintln!("[SYNTHPROBE] k={} call {} failed: {}", k, c, e); }
+                    for i in 0..192u32 { pcm.extend_from_slice(&cpu.memory.read32(out + 0x600 * c + 8 * i).unwrap_or(0).to_le_bytes()); }
+                    for a in (0x8200_0000u32..0x8200_1000).step_by(4) { vr.extend_from_slice(&cpu.memory.read32(a).unwrap_or(0).to_le_bytes()); }
+                    if k == 0 {
+                        let o: Vec<u8> = (0..0x2000u32).flat_map(|i| cpu.memory.read32(out.wrapping_sub(0x800) + 4 * i).unwrap_or(0).to_le_bytes()).collect();
+                        let _ = std::fs::write(format!("{}/outwin.{}", dir, c), o);
+                        let _ = std::fs::write(format!("{}/regs.{}", dir, c), format!("{:08x?}\n{:08x?}\n{:08x?}\n{:08x?}\n", r.d0, r.d1, r.a0, r.a1));
+                    }
+                }
+                let _ = std::fs::write(format!("{}/pcm.{}", dir, k), pcm);
+                let _ = std::fs::write(format!("{}/v.{}", dir, k), vr);
+            }
+            for (i, v) in snap_m.iter().enumerate() { let _ = cpu.memory.write32(m0 + 4 * i as u32, *v); }
+            for (i, v) in snap_o.iter().enumerate() { let _ = cpu.memory.write32(o0 + 4 * i as u32, *v); }
+            eprintln!("[SYNTHPROBE] done -> {}", dir);
+        }));
+    }
+
     // NOTE: a former "MP3 bit-reservoir" fix hook at 0xB00A4930 was removed:
     // that address is mid-function in the ALAC adaptive-Golomb decoder
     // (ag_dec, fn 0xB00A46A4), not MP3, and the hook patched +300 into code

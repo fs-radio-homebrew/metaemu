@@ -2749,6 +2749,13 @@ impl MetaCpu {
             },
             _ => bail!("ALU major {:#x} not implemented", major),
         };
+        // Modulo addressing also wraps address-unit ADD/SUB pointer updates
+        // (An = An +/- x). The 0037 synthesis window 0xB0088838 sets TXMODE
+        // A0ADDR=3 right before ADD A0.4,A0.4,A0.3 on its 0xBB0 V ring;
+        // without the wrap the read lands in the other channel's ring and
+        // every third call outputs silence. METAEMU_NO_MODULO_ADD disables.
+        let res = if is_addr && major == 8 && du == base && !cond && (if imm { true } else { s1n == dn }) && !o1z
+            && std::env::var_os("METAEMU_NO_MODULO_ADD").is_none() { self.modwrap(base, a, res) } else { res };
         // ALU ops with o1z and the SUB opcode are NEG; handled by a=0 above.
         let dsp_acc_dest = tp.ty == InsnType::Dsp && (16..20).contains(&dn) && tp.args & 0x10 != 0 && (w & 0x84) != 0;
         // Dual-unit DSP execution (bit4): the same op executes in the other
