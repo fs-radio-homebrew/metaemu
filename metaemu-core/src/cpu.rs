@@ -114,6 +114,9 @@ pub struct RegisterFile {
     /// the kernels that use it), but the definitions are stored so the
     /// state is faithful when template execution lands.
     pub tmpl: [[u32; 4]; 16],
+    /// H11: template definitions recorded by DaOpPaMe 't' ALU insns
+    /// (`DT/DLT.. [mem],Tn`): defining word + its template.
+    pub tdef: [Option<(u32, &'static Template)>; 16],
     /// DSP RAM pointer registers per data unit (index: D0=0, D1=1;
     /// regs 0..15 = AR.0 AR.1 AW.0 AW.1 BR.0 BR.1 BW.0 BW.1 ARI.0
     /// ARI.1 AWI.0 AWI.1 BRI.0 BRI.1 BWI.0 BWI.1, binutils dsp_regtab).
@@ -129,7 +132,7 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]] }
     }
 }
 
@@ -1930,6 +1933,7 @@ impl MetaCpu {
             // DSP template definition (D T0..TF #f0,#f1,#f2,#f3): store the
             // four 5-bit register codes; template-number from the template
             // name's low opcode bits (TEMPLATE_INSN opc|n).
+            Enc::Dtemplate if tmpl_h11() => self.exec_tmpl_h11(w, tp),
             Enc::Dtemplate => {
                 let n = (tp.opc & 0xf) as usize;
                 let r = self.active_regs();
@@ -2106,6 +2110,15 @@ impl MetaCpu {
     /// Dual-unit forms (bit4) execute in both units; a dual GP-memory
     /// operand is a 64-bit pair (lo = D0 unit, hi = D1 unit, step 8).
     fn exec_dlt(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        static H10: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *H10.get_or_init(|| std::env::var("METAEMU_TMPL").map(|v| v == "h10").unwrap_or(false)) {
+            return self.exec_dlt_h10(w, tp);
+        }
+        if tmpl_h11() {
+            let n = ((w >> 9) & 0xf) as usize;
+            self.active_regs().tdef[n] = Some((w, tp));
+            return Ok(Flow::Next);
+        }
         if tp.args & 0x08 != 0 && (w >> 6) & 5 == 5 { bail!("XACC template form not implemented"); }
         if tp.args & 0x04 != 0 && w & 0x40 != 0 { bail!("QUICKRoT template form not implemented"); }
         let dual = w & 0x10 != 0;
@@ -2202,6 +2215,211 @@ impl MetaCpu {
         if !load && !dspram {
             if let Some((au, no, d)) = gp_post { let v = self.rd(au, no).unwrap_or(0); let _ = self.wr(au, no, v.wrapping_add(d as u32)); }
         }
+        Ok(Flow::Next)
+    }
+
+    /// H10 (METAEMU_TMPL=h10), from gas tc-metag.c parse_dalu +
+    /// interpret_template_regs + parse_dtemplate: a DaOpPaMe ("t" flag)
+    /// DSP ALU instruction reuses the ALU register fields for the memory
+    /// operand (bits 19/14) and the template index (bits 9..12). The template
+    /// definition `D Tn r0,r1,r2,r3` holds data-register numbers (unit from
+    /// the instruction). ASSUME: r0 = ALU dest, r1/r2 = ALU sources, r3 =
+    /// register transferred by the parallel memory op (store reads it before
+    /// the ALU write, load writes it after the ALU read).
+    fn exec_dlt_h10(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let dual = w & 0x10 != 0;
+        let unit1 = (w >> 24) & 1 != 0;
+        let load = (w >> 13) & 1 != 0;
+        let dspram = (w >> 17) & 3 == 3;
+        let tidx = ((w >> 9) & 0xf) as usize;
+        let t = self.active_regs_ref().tmpl[tidx];
+        let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+        let du = |u: bool| if u { U_D1 } else { U_D0 };
+        let step: u32 = if dual { 8 } else { 4 };
+        let mut gp_addr = 0u32;
+        let mut gp_post: Option<(u32, u32, i32)> = None;
+        if !dspram {
+            let au = if (w >> 23) & 1 != 0 { U_A1 } else { U_A0 };
+            let base_no = (w >> 19) & 0xf;
+            let base = self.rd(au, base_no).unwrap_or(0);
+            if (w >> 18) & 1 != 0 {
+                gp_addr = base;
+                gp_post = match (w >> 14) & 3 { 1 => Some((au, base_no, step as i32)), 3 => Some((au, base_no, -(step as i32))), _ => None };
+            } else {
+                let off_no = (w >> 14) & 0xf;
+                gp_addr = base.wrapping_add(self.rd(au, off_no).unwrap_or(0));
+                gp_post = Some((au, off_no, step as i32));
+            }
+        }
+        // Snapshot operands (parallel semantics).
+        let mut s1 = [0u32; 2]; let mut s2 = [0u32; 2]; let mut xv = [0u32; 2];
+        for &u in &units {
+            s1[u as usize] = self.rd(du(u), t[1]).unwrap_or(0);
+            s2[u as usize] = self.rd(du(u), t[2]).unwrap_or(0);
+            xv[u as usize] = self.rd(du(u), t[3]).unwrap_or(0);
+        }
+        // Memory phase.
+        let mut memval = [0u32; 2];
+        for (k, &u) in units.iter().enumerate() {
+            let a = gp_addr.wrapping_add(if dual { 4 * k as u32 } else { 0 });
+            if dspram {
+                let code = (w >> 19) & 31;
+                if load { memval[u as usize] = self.dsp_ram_read(u, code); } else { self.dsp_ram_write(u, code, xv[u as usize]); }
+            } else if load {
+                memval[u as usize] = self.ld32(a).map_err(anyhow::Error::msg)?;
+            } else {
+                self.st32(a, xv[u as usize]).map_err(anyhow::Error::msg)?;
+            }
+        }
+        if let Some((au, no, d)) = gp_post { let v = self.rd(au, no).unwrap_or(0); let _ = self.wr(au, no, v.wrapping_add(d as u32)); }
+        // ALU phase.
+        let major = tp.opc >> 28;
+        let dacc = tp.args & 0x10 != 0 && (w & 0x84) != 0;
+        let acc_mode = w & 0x84;
+        for &u in &units {
+            let (a, b) = (s1[u as usize], s2[u as usize]);
+            let r: u32 = match major {
+                0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
+                5 => match tp.name {
+                    n if n.starts_with("ASL") || n.starts_with("LSL") => a << (b & 31),
+                    n if n.starts_with("ASR") => ((a as i32) >> (b & 31)) as u32,
+                    _ => a >> (b & 31),
+                },
+                6 => ((a as i16 as i32).wrapping_mul(b as i16 as i32)) as u32,
+                _ => a,
+            };
+            if dacc {
+                let part = (t[0] & 3) as usize;
+                let acc = &mut self.active_regs().acc[u as usize][part];
+                let rv = r as i32 as i64;
+                *acc = match acc_mode { 0x04 => rv, 0x80 => acc.wrapping_add(rv), _ => acc.wrapping_sub(rv) };
+            } else {
+                let _ = self.wr(du(u), t[0], r);
+            }
+        }
+        if load { for &u in &units { let _ = self.wr(du(u), t[3], memval[u as usize]); } }
+        Ok(Flow::Next)
+    }
+
+
+    /// H11 DSP RAM operand (codes 16..31, binutils metag_dsp_tmpl_regtab):
+    /// bit3 = bank B, bit2 = pointer 1, bits1..0: 0 ptr, 1 ptr++, 2 ptr+I.0++,
+    /// 3 ptr+I.1++. Read operands use AR/BR + ARI/BRI, writes AW/BW + AWI/BWI.
+    /// Pointers count 32-bit words; access at ptr, then post-modify.
+    fn dsp_ram_addr_h11(&mut self, unit1: bool, code: u32, store: bool) -> u32 {
+        let b = (code >> 3) & 1; let p = (code >> 2) & 1; let m = code & 3;
+        // dsp_ram_regs: AR.0=0 AR.1=1 AW.0=2 AW.1=3 BR.0=4 BR.1=5 BW.0=6 BW.1=7
+        //               ARI.0=8 ARI.1=9 AWI.0=10 AWI.1=11 BRI.0=12 BRI.1=13 BWI.0=14 BWI.1=15
+        let ptr_i = (b * 4 + if store { 2 } else { 0 } + p) as usize;
+        let inc_i = (8 + b * 4 + if store { 2 } else { 0 }) as usize;
+        let r = &mut self.active_regs().dsp_ram_regs[unit1 as usize];
+        let a = r[ptr_i];
+        match m { 1 => r[ptr_i] = a.wrapping_add(1), 2 => r[ptr_i] = a.wrapping_add(r[inc_i]), 3 => r[ptr_i] = a.wrapping_add(r[inc_i + 1]), _ => {} }
+        a.wrapping_mul(4)
+    }
+    fn h11_read(&mut self, unit1: bool, code: u32) -> u32 {
+        if code < 16 { return self.rd(if unit1 { U_D1 } else { U_D0 }, code).unwrap_or(0); }
+        let a = self.dsp_ram_addr_h11(unit1, code, false);
+        let ram = &self.active_regs().dsp_ram[unit1 as usize];
+        let n = ram.len();
+        (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % n] as u32) << (8 * k))
+    }
+    fn h11_write(&mut self, unit1: bool, code: u32, val: u32) {
+        if code < 16 { let _ = self.wr(if unit1 { U_D1 } else { U_D0 }, code, val); return; }
+        let a = self.dsp_ram_addr_h11(unit1, code, true);
+        let ram = &mut self.active_regs().dsp_ram[unit1 as usize];
+        let n = ram.len();
+        for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % n] = (val >> (8 * k)) as u8; }
+    }
+    /// H11: `D Tn o0,o1,o2[,o3]` executes the template recorded by the last
+    /// DaOpPaMe definition of Tn (tc-metag.c parse_dtemplate: operands are
+    /// data-register numbers; 3-operand form = minor 0x3, no memory part).
+    /// ALU: o0 <- o1 op o2 (DACC defs: accumulator part o0&3). Memory: the
+    /// definition's address (base/offset/post-inc, or DSPRAM pointer) with
+    /// data register o3 (store reads o3 before the ALU, load writes after).
+    fn exec_tmpl_h11(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let n = (tp.opc & 0xf) as usize;
+        let o = [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31];
+        self.active_regs().tmpl[n] = o;
+        let daop_only = (w >> 24) & 0xf == 0x3;
+        let Some((dw, dtp)) = self.active_regs_ref().tdef[n] else {
+            if trace_tmpl() { eprintln!("[H11] T{:X} executed without definition", n); }
+            return Ok(Flow::Next);
+        };
+        let dual = dw & 0x10 != 0;
+        let unit1 = (dw >> 24) & 1 != 0;
+        let load = (dw >> 13) & 1 != 0;
+        let dspram = (dw >> 17) & 3 == 3;
+        let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+        let du = |u: bool| if u { U_D1 } else { U_D0 };
+        let mut s1 = [0u32; 2]; let mut s2 = [0u32; 2]; let mut xv = [0u32; 2];
+        for &u in &units {
+            s1[u as usize] = self.h11_read(u, o[1]);
+            s2[u as usize] = self.h11_read(u, o[2]);
+            if !load && !daop_only { xv[u as usize] = self.h11_read(u, o[3]); }
+        }
+        let mut memval = [0u32; 2];
+        if !daop_only {
+            let step: u32 = if dual { 8 } else { 4 };
+            if dspram {
+                let code = (dw >> 19) & 31;
+                for &u in &units {
+                    let a = self.dsp_ram_addr_h11(u, code, !load);
+                    let ram = &mut self.active_regs().dsp_ram[u as usize];
+                    let nn = ram.len();
+                    if load { memval[u as usize] = (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % nn] as u32) << (8 * k)); }
+                    else { for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % nn] = (xv[u as usize] >> (8 * k)) as u8; } }
+                }
+            } else {
+                let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
+                let base_no = (dw >> 19) & 0xf;
+                let base = self.rd(au, base_no).unwrap_or(0);
+                let (addr, post) = if (dw >> 18) & 1 != 0 {
+                    (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
+                } else {
+                    // [Ab+Ao++]: access at Ab+Ao, then Ao += size.
+                    let off_no = (dw >> 14) & 0xf;
+                    (base.wrapping_add(self.rd(au, off_no).unwrap_or(0)), Some((off_no, step as i32)))
+                };
+                for (k, &u) in units.iter().enumerate() {
+                    let a = addr.wrapping_add(4 * k as u32);
+                    if load { memval[u as usize] = self.ld32(a).map_err(anyhow::Error::msg)?; }
+                    else { self.st32(a, xv[u as usize]).map_err(anyhow::Error::msg)?; }
+                }
+                if let Some((no, d)) = post { let v = self.rd(au, no).unwrap_or(0); let _ = self.wr(au, no, v.wrapping_add(d as u32)); }
+            }
+        }
+        let major = dtp.opc >> 28;
+        let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
+        let acc_mode = dw & 0x84;
+        for &u in &units {
+            let (a, b) = (s1[u as usize], s2[u as usize]);
+            if dacc && major == 6 {
+                let p = (a as i32 as i64) * (b as i32 as i64);
+                let acc = &mut self.active_regs().acc[u as usize][(o[0] & 3) as usize];
+                *acc = match acc_mode { 0x04 => p, 0x80 => acc.wrapping_add(p), _ => acc.wrapping_sub(p) };
+                continue;
+            }
+            let r: u32 = match major {
+                0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
+                5 => match dtp.name {
+                    nm if nm.starts_with("ASL") || nm.starts_with("LSL") => a << (b & 31),
+                    nm if nm.starts_with("ASR") => ((a as i32) >> (b & 31)) as u32,
+                    _ => a >> (b & 31),
+                },
+                6 => a.wrapping_mul(b),
+                _ => a,
+            };
+            if dacc {
+                let acc = &mut self.active_regs().acc[u as usize][(o[0] & 3) as usize];
+                let rv = r as i32 as i64;
+                *acc = match acc_mode { 0x04 => rv, 0x80 => acc.wrapping_add(rv), _ => acc.wrapping_sub(rv) };
+            } else {
+                self.h11_write(u, o[0], r);
+            }
+        }
+        if load && !daop_only { for &u in &units { self.h11_write(u, o[3], memval[u as usize]); } }
+        if trace_tmpl() { eprintln!("[H11] T{:X} o={:?} def={:08x} {} load={} dspram={} dual={}", n, o, dw, dtp.name, load, dspram, dual); }
         Ok(Flow::Next)
     }
 
@@ -2718,4 +2936,13 @@ impl MetaCpu {
         std::fs::rename(&tmp, path)?;
         Ok(true)
     }
+}
+
+fn tmpl_h11() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("METAEMU_TMPL").map(|v| v == "h11").unwrap_or(false))
+}
+fn trace_tmpl() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("METAEMU_TRACE_H11").is_some())
 }
