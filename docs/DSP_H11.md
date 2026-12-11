@@ -100,8 +100,8 @@ verifica numerica dei kernel.
 | IMDCT `b008f780` | ✅ lineare, residuo 0,12%, righe = cos ×0,5 |
 | finestra/overlap `b008fba4` | ✅ esatto |
 | sintesi `b008f4c0` | ✅ esatto vs modello (1,5e-8) |
-| finestra finale `b0088838` | ❓ non verificata |
-| catena PCM → S/PDIF → cattura | ✅ campioni invariati fino al framer |
+| finestra finale `b0088838` | ❌ **satura/romb stretch**: uscita frame 0 silenzio (ok), frame 1+ esplode (rms 711 → 4·10⁷ in 1 grana, fino a 2,2·10⁸) — il PCM finale non matcha `/tmp/ref/tpcm.s16` (vedi sotto) |
+| catena PCM → S/PDIF → cattura | ⚠️ campioni inviati al bus ma **audio finale NON corretto**: vs reference il wav è forte fin dal frame 0, correla 0,45 (Toxicity) / 0,43 (Måneskin), nessun match pulito |
 
 ## Dove sono fermo
 
@@ -137,6 +137,23 @@ METAEMU_KDUMP_N=24` (+ dump dei buffer di `b008c2e8`). Risultati:
 **Trappola KDUMP**: la lunghezza è un intero hex *(base 16, `from_str_radix`)*
 e **non** accetta il prefisso `0x` — `0x240` fa fallire silenziosamente la
 voce (nessun file scritto). Usare `240` (= 0x240).
+
+### ❌ Nuovo: il PCM finale è errato (`b0088838` rombante)
+
+Confronto end-to-end del wav (`METAEMU_AUDIO_WAV`, `-m 800000000`) contro
+`/tmp/ref/tpcm.s16`: il prodotto non matcha. `b0088838` (dump `D1Ar3`, 256
+word/chiamata, `N=40`) — l'accumulatore overlap-add della sintesi — è
+**silenzio** sui call 0..3 (frame 0 Xing: rms 11–53, ✓ come il reference), ma dal
+frame 1 **esplode**: rms 711→656→3,4·10⁶→4·10⁷ in una grana e 2,2·10⁸ by call 23
+(valori ±2²⁸). Il reference invece ha i frame 1..6 quasi muti (rms 1–6). Il wav
+catturato è quindi forte fin dal frame 0 e non correla con nessuna delle due
+canzoni (corr del profilo RMS 0,45 Toxicity / 0,43 Måneskin).
+
+→ resta un **bug DSP rombante** tra M/S→antialias→IMDCT→sintesi→finestra
+finale, più probabile nel passaggio `b008f4c0`→`b0088838` (overlap-add /
+cumulo non saturato o scala sbagliata). Provare la catena su un frame 1 (M/S, ext 2)
+con rms di ciascuno stadio per capire dove parte il cumulo; sospetto principale:
+la semantica di accumulo/shift del template nella finestra finale `b0088838`.
 
 ### Prossimi passi
 
