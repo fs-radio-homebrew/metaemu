@@ -1151,6 +1151,18 @@ impl MetaCpu {
             static TF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             *TF.get_or_init(|| std::env::var("METAEMU_TRACE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX))
         };
+        {
+            static TR: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
+            if let Some((f, t2)) = *TR.get_or_init(|| std::env::var("METAEMU_TRACE_REGS").ok().and_then(|v| { let p: Vec<&str> = v.split(':').collect(); Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?)) })) {
+                if self.instruction_count >= f && self.instruction_count <= t2 && t == 0 {
+                    let tmpl = self.decode.get(insn);
+                    let nm = tmpl.map(|t| t.name).unwrap_or("?");
+                    let args = tmpl.map(|t| Self::disasm_args(t, insn, pc)).unwrap_or_default();
+                    let r = self.active_regs_ref();
+                    eprintln!("RG {:08x} {:08x} {:6} {:28} | D0 {:08x?} | D1 {:08x?} | acc0 {:x} rd={}", pc, insn, nm, args, &r.d0[..16], &r.d1[..16], r.acc[0][0], r.rd_fifo.borrow().len());
+                }
+            }
+        }
         if env_on!("METAEMU_TRACE_INSN") || self.instruction_count >= trace_from {
             let tmpl = self.decode.get(insn);
             let mnemonic = tmpl.map(|t| t.name).unwrap_or("?");
@@ -1185,6 +1197,46 @@ impl MetaCpu {
         // from the MCP RX queue, store it at *slot, return it. Other
         // slot-0x268 callers (poll 0x80038628, table store 0xB0376A14,
         // DDR object 0xB04CF6EC) keep the identity implementation.
+        // METAEMU_KDUMP=pc:addr:len:prefix[,...] (hex pc/addr/len): on the first
+        // entry to `pc` dump [addr,addr+len) to prefix.in (+ regs to prefix.regs),
+        // and when that call returns dump it again to prefix.out.
+        {
+            static KD: std::sync::OnceLock<Vec<(u32, u32, u32, String)>> = std::sync::OnceLock::new();
+            let kd = KD.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',').filter_map(|e| {
+                let p: Vec<&str> = e.split(':').collect();
+                Some((u32::from_str_radix(p.first()?, 16).ok()?, u32::from_str_radix(p.get(1)?, 16).ok()?, u32::from_str_radix(p.get(2)?, 16).ok()?, p.get(3)?.to_string()))
+            }).collect()).unwrap_or_default());
+            static STATE: std::sync::Mutex<Vec<(usize, u32, u32)>> = std::sync::Mutex::new(Vec::new()); // (idx, ret, sp) pending
+            static DONE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+            if !kd.is_empty() {
+                let dump = |cpu: &mut Self, a: u32, l: u32, path: String| {
+                    let buf: Vec<u8> = (0..l).map(|i| cpu.memory.read8(a.wrapping_add(i)).unwrap_or(0)).collect();
+                    let _ = std::fs::write(path, buf);
+                };
+                let sp = self.active_regs_ref().a0[0];
+                let pend: Vec<(usize, u32, u32)> = STATE.lock().unwrap().clone();
+                for (i, ret, psp) in pend {
+                    if pc == ret && sp == psp {
+                        let (_, a, l, ref pfx) = kd[i];
+                        dump(self, a, l, format!("{}.out", pfx));
+                        STATE.lock().unwrap().retain(|x| x.0 != i);
+                        eprintln!("[KDUMP] {} out insn={}", pfx, self.instruction_count);
+                    }
+                }
+                for (i, (kpc, a, l, pfx)) in kd.iter().enumerate() {
+                    if pc == *kpc && !DONE.lock().unwrap().contains(&i) {
+                        DONE.lock().unwrap().push(i);
+                        dump(self, *a, *l, format!("{}.in", pfx));
+                        let r = self.active_regs_ref();
+                        let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1]);
+                        let ret = r.d1[4];
+                        let _ = std::fs::write(format!("{}.regs", pfx), regs);
+                        STATE.lock().unwrap().push((i, ret, sp));
+                        eprintln!("[KDUMP] {} in insn={}", pfx, self.instruction_count);
+                    }
+                }
+            }
+        }
         // METAEMU_TRACE_TMPL_AT=pc (hex): dump template defs T0..T7 + key regs (first 3 hits).
         {
             static TA: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
@@ -2318,6 +2370,9 @@ impl MetaCpu {
         a.wrapping_mul(4)
     }
     fn h11_read(&mut self, unit1: bool, code: u32) -> u32 {
+        if (16..20).contains(&code) && std::env::var_os("METAEMU_TMPL_ACC16").is_some() {
+            return self.active_regs_ref().acc[unit1 as usize][(code - 16) as usize] as u32;
+        }
         if code < 16 { return self.rd(if unit1 { U_D1 } else { U_D0 }, code).unwrap_or(0); }
         let a = self.dsp_ram_addr_h11(unit1, code, false);
         let ram = &self.active_regs().dsp_ram[unit1 as usize];
@@ -2325,6 +2380,9 @@ impl MetaCpu {
         (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % n] as u32) << (8 * k))
     }
     fn h11_write(&mut self, unit1: bool, code: u32, val: u32) {
+        if (16..20).contains(&code) && std::env::var_os("METAEMU_TMPL_ACC16").is_some() {
+            self.active_regs().acc[unit1 as usize][(code - 16) as usize] = val as i32 as i64; return;
+        }
         if code < 16 { let _ = self.wr(if unit1 { U_D1 } else { U_D0 }, code, val); return; }
         let a = self.dsp_ram_addr_h11(unit1, code, true);
         let ram = &mut self.active_regs().dsp_ram[unit1 as usize];
@@ -2356,30 +2414,39 @@ impl MetaCpu {
         // ACC2 source (DSP_ARGS_ACC2 + bit7 of the definition): o1 names an
         // accumulator part AC?.(o1&3), not a data register.
         let dacc_def = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
-        let acc2 = !dacc_def && (dw >> 7) & 1 != 0;
+        // ACC source only for templates flagged DSP_ARGS_ACC2 (bit7); shifts use
+        // bits 6..7 as LSL/LSR/ASL/ASR selector. Opt-in: METAEMU_TMPL_ACC2=1.
+        // Accumulator sources (gas tc-metag.c parse_dalu): shifts (group 3,
+        // major 5) take src1 from ACx.r when bit0 is set (ac_shift = 0);
+        // group-1 forms flagged DSP_ARGS_ACC2 take src2 from ACe.r when bit7.
+        let acc2 = !dacc_def && (dtp.opc >> 28) == 5 && dw & 1 != 0;
+        let acc_s2 = !dacc_def && (dtp.opc >> 28) != 5 && dtp.args & 0x02 != 0 && (dw >> 7) & 1 != 0;
         let mut acc_src = [0i64; 2];
         for &u in &units {
             if acc2 { acc_src[u as usize] = self.active_regs_ref().acc[u as usize][(o[1] & 3) as usize]; }
             s1[u as usize] = self.h11_read(u, o[1]);
-            s2[u as usize] = self.h11_read(u, o[2]);
-            if !load && !daop_only { xv[u as usize] = self.h11_read(u, o[3]); }
+            s2[u as usize] = if acc_s2 { self.active_regs_ref().acc[u as usize][(o[2] & 3) as usize] as u32 } else { self.h11_read(u, o[2]) };
+            let _ = &xv;
         }
         let mut memval = [0u32; 2];
+        let mut store_addr: Option<u32> = None;
+        let mut store_desc = false;
         if !daop_only {
             let step: u32 = if dual { 8 } else { 4 };
             if dspram {
                 let code = (dw >> 19) & 31;
-                for &u in &units {
+                if !load { store_addr = Some(u32::MAX); } else { for &u in &units {
                     let a = self.dsp_ram_addr_h11(u, code, !load);
                     let ram = &mut self.active_regs().dsp_ram[u as usize];
                     let nn = ram.len();
                     if load { memval[u as usize] = (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % nn] as u32) << (8 * k)); }
                     else { for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % nn] = (xv[u as usize] >> (8 * k)) as u8; } }
-                }
+                } }
             } else {
                 let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
                 let base_no = (dw >> 19) & 0xf;
                 let base = self.rd(au, base_no).unwrap_or(0);
+                let desc = dual && (dw >> 18) & 1 != 0 && (dw >> 14) & 3 == 3;
                 let (addr, post) = if (dw >> 18) & 1 != 0 {
                     (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
                 } else {
@@ -2387,25 +2454,34 @@ impl MetaCpu {
                     // default -> access Ab then Ab += Ao (post-modify by register).
                     let off_no = (dw >> 14) & 0xf;
                     let off = self.rd(au, off_no).unwrap_or(0);
-                    if std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false) {
+                    if std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false) { // legacy
                         (base.wrapping_add(off), Some((off_no, step as i32)))
                     } else {
                         if trace_tmpl() && off > 0x1000 && off < 0xffff_f000 { eprintln!("[H11] big post-modify A{}.{}={:08x} base A.{}={:08x}", au, off_no, off, base_no, base); }
                         (base, Some((base_no, off as i32)))
                     }
                 };
-                for (k, &u) in units.iter().enumerate() {
-                    let a = addr.wrapping_add(4 * k as u32);
-                    if load { memval[u as usize] = self.ld32(a).map_err(anyhow::Error::msg)?; }
-                    else { self.st32(a, xv[u as usize]).map_err(anyhow::Error::msg)?; }
+                let rdpipe = std::env::var_os("METAEMU_TMPL_NORD").is_none();
+                if load && rdpipe {
+                    // Read pipeline: consume the oldest queued result, queue a
+                    // new read from this template's address (primed by MOVx RA).
+                    let (mut lo, mut hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+                    if desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() { std::mem::swap(&mut lo, &mut hi); }
+                    if dual { memval[0] = lo; memval[1] = hi; } else { memval[units[0] as usize] = lo; }
+                    let lo2 = self.ld32(addr).map_err(anyhow::Error::msg)?;
+                    let hi2 = if dual { self.ld32(addr.wrapping_add(4)).map_err(anyhow::Error::msg)? } else { 0 };
+                    self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
+                } else {
+                    if load { for (k, &u) in units.iter().enumerate() { memval[u as usize] = self.ld32(addr.wrapping_add(4 * k as u32)).map_err(anyhow::Error::msg)?; } }
+                    else { store_addr = Some(addr); store_desc = desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none(); }
                 }
-                if let Some((no, d)) = post { let v = self.rd(au, no).unwrap_or(0); let _ = self.wr(au, no, v.wrapping_add(d as u32)); }
+                if let Some((no, d)) = post { let v = self.rd(au, no).unwrap_or(0); let nv = if no == base_no { self.modwrap(au, v, v.wrapping_add(d as u32)) } else { v.wrapping_add(d as u32) }; let _ = self.wr(au, no, nv); }
             }
         }
         let major = dtp.opc >> 28;
         let txmode = self.active_regs_ref().ct[1];
-        let hi32 = txmode & 3 == 2;        // TXMODE_DXARITH_32H
-        let frac = txmode & 4 != 0;        // fractional product shift
+        let hi32 = txmode & 3 == 2 && std::env::var_os("METAEMU_TMPL_NOHI").is_none(); // TXMODE_DXARITH_32H
+        let frac = txmode & 4 != 0 && std::env::var_os("METAEMU_TMPL_NOFRAC").is_none(); // fractional product shift
         let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
         let acc_mode = dw & 0x84;
         for &u in &units {
@@ -2434,11 +2510,19 @@ impl MetaCpu {
                 continue;
             }
             let r: u32 = match major {
+                0 if txmode & 0x10 != 0 => (a as i32).saturating_add(b as i32) as u32,
+                1 if txmode & 0x10 != 0 => (a as i32).saturating_sub(b as i32) as u32,
                 0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
                 5 => match dtp.name {
                     nm if nm.starts_with("ASL") || nm.starts_with("LSL") => a << (b & 31),
                     nm if nm.starts_with("ASR") => ((a as i32) >> (b & 31)) as u32,
                     _ => a >> (b & 31),
+                },
+                7 => match dtp.name {
+                    "NORM" => { let v = a as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !a } else { a }).leading_zeros() - 1 } }
+                    "ABS" => (a as i32).unsigned_abs(),
+                    "NEG" => 0u32.wrapping_sub(a),
+                    _ => a,
                 },
                 6 => {
                     let mut p = (a as i32 as i64) * (b as i32 as i64);
@@ -2456,8 +2540,51 @@ impl MetaCpu {
             }
         }
         if load && !daop_only { for &u in &units { self.h11_write(u, o[3], memval[u as usize]); } }
+        if let Some(sa) = store_addr {
+            // Store forms transfer o3 after the ALU (compute, then store).
+            for (k, &u) in units.iter().enumerate() {
+                let v = if o[3] < 16 { self.rd(du(u), o[3]).unwrap_or(0) } else { self.h11_read(u, o[3]) };
+                if sa == u32::MAX {
+                    let code = (dw >> 19) & 31;
+                    let a = self.dsp_ram_addr_h11(u, code, true);
+                    let ram = &mut self.active_regs().dsp_ram[u as usize];
+                    let nn = ram.len();
+                    for kk in 0..4u32 { ram[(a.wrapping_add(kk) as usize) % nn] = (v >> (8 * kk)) as u8; }
+                } else {
+                    let slot = if store_desc { 1 - k as u32 } else { k as u32 };
+                    self.st32(sa.wrapping_add(4 * slot), v).map_err(anyhow::Error::msg)?;
+                }
+            }
+        }
         if trace_tmpl() { eprintln!("[H11] T{:X} o={:?} def={:08x} {} load={} dspram={} dual={}", n, o, dw, dtp.name, load, dspram, dual); }
         Ok(Flow::Next)
+    }
+
+    /// DSP modulo addressing (TXMODE A0ADDR/A1ADDR == 3, size TXMRSIZE >= 2):
+    /// a base-register update wraps inside [start, start+size) where start is
+    /// the old base aligned down to the next power of two >= size. ASSUME
+    /// (from the 0037 synthesis window kernel 0xB0088838: size 0xBB0 =
+    /// 11*0x110, buffer at 0x82000000/0x82001000). METAEMU_NO_MODULO disables.
+    pub fn modwrap(&self, unit: u32, old: u32, new: u32) -> u32 {
+        if unit != U_A0 && unit != U_A1 { return new; }
+        let r = self.active_regs_ref();
+        let mode = if unit == U_A0 { (r.ct[1] >> 8) & 7 } else { (r.ct[1] >> 12) & 7 };
+        let size = r.ct[12] & 0xffff;
+        if mode != 3 || size < 2 || std::env::var_os("METAEMU_NO_MODULO").is_some() { return new; }
+        let p2 = size.next_power_of_two();
+        let start = old & !(p2 - 1);
+        let rel = (new.wrapping_sub(start) as i32).rem_euclid(size as i32) as u32;
+        start.wrapping_add(rel)
+    }
+
+    /// DSP 32-bit multiply per TXMODE: 32H arithmetic returns the high word of
+    /// the 64-bit product, shifted left by one when the fractional bit is set
+    /// (Q31 x Q31 -> Q31); other modes keep the low word.
+    fn dsp_mul32(&self, a: u32, b: u32) -> u32 {
+        let tm = self.active_regs_ref().ct[1];
+        let mut p = (a as i32 as i64) * (b as i32 as i64);
+        if tm & 4 != 0 && std::env::var_os("METAEMU_TMPL_NOFRAC").is_none() { p = p.wrapping_shl(1); }
+        if tm & 3 == 2 && std::env::var_os("METAEMU_TMPL_NOHI").is_none() { (p >> 32) as u32 } else { p as u32 }
     }
 
     fn exec_alu(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
@@ -2551,6 +2678,7 @@ impl MetaCpu {
                 // ASSUME: MULD = 32x32->low 32, MULW = 16x16 unsigned; plain
                 // MUL (incl. DSP-pipe DL MUL) likewise low 32.
                 n if n.starts_with("MULW") => (a & 0xffff).wrapping_mul(b & 0xffff),
+                n if n.starts_with("MUL") && tp.ty == InsnType::Dsp && tmpl_h11() => self.dsp_mul32(a, b),
                 n if n.starts_with("MUL") => a.wrapping_mul(b),
                 _ => bail!("multiply variant not implemented"),
             },
@@ -2569,7 +2697,7 @@ impl MetaCpu {
             } else if s2n > 15 { self.dsp_ram_read(other1, s2n) } else { self.rd(other, s2n).unwrap_or(0) };
             let res2: u32 = match major {
                 0 => a2.wrapping_add(b2), 1 => a2.wrapping_sub(b2), 2 => a2 & b2, 3 => a2 | b2, 4 => a2 ^ b2,
-                6 => match tp.name { n if n.starts_with("MULW") => (a2 & 0xffff).wrapping_mul(b2 & 0xffff), _ => a2.wrapping_mul(b2) },
+                6 => match tp.name { n if n.starts_with("MULW") => (a2 & 0xffff).wrapping_mul(b2 & 0xffff), _ if tp.ty == InsnType::Dsp && tmpl_h11() => self.dsp_mul32(a2, b2), _ => a2.wrapping_mul(b2) },
                 _ => bail!("dual-unit ALU major {:#x} not implemented", major),
             };
             if dsp_acc_dest {
@@ -2738,7 +2866,7 @@ impl MetaCpu {
                 29 => lo as u16 as i16 as i32 as u32,
                 _ => lo,
             };
-            if let Some(nb) = newbase { let _ = self.wr(bu, bn, nb); }
+            if let Some(nb) = newbase { let nb = self.modwrap(bu, basev, nb); let _ = self.wr(bu, bn, nb); }
             self.active_regs().rd_fifo.borrow_mut().push_back((lo, hi));
         } else if !is_get && ru == U_RD {
             let (lo, hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
