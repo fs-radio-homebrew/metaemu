@@ -1,0 +1,163 @@
+# DSP META (template) — stato del modello H11 e del decoder MP3 (0037)
+
+Obiettivo: far uscire su SDL l'audio di un MP3 da chiavetta USB sul firmware
+Roberts iStream2 (0037) con emulazione LLE dei kernel DSP del decoder
+`MP3REF` (nessuna decodifica sul lato host).
+
+Ultimo commit: `f66e367`. Tutto il nuovo comportamento è attivo **solo** con
+`METAEMU_TMPL=h11`; il default (H9 + DspSkip) è invariato. Test `metaemu-core`
+21/21.
+
+## Come lanciare
+
+```
+METAEMU_USB_DIR=usb METAEMU_NO_DSP_SKIP=1 METAEMU_TMPL=h11 METAEMU_TMPL_IDX=post \
+METAEMU_KEYS="110000000:100:-1,111000000:100:-1,112000000:100:-1,113000000:100:-1,115000000:11:3,116000000:11:-1,120000000:100:-1,121000000:100:-1,122000000:100:-1,125000000:11:3,126000000:11:-1" \
+METAEMU_AUDIO_WAV=/tmp/out.wav \
+  ./target/release/metaemu-cli run-flash -f "Roberts istream2 at45db 528 22nov24.BIN" -m 600000000
+```
+
+UI: stesse variabili + `metaemu-ui "Roberts …BIN" --usb-dir usb`, poi Shared
+Media → USB playback → primo titolo.
+
+**Attenzione:** il "primo titolo" scelto da quella sequenza di tasti è
+`Toxicity by drummerbob.mp3` (44,1 kHz), **non** Måneskin. I primi confronti
+erano fatti contro il file sbagliato.
+
+- `METAEMU_NO_DSP_SKIP=1` è obbligatorio: con DspSkip i kernel del decoder
+  vengono saltati e il PCM è zero. (Le righe `[HLE] DspSkip at …` del log sono
+  solo la scansione, non lo skip.)
+
+## Catena audio 0037 (USB-MP3)
+
+```
+USB/FAT32 → MP3REF (META + kernel DSP in libreria @0xB0086000)
+  Huffman → dequant b0090870 → stereo b008c2e8 (M/S b0090a70 | intensity b008c3d8)
+  → antialias b00906a4 → IMDCT b008f780 → finestra/overlap b008fba4
+  → sintesi polifase b008f4c0 (+XFR gather) → finestra finale b0088838
+  → messaggi FSB_DATA_PCM (0x14)
+  → resampler (ROM slot 0x160, init 0x15c) b00a1034
+  → stadi b00a2248 → b00a0adc → b009fee8 → b009ecb4 → b00a0368
+  → framer S/PDIF b009fafc (flag nel byte basso, campione bit 8..31)
+  → splitter b009fda4 → TX MDC ch5 periph 0x5c00 (+ch6 0x6400)
+  → cattura metaemu (memory.rs capture_spdif: word>>16 → AudioBus/SDL)
+```
+
+Equivalenti 0286: `FUN_b0102bc8` (resampler), `FUN_b0103f5c`, `FUN_b01027f0`,
+`FUN_b0101810` (S/PDIF), `FUN_b0101ab8`. Lo schema `{1,2,1,2}` visto nei TX
+è **silenzio S/PDIF**, non dati per l'MCP. L'MCP (`e002dc80`) contiene solo
+SoftFM/RDS: non decodifica MP3.
+
+## Semantica DSP ricavata (H11)
+
+Fonti: `tc-metag.c` (`parse_dalu`, `interpret_template_regs`,
+`parse_dtemplate`), `metag.h`, `metag-dis.c`, Linux `metag_regs.h`, e
+verifica numerica dei kernel.
+
+1. **Definizione vs esecuzione**: `DT/DLT/DLZT… [mem],Tn` (ALU con flag `t`,
+   "DaOpPaMe") *definisce* Tn (op, flag, indirizzamento, load/store, unità).
+   `D Tn o0,o1,o2,o3` (ENC_DTEMPLATE) lo *esegue*: `o0 ← o1 op o2`, `o3` =
+   registro del trasferimento in memoria. Forma a 3 operandi (minor 0x3) =
+   niente memoria.
+2. **Codici operando**: 0..15 registri dati; 16..31 DSP RAM
+   (`metag_dsp_tmpl_regtab`): bit3 banco A/B, bit2 puntatore 0/1, bit1..0
+   `ptr`, `ptr++`, `ptr+I.0++`, `ptr+I.1++`; lettura AR/BR(+ARI/BRI),
+   scrittura AW/BW(+AWI/BWI). Puntatori in **parole**, post-incremento.
+3. **Load template = pipeline di lettura**: estrae il valore più vecchio da
+   `RD` e accoda una nuova lettura al proprio indirizzo (i kernel innescano con
+   `MOVx RA,[…]` e svuotano con `MOVLNV …,RD`).
+4. **Store template**: salva `o3` **dopo** l'ALU.
+5. **`[Ab+Ao++]`** = accesso a `Ab`, poi `Ab += Ao` (come GET/SET).
+6. **Accesso doppio**: l'unità primaria (bit 24) prende la parola
+   all'indirizzo più basso.
+7. **Accumulatore**: in TXMODE 32H (bits1..0=2) + prodotto frazionario (bit2)
+   ogni prodotto contribuisce `((a·b)<<1)>>32` (Q31) in un acc a 40 bit;
+   l'estrazione è `acc >> sh` saturata a 32 bit. MUL DSP non-DACC = parte alta
+   di `(a·b)<<1`. ADD/SUB template saturano se TXMODE bit4.
+8. **Sorgente accumulatore**: shift (gruppo 3) bit0; gruppo 1 con
+   DSP_ARGS_ACC2 bit7. L'`AC0.0` stampato da objdump nelle definizioni è
+   rumore.
+9. **Modulo**: A0/A1 con TXMODE AxADDR=3 e TXMRSIZE; DSP RAM banco A/B con
+   TXDRSIZE (bits 0..11 / 16..27). Regione = allineamento alla potenza di 2.
+10. **MOV DSP** `#imm`: 16 bit con segno ai bit 3..18.
+11. **Immediati DSP ALU**: campo 16 bit semplice (niente semantica T/MB GP);
+    bit0..1 sempre a 1, **bit2 = L (doppio)**.
+12. **`DL MOV …,RD` (o2r)**: una pop `(lo,hi)`, lo all'unità primaria, hi
+    all'altra.
+13. **XFR**: ripetuto `TXRPT+1` volte, post-modify.
+14. **Shift DSP da registro con segno**: importo negativo = direzione
+    opposta.
+15. NORM/ABS/NEG nei template.
+
+## Stato verifica (riferimento = minimp3 strumentato, `/tmp/ref`)
+
+| stadio | stato |
+|---|---|
+| Huffman → q | ✅ identico (blocco 4 del riferimento Toxicity) |
+| dequantizzazione `b0090870` | ✅ `x = segno·|q|^(4/3)·2^9` costante (q=0 → −173 residuo, trascurabile) |
+| stereo M/S `b008c2e8`/`b0090a70` | ✅ **ora applicato** («Dove sono fermo»): header popolato, condizione M/S corretta, buffer arg1 trasformato solo sui frame M/S (10/10 MS cambiati, 10/10 non-MS identici); decorrelazione interleaved −0,778 → −0,310 |
+| antialias `b00906a4` | ✅ 496/496, errore 0,1% |
+| IMDCT `b008f780` | ✅ lineare, residuo 0,12%, righe = cos ×0,5 |
+| finestra/overlap `b008fba4` | ✅ esatto |
+| sintesi `b008f4c0` | ✅ esatto vs modello (1,5e-8) |
+| finestra finale `b0088838` | ❓ non verificata |
+| catena PCM → S/PDIF → cattura | ✅ campioni invariati fino al framer |
+
+## Dove sono fermo
+
+### ✅ Risolta la domanda M/S / header (`b008c2e8` / `b008bcd8`)
+
+Eseguito con `-m 400000000` e
+`METAEMU_KDUMP="b008bcd8:D1Ar3:10:/tmp/kd/hb,b008c2e8:82002318:40:/tmp/kd/hc"
+METAEMU_KDUMP_N=24` (+ dump dei buffer di `b008c2e8`). Risultati:
+
+- **Parser `b008bcd8`** (una chiamata per frame) legge i byte corretti dal
+  bitstream: `ff fb 90 00` (frame 0, modo 0), `ff fb 92 64` (frame 1, modo 1
+  ext 2), `ff fb 92 44` (ext 0), ecc. **Non** è `ff fb 90 64`: differisce nel
+  bit *private* del byte 2 (`92` vs `90`), irrilevante per M/S. Quindi il
+  parser **non scrive in un'altra struttura**.
+- La struttura header `0x82002318` è **popolata correttamente**: byte +5 =
+  modo, +6 = mode_extension. Al kernel stereo `b008c2e8`:
+  - frame 0 (modo 0, Stereo): `[hdr+4]&0x2FF00 = 0` → condizione **False**
+    (corretto, nessun M/S);
+  - frame 1-2 (modo 1, ext 2): `[hdr+4]&0x2FF00 = 0x20100` → **True**;
+  - frame con `ff fb 92 44` (ext 0): mode 1 / ext 0 → `0x100` → **False**.
+  Il "byte a 0" del markdown era un artefatto del **solo frame 0** (che
+  legittimamente non fa M/S), non un baco del parser.
+- Il kernel stereo **trasforma davvero**: `b008c2e8` (2 chiamate/grana, quindi
+  per frame) viene invocato con arg1=buffer `0x820036c8` (canale M/S). Su 20
+  chiamate catturate, il buffer è **invariato** su tutti i frame non-M/S e
+  **cambiato** su tutti i frame M/S → la conversione ora scatta. La
+  decorrelazione dei canali interleaved del buffer (M/S → L/R) passa da −0,778
+  a −0,310, coerente con `(M±S)`.
+- Il buffer `0x820036c8` è **anche l'ingresso dell'antialias** `b00906a4`
+  (D1Ar1/`D1Ar3`): quindi l'uscita M/S alimenta direttamente l'antialias
+  (già verificato), chiudendo la catena.
+
+**Trappola KDUMP**: la lunghezza è un intero hex *(base 16, `from_str_radix`)*
+e **non** accetta il prefisso `0x` — `0x240` fa fallire silenziosamente la
+voce (nessun file scritto). Usare `240` (= 0x240).
+
+### Prossimi passi
+
+- Verificare `b0088838` (finestra finale), confronto PCM con
+  `/tmp/ref/tpcm.s16`.
+- Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
+  di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
+  44,1→48 kHz).
+
+## Strumenti aggiunti
+
+- `METAEMU_KDUMP=pc:addr:len:pfx[,…]` (+`METAEMU_KDUMP_N=n`): salva memoria a
+  ingresso/uscita di un kernel; `addr` può essere `D1Ar1`… o `REG@off`
+  (deref). Scrive anche `.regs` e `.dspram`.
+- `METAEMU_TRACE_REGS=da:a`, `METAEMU_TRACE_H11=1`, `METAEMU_TRACE_TMPL_AT=pc`,
+  `METAEMU_TRACE_S160=1`, `METAEMU_TRACE_SPDIF_CAPTURE=1`,
+  `METAEMU_PROFILE_FROM=n`.
+- Interruttori di prova: `METAEMU_TMPL_IDX=pre|post`, `_NOHI`, `_NOFRAC`,
+  `_ACC16`, `_SWAPDIR`, `_NOSWAP*`, `METAEMU_NO_MODULO`, `METAEMU_NO_DRMOD`,
+  `METAEMU_XFR_PRE`.
+- `examples/tmplinfo.rs`: template/flag di una parola.
+- Harness in `/tmp/kd` (`run.sh`, `aa.py`, `lsq.py`, `syna.py`…) e riferimento
+  minimp3 strumentato in `/tmp/ref` (`tq.npy` = q interi, `thuff.f32`,
+  `tpreaa.f32`, `tpcm.s16`). **Sono in /tmp: da spostare nel repo se servono.**
