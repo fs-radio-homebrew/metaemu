@@ -276,9 +276,28 @@ decoder MP3REF commerciale in LLE — lavoro più profondo, non ancora svolto.
 Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione di
 ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling 44,1→48 kHz).
 
+### Front-end: mappa di partenza per il root cause (disassembly)
+
+Disassembly della front-end 0037 preservato in
+`tools/dsp-h11/frontend_dump/` (`code.b0080000.bin` + `.dis`; base dump =
+`0xB0080000`, quindi `runtime = 0xB0080000 + offset`). Finora mappato:
+
+- `0xbcd8` = parser frame-header (`b008bcd8`): legge i byte [..+#1..#3] e
+  scrive i campi nella struttura header; in un loop di 2 iterazioni chiama il
+  selettore di frame `0x606c` (dispatch → `0x7400`, `0x69dc`).
+- `0x7400` = riconoscimento frame-sync/size (accetta `ff`, version/layer);
+  NON è il lettore side-info.
+- Il lettore di side-info / `main_data_begin` / Huffman **non ancora
+  identificato**; `b0090870` (dequant) scrive lo spettro in `0x820036c8`.
+
+Il root cause del desync (grana B frame 5) va cercato in: (a) lettura di
+`main_data_begin` e della lunghezza part2_3 (reservoir), (b) gestione
+bitbuffer/refill, (c) lettura Huffman alla transizione grana A→B. Task RE
+dedicato, non concluso in questa sessione.
+
 ## Strumenti aggiunti (spostati nel repo)
 
-Harness di verifica DSP H11 ora in `tools/dsp-h11/`:`
+Harness di verifica DSP H11 ora in `tools/dsp-h11/`:
 
 - `METAEMU_KDUMP=pc:addr:len:pfx[,…]` (+`METAEMU_KDUMP_N=n`): salva memoria a
   ingresso/uscita di un kernel; `addr` può essere `D1Ar1`… o `REG@off`
