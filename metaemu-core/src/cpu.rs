@@ -2353,7 +2353,13 @@ impl MetaCpu {
         let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
         let du = |u: bool| if u { U_D1 } else { U_D0 };
         let mut s1 = [0u32; 2]; let mut s2 = [0u32; 2]; let mut xv = [0u32; 2];
+        // ACC2 source (DSP_ARGS_ACC2 + bit7 of the definition): o1 names an
+        // accumulator part AC?.(o1&3), not a data register.
+        let dacc_def = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
+        let acc2 = !dacc_def && (dw >> 7) & 1 != 0;
+        let mut acc_src = [0i64; 2];
         for &u in &units {
+            if acc2 { acc_src[u as usize] = self.active_regs_ref().acc[u as usize][(o[1] & 3) as usize]; }
             s1[u as usize] = self.h11_read(u, o[1]);
             s2[u as usize] = self.h11_read(u, o[2]);
             if !load && !daop_only { xv[u as usize] = self.h11_read(u, o[3]); }
@@ -2377,9 +2383,16 @@ impl MetaCpu {
                 let (addr, post) = if (dw >> 18) & 1 != 0 {
                     (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
                 } else {
-                    // [Ab+Ao++]: access at Ab+Ao, then Ao += size.
+                    // [Ab+Ao++]: METAEMU_TMPL_IDX=pre -> access Ab+Ao then Ao += size;
+                    // default -> access Ab then Ab += Ao (post-modify by register).
                     let off_no = (dw >> 14) & 0xf;
-                    (base.wrapping_add(self.rd(au, off_no).unwrap_or(0)), Some((off_no, step as i32)))
+                    let off = self.rd(au, off_no).unwrap_or(0);
+                    if std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false) {
+                        (base.wrapping_add(off), Some((off_no, step as i32)))
+                    } else {
+                        if trace_tmpl() && off > 0x1000 && off < 0xffff_f000 { eprintln!("[H11] big post-modify A{}.{}={:08x} base A.{}={:08x}", au, off_no, off, base_no, base); }
+                        (base, Some((base_no, off as i32)))
+                    }
                 };
                 for (k, &u) in units.iter().enumerate() {
                     let a = addr.wrapping_add(4 * k as u32);
@@ -2390,12 +2403,32 @@ impl MetaCpu {
             }
         }
         let major = dtp.opc >> 28;
+        let txmode = self.active_regs_ref().ct[1];
+        let hi32 = txmode & 3 == 2;        // TXMODE_DXARITH_32H
+        let frac = txmode & 4 != 0;        // fractional product shift
         let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
         let acc_mode = dw & 0x84;
         for &u in &units {
             let (a, b) = (s1[u as usize], s2[u as usize]);
+            if acc2 && !dacc {
+                // ACC -> data register: shift the 64-bit accumulator, saturate to 32 bit.
+                let v = acc_src[u as usize];
+                let sh = (b & 63) as u32;
+                let r = match major {
+                    5 if dtp.name.starts_with("ASR") || dtp.name.starts_with("LSR") => v >> sh,
+                    5 => v << sh,
+                    0 => v.wrapping_add(b as i32 as i64),
+                    1 => v.wrapping_sub(b as i32 as i64),
+                    _ => v,
+                };
+                let r = if hi32 { r >> 32 } else { r };
+                let r = r.clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32;
+                self.h11_write(u, o[0], r);
+                continue;
+            }
             if dacc && major == 6 {
-                let p = (a as i32 as i64) * (b as i32 as i64);
+                let mut p = (a as i32 as i64) * (b as i32 as i64);
+                if frac { p = p.wrapping_shl(1); }
                 let acc = &mut self.active_regs().acc[u as usize][(o[0] & 3) as usize];
                 *acc = match acc_mode { 0x04 => p, 0x80 => acc.wrapping_add(p), _ => acc.wrapping_sub(p) };
                 continue;
@@ -2407,7 +2440,11 @@ impl MetaCpu {
                     nm if nm.starts_with("ASR") => ((a as i32) >> (b & 31)) as u32,
                     _ => a >> (b & 31),
                 },
-                6 => a.wrapping_mul(b),
+                6 => {
+                    let mut p = (a as i32 as i64) * (b as i32 as i64);
+                    if frac { p = p.wrapping_shl(1); }
+                    if hi32 { (p >> 32) as u32 } else { p as u32 }
+                }
                 _ => a,
             };
             if dacc {
