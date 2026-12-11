@@ -1182,6 +1182,17 @@ impl MetaCpu {
         // from the MCP RX queue, store it at *slot, return it. Other
         // slot-0x268 callers (poll 0x80038628, table store 0xB0376A14,
         // DDR object 0xB04CF6EC) keep the identity implementation.
+        // METAEMU_TRACE_TMPL_AT=pc (hex): dump template defs T0..T7 + key regs (first 3 hits).
+        {
+            static TA: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            if let Some(a) = *TA.get_or_init(|| std::env::var("METAEMU_TRACE_TMPL_AT").ok().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())) {
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if pc == a && N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                    let r = self.active_regs_ref();
+                    eprintln!("[TMPL] pc={:08x} T0..7={:08x?} acc={:x?} d0[0..4]={:08x?} d1[0..4]={:08x?}", pc, &r.tmpl[..8], r.acc, &r.d0[..4], &r.d1[..4]);
+                }
+            }
+        }
         // METAEMU_TRACE_S160=1: log ROM slot 0x160 calls (args + first src/dst words).
         if pc == 0x8000_215C && env_on!("METAEMU_TRACE_S160") {
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
