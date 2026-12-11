@@ -221,6 +221,27 @@ linbits/overflow, offset del bitstream tra frame/grana, puntatore che deriva
 Per confermare: confrontare il **q grezzo dell'Huffman** del frame 5 contro
 `/tmp/ref/tq.npy` e controllare l'allineamento bit per bit del frame 5.
 
+### Confronto posizionale (nostro vs reference) frame 5
+
+- Reference-nonzero: TUTTE le posizioni sono non-zero anche in noi (reale
+  contenuto ben posizionato) — ma noi rendiamo non-zero anche molte posizioni
+  dove il reference è 0 (f5A 386/576 extra, f5B 423/576), con valori grandi
+  (non residui). → l'Huffman aggiunge q dove il reference non ha niente.
+- Scala del contenuto reale (ratto nostr/ref = 2^9·gain): f5A ≈ 1300–1430,
+  f5B ≈ 17000–21000 → salto ~14× del guadagno globale **da grana A a B dello
+  stesso frame** (la grana B è quella M/S, `ext 02`).
+
+Side-info grezza del frame (off ~1715, `ff fb 92 44`): `main_data_begin=511`
+(reservoir massimo → parsing per-frame non allineabile al nostro decode),
+global_gain gr0ch0=9 (anomalo), gr0 ch1 = blocco corto (`win_sw=1`), gr1 lungo.
+Indizio che il parsing side-info potrebbe leggere male il gain/blocco alla
+transizione grA→grB, ma il reservoir impedisce la conferma al tracciato.
+
+→ per il root cause vero serve **steplistruzione/examinazione del front-end
+sulla grana B di frame 5** (lettura di global_gain/scalefactor, zero-bound
+Huffman, transizione blocco lungo/corto, interazione M/S): è il passo
+successivo, più profondo, di questo percorso.
+
 ### Prossimi passi
 
 - **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
