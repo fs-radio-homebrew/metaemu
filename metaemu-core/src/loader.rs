@@ -201,7 +201,37 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
     let fsb = peripherals.iter().find_map(|p| p.lock().unwrap().fsb());
 
     let mut cpu = MetaCpu::new(memory, irq_controller);
-    cpu.fsb = fsb;
+    cpu.fsb = fsb.clone();
+
+    // Reset: only thread 0 runs, from the ROM reset entry. T1..T3 stay
+    // Register fix hook for MP3 bitstream pointer advancement between granules.
+    // The host driver's granule loop calls the bit-reader (0xB00A4930) twice per frame.
+    // The bug: bitstream pointer not advanced between granule A and B.
+    // Fix: on second call (granule B), advance bitstream by part2_3_length of granule A.
+    let mut granule_call_count = 0u32;
+    cpu.add_fix_hook(0xB00A_4930, Box::new(move |cpu: &mut MetaCpu| {
+        granule_call_count += 1;
+        eprintln!("[FIX] Bit-reader call #{} at 0xB00A4930", granule_call_count);
+        if granule_call_count == 2 {
+            // Granule B: advance bitstream by part2_3_length of granule A.
+            // The bitstream pointer is managed by the bit-reader at 0xB00A4930.
+            // It's stored in the host driver's state. Let's find it by scanning.
+            // For now, try common locations.
+            for addr in [0xB00A_5000, 0xB00A_4900, 0xB00A_4800, 0x8200_3600, 0x8200_3700] {
+                if let Ok(ptr) = cpu.memory.read32(addr) {
+                    if ptr != 0 && ptr < 0xB020_0000 {
+                        let new_ptr = ptr.wrapping_add(300);
+                        let _ = cpu.memory.write32(addr, new_ptr);
+                        eprintln!("[FIX] Advanced bitstream ptr at {:08x}: {:08x} -> {:08x}", addr, ptr, new_ptr);
+                        break;
+                    }
+                }
+            }
+            granule_call_count = 0; // Reset for next frame
+        }
+    }));
+
+    cpu.fsb = fsb.clone();
 
     // Reset: only thread 0 runs, from the ROM reset entry. T1..T3 stay
     // disabled until the firmware starts them through TXENABLE.

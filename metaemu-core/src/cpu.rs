@@ -273,6 +273,8 @@ pub struct MetaCpu {
     pub pinned: Option<u8>,
     /// METAEMU_CALLWATCH: entries still waiting for their return.
     pub call_pending: Vec<PendingCall>,
+    /// Custom fix hooks for firmware workarounds (PC -> callback).
+    pub fix_hooks: HashMap<u32, Box<dyn FnMut(&mut MetaCpu) + Send + Sync>>,
     pub uxx_rq: u32,
     /// Native replacements of hot leaf routines (hle.rs).
     hle: hle::HleState,
@@ -457,6 +459,7 @@ impl MetaCpu {
             rom_unimpl_seen: HashSet::new(),
             pinned: None,
             call_pending: Vec::new(),
+            fix_hooks: HashMap::new(),
             uxx_rq: 0x8000_0000,
             hle: Default::default(),
             cdmcu: Default::default(),
@@ -935,6 +938,11 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
+        // Execute any custom fix hooks registered at this PC.
+        if let Some(mut hook) = self.fix_hooks.remove(&pc) {
+            hook(self);
+            self.fix_hooks.insert(pc, hook);
+        }
         if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;
@@ -3078,6 +3086,12 @@ impl MetaCpu {
     // ---------------- control ----------------
     pub fn add_breakpoint(&mut self, addr: u32) {
         self.breakpoints.insert(addr, Breakpoint { address: addr, enabled: true, hit_count: 0 });
+    }
+
+    /// Register a custom fix hook at a specific PC.
+    /// The callback receives a mutable reference to the CPU and can modify state.
+    pub fn add_fix_hook(&mut self, pc: u32, hook: Box<dyn FnMut(&mut MetaCpu) + Send + Sync>) {
+        self.fix_hooks.insert(pc, hook);
     }
 
     pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
