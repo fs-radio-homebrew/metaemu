@@ -149,24 +149,27 @@ frame 1 **esplode**: rms 711→656→3,4·10⁶→4·10⁷ in una grana e 2,2·1
 catturato è quindi forte fin dal frame 0 e non correla con nessuna delle due
 canzoni (corr del profilo RMS 0,45 Toxicity / 0,43 Måneskin).
 
-→ resta un **bug DSP rombante** e la localizzazione è **ostacolata dal
-nondeterminismo tra run**. In un run (k1, 20 call) l'rms dell'**uscita stereo
-stessa** (`0x820036c8`) cresce via via: frame 0→4 ≈ 1–6·10³, frame 5 → 3,4·10⁴,
-frame 6 → **7,5·10⁵** — quindi il cumulo parte **prima della finestra finale**
-(già nel M/S o subito dopo), non solo in `b0088838`. Però in un altro run il
-`b0088838` mostrava blow-up già al frame 1: non è possibile allineare gli stadi
-frame-per-frame tra run diversi. I dati end-to-end (wav) restano l'unica prova
-stabile: l'audio è errato.
+→ resta un **bug DSP rombante**. Nota importante: i run sono **deterministici**
+(verificato: due run identiche a `-m 800000000` danno WAV byte-per-byte uguali,
+e due KDUMP uguali a `-m 400000000` danno 60 file identici). Il "nondeterminismo"
+che sembrava bloccarlo era in realtà (a) la trappola `0x` di KDUMP che scartava
+voci silenziosamente e (b) una mia ipotesi di indicizzazione dei frame sui
+kernel diversa, non una deriva del run. Quindi si può confrontare gli stadi
+frame-per-frame con run separati allo stesso `-m`.
+
+Localizzazione in corso: in un run (k1, stereo `0x820036c8`) l'rms dell'uscita
+stereo cresce fino a 7,5·10⁵ nei frame successivi; il reference (`tpreaa.f32`
+post-M/S) ha i frame 0·6 = 0.000. Da definire: quanta parte del cumulo nasce già
+nella dequant (`b0090870` scrive lo stesso buffer `0x820036c8`) rispetto a
+quanto la aggiunge M/S / gli stadi seguenti.
 
 ### Prossimi passi
 
-- **Rendere deterministici i test**: capire/eliminare il nondeterminismo
-  (timing USB/keys) prima di confrontare gli stadi tra loro; poi una singola
-  run con KDUMP multi-kernel **taggato con l'header** per associare ogni
-  grana al frame.
-- Confrontare q / uscita dequant per frame contro `/tmp/ref/tq.f32` (Huffman→q
-  e dequant sono stati verificati solo su "blocco 4", non sull'intera intro
-  silenziosa). Sospetto: il cumulo parte già nell'uscita stereo o appena dopo.
+- **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
+  Resta la trappola `0x` (vedi sopra): lunghezza sempre senza prefisso `0x`.
+- Confrontare uscita dequant / stereo / antialias per frame contro
+  `/tmp/ref/tq.f32` e `tpreaa.f32` sul primo frame M/S per isolare il punto
+  del cumulo.
 - Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
   di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
   44,1→48 kHz).
