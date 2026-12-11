@@ -322,6 +322,30 @@ Prossimo step operativo:
 - Strumentare con `METAEMU_WATCH_READ` sul puntatore bitstream e `METAEMU_KDUMP`
   sul buffer bitstream a ogni chiamata di `0xB00A4930` per il frame 5.
 
+### Root cause complete: reservoir bookkeeping off-by-granula at frame 5 grB
+
+Tutte le prove convergono:
+
+| prova | risultato |
+|---|---|
+| Frame 0 non-muto | ref=0, nostro 777–2326 → bitstream già sfalsato all'inizio |
+| Frame 1–4 | bias scala 2–6× costante → ganancia costante sbagliata |
+| **Frame 5 grA→grB** | **salto ×14 del gain + q spazzatura ≥2^16** → evento discreto |
+| Distribuzione q f5B | 1024 non-zero, 175 ≥65536, sd log2=2.27 → **misdecode**, non gain |
+| Ref f5 q | rms=1.22, max q^(4/3)=22 → valori ≤2^13; nostra coda ≥2^16 impossibile |
+| `b008e6c4` arg4 | **0x1ff (511)** = `main_data_begin` max reservoir passato a ogni grana |
+| Bit-reader `0xB00A4930` | legge `main_data_begin` (`CMP #0x1ff`), refill 4 byte, bit-loop TXRPT=31 |
+
+→ **Il bug è nella contabilità dei byte consumati dal bit-reservoir tra grana A e B del frame 5**.
+La funzione bit-reader `0xB00A4930` (host driver) gestisce `main_data_begin`; se il
+puntatore bitstream non avanza correttamente alla fine della grana A (es. non
+tieni conto di `part2_3_length` per canale, o overflow del reservoir), la grana B
+legge dai bit sbagliati → q spazzatura → blow-up da lì in poi.
+
+Prossimo fix: individuare il chiamante di `0xB00A4930` (vedi `ADD D1Ar3, #0x4934`
+a `b00a.dis:d58`) e verificare l'aggiornamento del puntatore bitstream tra le due
+chiamate per grana (A e B) nel frame 5.
+
 ## Strumenti aggiunti (spostati nel repo)
 
 Harness di verifica DSP H11 ora in `tools/dsp-h11/`:
