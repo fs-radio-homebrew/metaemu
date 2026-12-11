@@ -364,3 +364,42 @@ Harness di verifica DSP H11 ora in `tools/dsp-h11/`:
   `syn2.py`, `wfa.py`, `ana.py`, `cmp.py`, `im.py`) con riferimento minimp3
   strumentato in `/tmp/ref` (`tq.npy` = q interi, `thuff.f32`, `tpreaa.f32`,
   `tpcm.s16`). Nota: `/tmp/ref` è fuori repo.}
+
+### CORREZIONE: 0xB00A4930 non è il bit-reader MP3
+
+Rianalisi (incrociata col DSP 0286 `sdk/dsp/dsp_firmware.bin`, dove lo stesso
+codice compare identico a offset `0xE97C..0xEF54`): `0xB00A4930` è **a metà**
+della funzione `0xB00A46A4`, che è il decoder **adaptive-Golomb di ALAC**
+(`ag_dec`/`dyn_decode`): `pb*mb >> 9` (QBSHIFT=9), soglia run-mode
+`(mb<<2) < 0x1ff` (QB(1<<9)), escape prefix 9 / 16 bit, `0xffff`, output
+`(n+1)>>1` con segno da bit 0. Non ha nulla a che fare con `main_data_begin`.
+La sezione "Root cause complete" sopra è quindi **invalida**; il fix-hook del
+commit f3bdbed (che scriveva +300 su indirizzi di codice) è stato rimosso.
+Il bug MP3 resta localizzato nel front-end Huffman/side-info della libreria
+`0xB0080000` (MP3REF), che **non** è presente nel DSP 0286.
+
+## Verifica stadio-per-stadio vs minimp3 (sessione NORM)
+
+Riferimento: `tools/dsp-h11/mkref.sh` (minimp3 strumentato → `/tmp/ref`).
+Script: `qcmp.py` (q Huffman), `dqcmp.py` (dequant), `stcmp.py` (fit), `pcmcmp.py` (PCM sintesi).
+Mappa funzioni MP3REF (offset nel dump `b0080000`):
+
+| fn | ruolo | stato |
+|---|---|---|
+| `ed6c` | side-info (getbits `0x6094`) | ✅ identico, 14/14 frame |
+| `d634` | decode grana×canale (scf `d774`, Huffman `dffc/dc1c`) | ✅ q identici 200/200 |
+| `e348` (+kernel `b0090870`) | dequant | ✅ dopo fix NORM (err ~1e-4) |
+| `c2e8` | stereo M/S/intensity | ✅ dal frame 2; frame 1 (primo dopo Xing) M/S non applicato — da capire |
+| `e9d8` → `e700`/`106a4`/`e7d4` | reorder / antialias / IMDCT+overlap+change_sign | ✅ (err ~1e-3) |
+| `842c` → `f65c` (matrixing) + `8838` (finestra, template+HW loop+modulo) | sintesi polifase → PCM int32 Q16 interleaved | ❌ ingresso corretto, uscita no (L err 0,4–1, R peggio) |
+
+**Bug emulatore corretto:** `NORM(0)` restituiva 0 (ASSUME); ora 31. Il kernel
+dequant `b0090870` calcola |q|^(4/3) via NORM: con 0 ogni coefficiente q=0
+usciva come costante negativa (−690…−1161) → rumore su ~400/576 righe per grana.
+Override: `METAEMU_NORM0`.
+
+**Diagnosi precedenti invalidate:** nessun problema di reservoir/side-info/Huffman
+(`main_data_begin` è letto correttamente, mai 511 sui primi frame).
+
+Prossimo passo: isolare `f65c` vs `8838` (V-buffer dopo matrixing vs coseni
+standard; poi finestra con TXMRSIZE=0xbb0, TXL1 loop 0x899c..0x8a88 ×14).

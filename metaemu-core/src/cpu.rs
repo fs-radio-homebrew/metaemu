@@ -2265,7 +2265,7 @@ impl MetaCpu {
                 6 => s1.wrapping_mul(s2),
                 7 => match tp.name {
                     "ABS" => (s1 as i32).unsigned_abs(),
-                    "NORM" => { let v = s1 as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !s1 } else { s1 }).leading_zeros() - 1 } }
+                    "NORM" => norm32(s1),
                     "NEG" => 0u32.wrapping_sub(s1),
                     _ => bail!("DLT bitop variant {}", tp.name),
                 },
@@ -2562,7 +2562,7 @@ impl MetaCpu {
                 0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
                 5 => dsp_shift(dtp.name, a, b as i32),
                 7 => match dtp.name {
-                    "NORM" => { let v = a as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !a } else { a }).leading_zeros() - 1 } }
+                    "NORM" => norm32(a),
                     "ABS" => (a as i32).unsigned_abs(),
                     "NEG" => 0u32.wrapping_sub(a),
                     _ => a,
@@ -2884,7 +2884,7 @@ impl MetaCpu {
             "XSDW" | "XSDSW" => s as u16 as i16 as i32 as u32,
             "ABS" => (s as i32).unsigned_abs(),
             "FFB" => if s == 0 { 0xffff_ffff } else { 31 - s.leading_zeros() }, // ASSUME
-            "NORM" => { let v = s as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !s } else { s }).leading_zeros() - 1 } } // ASSUME
+            "NORM" => norm32(s),
             n => bail!("bit operation {} not implemented", n),
         };
         if tp.name.starts_with("XSDS") { self.set_nz(r); }
@@ -2899,7 +2899,7 @@ impl MetaCpu {
             let s2 = self.rd(other, (w >> 14) & 31).unwrap_or(0);
             let r2 = match tp.name {
                 "ABS" => (s2 as i32).unsigned_abs(),
-                "NORM" => { let v = s2 as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !s2 } else { s2 }).leading_zeros() - 1 } }
+                "NORM" => norm32(s2),
                 _ => r,
             };
             let _ = self.wr(other, (w >> 19) & 31, r2);
@@ -3240,4 +3240,17 @@ fn tmpl_h11() -> bool {
 fn trace_tmpl() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("METAEMU_TRACE_H11").is_some())
+}
+
+/// META NORM: number of redundant sign bits (leading sign bits - 1).
+/// For 0 / -1 all 31 bits below the sign are redundant -> 31. Verified on the
+/// 0037 MP3 dequant kernel b0090870 (|q|^(4/3) via NORM): with 0 every q=0
+/// coefficient dequantised to a large non-zero constant. METAEMU_NORM0 overrides.
+pub(crate) fn norm32(s: u32) -> u32 {
+    let v = s as i32;
+    if v == 0 || v == -1 {
+        static Z: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        return *Z.get_or_init(|| std::env::var("METAEMU_NORM0").ok().and_then(|x| x.parse().ok()).unwrap_or(31));
+    }
+    (if v < 0 { !s } else { s }).leading_zeros() - 1
 }
