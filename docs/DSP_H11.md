@@ -172,15 +172,44 @@ dovrebbero avere la stessa magnitudine), quindi non sono affidabili per un
 confronto assoluto. Il ground-truth affidabile resta `tpcm.s16` (i frame 0-6
 sono silenziosi), e il nostro PCM non lo rispetta.
 
+### Localizzazione quantitativa (nostro dequant vs reference q)
+
+Con front-end in q-mode reference `tq.f32` (= |q|^(4/3)) e lo stesso buffer
+dequant `0x820036c8`, il rapporto `nostro_rms / (ref_rms·2^9)` per frame/grana:
+
+```
+f0:  ref=0, nostro=777–2326   → il frame 0 (Xing) esce NON-muto dove il ref è 0
+f1–f4: ~2–6×   (bias di scala sistematico, ~costante)
+f5A:  ~3×
+f5B:  ~88×   <- evento
+f6:  ~254–584×  <- blow-up pieno
+```
+
+→ Tre fatti distinti:
+1. **frame 0 non-muto a torto** (ref 0, nostro 777–2326): il frame Xing va
+   decodificato muto ma esce con contenuto → probabile bug di Huffman /
+   frame-sync sul primo frame o residuo non azzerato.
+2. **bias di scala 2–6×** sui frame 1–5A (coerente ma non costante) — potrebbe
+   essere una costante dequant/gain diversa da `2^9` o la normalizzazione del
+   reference.
+3. **evento al frame 5 grana B** (3×→88×→254–584×) a metà frame 5, poi resta
+   alto: non è un'instabilità lenta, è **triggerato da qualcosa nel frame 5**
+   (scalefactor enorme letto male / stato al bordo di frame / puntatore).
+   Reference frame 5 q è normale (~1,22), quindi non giustifica 88–584×.
+
+Prossimo passo mirato: catturare gli **scalefactor** del frame 5 (e 6) per
+confermare se è lì che nasce l'amplificazione, e ispezionare perché il frame 0
+(Xing) esce non-muto.
+
 ### Prossimi passi
 
 - **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
   Resta la trappola `0x` (vedi sopra): lunghezza sempre senza prefisso `0x`.
-- **Localizzato: l'uscita dequant è la fonte** (`b0090870`/front-end), non M/S.
-  Prossimo passo: comparare i **q interi** dell'Huffman per frame contro
-  `/tmp/ref/tq.npy` (interi, scala affidabile) per capire se il bug è nel
-  parse Huffman→q o nella dequant `x=|q|^(4/3)·2^9`; poi verificare perché il
-  frame 0 (che il reference fa muto) esce non-muto.
+- **Localizzato: l'uscita dequant è la fonte** (`b0090870`/front-end), non M/S,
+  con **evento trigger al frame 5 grana B** (×88→×584) + frame 0 non-muto.
+  Ora: catturare gli scalefactor del frame 5 per trovare il root cause
+  dell'amplificazione, e verificare perché il frame 0 (che il reference fa
+  muto) esce non-muto.
 - Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
   di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
   44,1→48 kHz).
