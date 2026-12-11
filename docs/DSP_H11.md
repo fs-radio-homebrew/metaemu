@@ -382,7 +382,10 @@ Il bug MP3 resta localizzato nel front-end Huffman/side-info della libreria
 
 Riferimento: `tools/dsp-h11/mkref.sh` (minimp3 strumentato → `/tmp/ref`).
 Script: `qcmp.py` (q Huffman), `dqcmp.py` (dequant), `stcmp.py` (fit), `pcmcmp.py` (PCM sintesi).
-Mappa funzioni MP3REF (offset nel dump `b0080000`):
+Mappa funzioni MP3REF (offset nel dump `b0080000`; dettaglio Huffman/side-info in
+`docs/MP3REF_HUFFMAN_SIDEINFO_0037.md`). Verificato a runtime contro minimp3:
+il campo 4 bit a grana `+18` (overall) è `scalefac_compress` (valori identici al
+riferimento su 14 frame).
 
 | fn | ruolo | stato |
 |---|---|---|
