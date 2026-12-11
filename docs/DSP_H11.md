@@ -301,6 +301,27 @@ Il root cause del desync (grana B frame 5) va cercato in: (a) lettura di
 bitbuffer/refill, (c) lettura Huffman alla transizione grana A→B. Task RE
 dedicato, non concluso in questa sessione.
 
+### Prossimo step RE: bit-reader / main_data_begin in host driver (0xB00A4930)
+
+Il **bit-reader / refill / `main_data_begin` check** è una funzione nel driver
+host a `0xB00A4930` (offset `0x4930` nel dump `b00a`). Fa:
+1. Calcola byte disponibili nel bitstream (`CMP D0Ar4, #0x1ff` a `0xB00A498C`);
+2. Se insufficienti, rilegge 4 byte dalla memoria (bitstream) con `GETB` sequenziali
+   e riassembla una word 32-bit;
+3. Ciclo `TXRPT` (`0x1f` = 31 iterazioni) per test bit-a-bit e shift;
+4. Aggiorna puntatore/bit-posizione e restituisce.
+
+Il desync a frame 5 grana B è coerente con un errore **off-by-granula / contabilità
+byte consumati** in questa funzione (o nel chiamante che la invoca per grana).
+Prossimo step operativo:
+- Identificare il **chiamante** di `0xB00A4930` (vedi `ADD D1Ar3, #0x4934` a
+  offset `0xd58` in `b00a.dis`) per capire quanta parte del bitstream viene
+  consumata per grana A vs B;
+- Verificare se `main_data_begin=511` (max reservoir) causa un over-read o
+  under-read alla transizione grana A→B del frame 5;
+- Strumentare con `METAEMU_WATCH_READ` sul puntatore bitstream e `METAEMU_KDUMP`
+  sul buffer bitstream a ogni chiamata di `0xB00A4930` per il frame 5.
+
 ## Strumenti aggiunti (spostati nel repo)
 
 Harness di verifica DSP H11 ora in `tools/dsp-h11/`:
