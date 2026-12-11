@@ -279,8 +279,10 @@ Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione di
 ### Front-end: mappa di partenza per il root cause (disassembly)
 
 Disassembly della front-end 0037 preservato in
-`tools/dsp-h11/frontend_dump/` (`code.b0080000.bin` + `.dis`; base dump =
-`0xB0080000`, quindi `runtime = 0xB0080000 + offset`). Finora mappato:
+`tools/dsp-h11/frontend_dump/` (`code.b0080000.bin` + `.dis` = libreria DSP
+`0xB0080000..0xB00A0000`, e `code.b00a0000.bin` + `.dis` = driver host
+`0xB00A0000..0xB00B0000`; base dump = `0xB00X0000`, quindi
+`runtime = 0xB00X0000 + offset`). Finora mappato:
 
 - `0xbcd8` = parser frame-header (`b008bcd8`): legge i byte [..+#1..#3] e
   scrive i campi nella struttura header; in un loop di 2 iterazioni chiama il
@@ -288,7 +290,11 @@ Disassembly della front-end 0037 preservato in
 - `0x7400` = riconoscimento frame-sync/size (accetta `ff`, version/layer);
   NON è il lettore side-info.
 - Il lettore di side-info / `main_data_begin` / Huffman **non ancora
-  identificato**; `b0090870` (dequant) scrive lo spettro in `0x820036c8`.
+  identificato** (non è in `0x7400`, né si vede un mask 9-bit `0x1ff` sul
+  letto); `b0090870` (dequant) scrive lo spettro in `0x820036c8`. `b00a601c`
+  (driver host), citato come caller del parser, cade a metà di una funzione nel
+  dump `b00a` (non è un prologo), quindi la gerarchia esatta resta da
+  ricostruire.
 
 Il root cause del desync (grana B frame 5) va cercato in: (a) lettura di
 `main_data_begin` e della lunghezza part2_3 (reservoir), (b) gestione
