@@ -242,6 +242,23 @@ sulla grana B di frame 5** (lettura di global_gain/scalefactor, zero-bound
 Huffman, transizione blocco lungo/corto, interazione M/S): è il passo
 successivo, più profondo, di questo percorso.
 
+### Conferma finale: la grana B di frame 5 ha q misdecodificati (non solo gain)
+
+Rapporto `|nostri valori|/|ref q^(4/3)|` alle posizioni del contenuto reale:
+
+| | mediana | sd log2 | entro 2× | range |
+|---|---|---|---|---|
+| f5A grA | 976 | 1,09 | 69% | 52–22328 |
+| f5B grB | 4095 | **2,27** | **20%** | 95–330277 |
+
+La grana A è vicina a una scala per-grana pulita; la grana B ha sd log2 2,27 e
+range 95–330000 (3500×): i valori **non sono proporzionali al riferimento** → il
+q della grana B è **misdecodificato** (bit-stream letto dai bit sbagliati),
+coerente con un errore di **bit-reservoir / main_data_begin** che si manifesta
+proprio lì (`main_data_begin=511`, reservoir al massimo). Resta da ispezionare
+a livello istruzione la contabilità del reservoir e la lettura Huffman alla
+transizione grA→grB.
+
 ### Prossimi passi
 
 - **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
