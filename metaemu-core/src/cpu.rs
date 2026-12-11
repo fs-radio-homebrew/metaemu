@@ -2383,9 +2383,23 @@ impl MetaCpu {
         //               ARI.0=8 ARI.1=9 AWI.0=10 AWI.1=11 BRI.0=12 BRI.1=13 BWI.0=14 BWI.1=15
         let ptr_i = (b * 4 + if store { 2 } else { 0 } + p) as usize;
         let inc_i = (8 + b * 4 + if store { 2 } else { 0 }) as usize;
+        // TXDRSIZE (CT.15): bank A modulo size bits 0..11, bank B bits 16..27
+        // (Linux metag_regs.h RAMODSIZE/RBMODSIZE). Pointer updates wrap in
+        // the region aligned to the next power of two >= size.
+        let drsize = self.active_regs_ref().ct[15];
+        let msize = if b == 1 { (drsize >> 16) & 0xfff } else { drsize & 0xfff };
         let r = &mut self.active_regs().dsp_ram_regs[unit1 as usize];
         let a = r[ptr_i];
-        match m { 1 => r[ptr_i] = a.wrapping_add(1), 2 => r[ptr_i] = a.wrapping_add(r[inc_i]), 3 => r[ptr_i] = a.wrapping_add(r[inc_i + 1]), _ => {} }
+        let inc = match m { 1 => Some(1u32), 2 => Some(r[inc_i]), 3 => Some(r[inc_i + 1]), _ => None };
+        if let Some(d) = inc {
+            let mut n = a.wrapping_add(d);
+            if msize >= 2 && std::env::var_os("METAEMU_NO_DRMOD").is_none() {
+                let p2 = msize.next_power_of_two();
+                let start = a & !(p2 - 1);
+                n = start.wrapping_add((n.wrapping_sub(start) as i32).rem_euclid(msize as i32) as u32);
+            }
+            r[ptr_i] = n;
+        }
         a.wrapping_mul(4)
     }
     fn h11_read(&mut self, unit1: bool, code: u32) -> u32 {
@@ -2465,7 +2479,10 @@ impl MetaCpu {
                 let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
                 let base_no = (dw >> 19) & 0xf;
                 let base = self.rd(au, base_no).unwrap_or(0);
-                let desc = dual && (dw >> 18) & 1 != 0 && (dw >> 14) & 3 == 3;
+                // Dual access word order: the primary unit (bit 24) takes the word at
+                // the lower address (0xB008F4F0/F4F4 table load, antialias T3/T4).
+                // METAEMU_TMPL_SWAPDIR=1: old rule (swap on '--' only).
+                let desc = if std::env::var_os("METAEMU_TMPL_SWAPDIR").is_some() { dual && (dw >> 18) & 1 != 0 && (dw >> 14) & 3 == 3 } else { dual && (dw >> 24) & 1 != 0 };
                 let (addr, post) = if (dw >> 18) & 1 != 0 {
                     (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
                 } else {
@@ -2533,11 +2550,7 @@ impl MetaCpu {
                 0 if txmode & 0x10 != 0 => (a as i32).saturating_add(b as i32) as u32,
                 1 if txmode & 0x10 != 0 => (a as i32).saturating_sub(b as i32) as u32,
                 0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
-                5 => match dtp.name {
-                    nm if nm.starts_with("ASL") || nm.starts_with("LSL") => a << (b & 31),
-                    nm if nm.starts_with("ASR") => ((a as i32) >> (b & 31)) as u32,
-                    _ => a >> (b & 31),
-                },
+                5 => dsp_shift(dtp.name, a, b as i32),
                 7 => match dtp.name {
                     "NORM" => { let v = a as i32; if v == 0 || v == -1 { 0 } else { (if v < 0 { !a } else { a }).leading_zeros() - 1 } }
                     "ABS" => (a as i32).unsigned_abs(),
@@ -2609,6 +2622,25 @@ impl MetaCpu {
 
     fn exec_alu(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
         let major = tp.opc >> 28;
+        // H11: DSP MOV with the RD read-pipeline as source via o2r (bit0), e.g.
+        // 00d02115 DL MOV [D0BW.0+D0BWI.0++],RD (pipeline drain). One RD pop
+        // gives (lo, hi): the primary unit (bit24) takes lo, the other unit hi
+        // in dual (bit4) forms.
+        if tmpl_h11() && tp.ty == InsnType::Dsp && major == 0 && w & 1 != 0 && (w >> 25) & 3 == 0 && (w >> 2) & 1 != 0 {
+            let unit1 = (w >> 24) & 1 != 0;
+            let base = if unit1 { U_D1 } else { U_D0 };
+            let s2n = (w >> 9) & 31;
+            if o2r_unit(base, s2n >> 3) == U_RD {
+                let dn = (w >> 19) & 31;
+                let (lo, hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+                let mut put = |cpu: &mut Self, u1: bool, v: u32| {
+                    if dn > 15 { cpu.dsp_ram_write(u1, dn, v); } else { let _ = cpu.wr(if u1 { U_D1 } else { U_D0 }, dn, v); }
+                };
+                put(self, unit1, lo);
+                if w & 0x10 != 0 { put(self, !unit1, hi); }
+                return Ok(Flow::Next);
+            }
+        }
         if major == 9 && tp.ty == InsnType::Dsp { return self.exec_dsp_mov9(w, tp); }
         // Cross-unit accumulator op (ACe.e,ACx.r,ACo.e): dest acc of the
         // data unit combines with the other unit's acc part (bits 6+8 set
@@ -2652,11 +2684,14 @@ impl MetaCpu {
             } else {
                 let mut v = (w >> 3) & 0xffff;
                 if se { v = sext(v, 16) as u32; }
-                let top = w & 1 != 0; // xxxT: immediate applies to the top half
+                // H11: DSP immediates are plain 16-bit fields (objdump 225003ff =
+                // DL AND D0.10,D0.10,#0x7f); bits 0/2 are not GP T/MB modifiers.
+                let dsp_imm = tmpl_h11() && tp.ty == InsnType::Dsp;
+                let top = !dsp_imm && w & 1 != 0; // xxxT: immediate applies to the top half
                 if top { v <<= 16; }
                 // xxxMB/xxxMT (AND/OR/XOR, bit 2): the other half is all ones,
                 // e.g. ANDMB keeps the top 16 bits.
-                if matches!(major, 2 | 3 | 4) && (w >> 2) & 1 != 0 {
+                if !dsp_imm && matches!(major, 2 | 3 | 4) && (w >> 2) & 1 != 0 {
                     v |= if top { 0x0000_ffff } else { 0xffff_0000 };
                 }
                 if is_addr && dn & !0xf != 0 {
@@ -2708,6 +2743,14 @@ impl MetaCpu {
         let dsp_acc_dest = tp.ty == InsnType::Dsp && (16..20).contains(&dn) && tp.args & 0x10 != 0 && (w & 0x84) != 0;
         // Dual-unit DSP execution (bit4): the same op executes in the other
         // data unit with the same register numbers (DL/DLP forms).
+        // H11: dual-unit DSP immediate forms (e.g. DL AND D0.10,D0.10,#0x7f at
+        // 0xB008F590) apply the same immediate in the other unit too.
+        if tmpl_h11() && tp.ty == InsnType::Dsp && (w & 0x10) != 0 && imm && !cond && !is_addr && (du == U_D0 || du == U_D1) && major <= 4 && dn < 16 {
+            let other = if du == U_D0 { U_D1 } else { U_D0 };
+            let a2 = if o1z { 0 } else { self.rd(other, dn).unwrap_or(0) };
+            let r2 = match major { 0 => a2.wrapping_add(b), 1 => a2.wrapping_sub(b), 2 => a2 & b, 3 => a2 | b, _ => a2 ^ b };
+            let _ = self.wr(other, dn, r2);
+        }
         if tp.ty == InsnType::Dsp && (w & 0x10) != 0 && !imm && !cond && !o2r && !is_addr && (du == U_D0 || du == U_D1) {
             let other1 = du == U_D0;
             let other = if other1 { U_D1 } else { U_D0 };
@@ -2797,7 +2840,9 @@ impl MetaCpu {
         let n = tp.name;
         // ASL (arithmetic shift left) is bit-identical to LSL for integers.
         let is_left = n.starts_with("LSL") || n.starts_with("ASL");
-        let r = if is_left { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant ({})", n) };
+        let dsp_signed = tmpl_h11() && tp.ty == InsnType::Dsp && !imm;
+        let r = if dsp_signed { dsp_shift(n, a, self.rd(base, (w >> 9) & 31).unwrap() as i32) }
+            else if is_left { a << sh } else if n.starts_with("LSR") { a >> sh } else if n.starts_with("ASR") { ((a as i32) >> sh) as u32 } else { bail!("shift variant ({})", n) };
         if (w >> 27) & 1 != 0 { // ASSUME: bit 27 = S (flags) like the ALU
             // C = last bit shifted out (unchanged for a zero shift). The TBI timer
             // routine (0x80022560: LSRS D1Ar5,D1Ar5,#1 ; MOVCS TXTIMERI,...) depends
@@ -2810,7 +2855,8 @@ impl MetaCpu {
             let other = pair_unit(base);
             let a2 = self.rd(other, (w >> 14) & 31).unwrap_or(0);
             let sh2 = if imm { sh } else { self.rd(other, (w >> 9) & 31).unwrap_or(0) & 31 };
-            let r2 = if is_left { a2 << sh2 } else if n.starts_with("LSR") { a2 >> sh2 } else { ((a2 as i32) >> sh2) as u32 };
+            let r2 = if dsp_signed { dsp_shift(n, a2, self.rd(other, (w >> 9) & 31).unwrap_or(0) as i32) }
+                else if is_left { a2 << sh2 } else if n.starts_with("LSR") { a2 >> sh2 } else { ((a2 as i32) >> sh2) as u32 };
             let _ = self.wr(other, (w >> 19) & 31, r2);
         }
         match self.wr(du, (w >> 19) & 31, r) { Ok(Some(t)) => Ok(Flow::Jump(t)), Ok(None) => Ok(Flow::Next), Err(e) => bail!("{}", e) }
@@ -2914,6 +2960,7 @@ impl MetaCpu {
     /// then XFRD/SETD drain). us/ud select the base post-increment by the
     /// offset register on each side (binutils print_xfr field layout).
     fn exec_xfr(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        if tmpl_h11() { return self.exec_xfr_h11(w, tp); }
         let size = if tp.name.starts_with("XFRL") { 8 } else { 4 };
         let src_unit = short_unit(w >> 2);
         let src_base_no = (w >> 19) & 31;
@@ -2934,6 +2981,40 @@ impl MetaCpu {
         self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
         if us { let _ = self.wr(src_unit, src_base_no, src_addr); }
         if ud { let _ = self.wr(dst_unit, dst_base_no, dst_base.wrapping_add(dst_off)); }
+        Ok(Flow::Next)
+    }
+
+    /// H11 XFR: block transfer repeated TXRPT+1 times (MOV TXRPT,#n; XFRD at
+    /// 0xB008F6B4 gathers 32 subband samples). Each step stores the oldest RD
+    /// result to [dst] and queues a load from [src]; with us/ud the base is
+    /// post-modified by the offset register (same as GET/SET [Ab+Ao++]).
+    fn exec_xfr_h11(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
+        let size = if tp.name.starts_with("XFRL") { 8 } else { 4 };
+        let src_unit = short_unit(w >> 2);
+        let src_base_no = (w >> 19) & 31;
+        let src_off_no = (w >> 14) & 31;
+        let dst_unit = short_unit(w);
+        let dst_base_no = (w >> 9) & 31;
+        let dst_off_no = (w >> 4) & 31;
+        let us = (w >> 27) & 1 != 0;
+        let ud = (w >> 26) & 1 != 0;
+        let n = self.active_regs_ref().ct[3].wrapping_add(1).min(0x10000);
+        for _ in 0..n {
+            let src_base = self.rd(src_unit, src_base_no).unwrap_or(0);
+            let src_off = self.rd(src_unit, src_off_no).unwrap_or(0);
+            let dst_base = self.rd(dst_unit, dst_base_no).unwrap_or(0);
+            let dst_off = self.rd(dst_unit, dst_off_no).unwrap_or(0);
+            let (dst_addr, src_addr) = if std::env::var_os("METAEMU_XFR_PRE").is_some() {
+                (dst_base.wrapping_add(dst_off), src_base.wrapping_add(src_off))
+            } else { (dst_base, src_base) };
+            let (lo, hi) = self.active_regs_ref().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+            if let Err(e) = self.st(dst_addr, size, lo, hi) { bail!("{}", e) }
+            let (lo2, hi2) = match self.ld(src_addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
+            self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
+            if us { let nb = self.modwrap(src_unit, src_base, src_base.wrapping_add(src_off)); let _ = self.wr(src_unit, src_base_no, nb); }
+            if ud { let nb = self.modwrap(dst_unit, dst_base, dst_base.wrapping_add(dst_off)); let _ = self.wr(dst_unit, dst_base_no, nb); }
+        }
+        self.active_regs().ct[3] = 0;
         Ok(Flow::Next)
     }
 
@@ -3121,6 +3202,18 @@ impl MetaCpu {
         std::fs::rename(&tmp, path)?;
         Ok(true)
     }
+}
+
+/// H11 DSP shift with a signed register amount: a negative amount shifts the
+/// other way (dequantiser exponent at 0xB009095C: ASL D0.12,D0.13,D0Ar6 with
+/// D0Ar6 < 0). Amounts >= 32 give 0 (or the sign for arithmetic right).
+fn dsp_shift(name: &str, a: u32, amt: i32) -> u32 {
+    let left = name.starts_with("LSL") || name.starts_with("ASL");
+    let arith = name.starts_with("AS");
+    let (left, n) = if amt < 0 { (!left, (-amt) as u32) } else { (left, amt as u32) };
+    if left { if n >= 32 { 0 } else { a << n } }
+    else if arith { ((a as i32) >> n.min(31)) as u32 }
+    else if n >= 32 { 0 } else { a >> n }
 }
 
 fn tmpl_h11() -> bool {
