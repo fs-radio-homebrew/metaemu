@@ -201,15 +201,37 @@ Prossimo passo mirato: catturare gli **scalefactor** del frame 5 (e 6) per
 confermare se è lì che nasce l'amplificazione, e ispezionare perché il frame 0
 (Xing) esce non-muto.
 
+### → Diagnosi del blow-up al frame 5 grana B: desync dell'Huffman
+
+Analisi delle distribuzioni `spect.10` (f5A, ~3×) vs `spect.11` (f5B, ~88×):
+
+- f5A: valori concentrati 2^7–2^11 (128–2048), 164 zeri; max 23170.
+- f5B: **1024 valori tutti non-zero**, spread 2^7–**2^18**; 605 valori ≥4096;
+  **175 valori ≥ 65536**; max 330277.
+- Dove entrambi sono grandi, f5B/f5A ≈ **1** (nessuna amplificazione uniforme) →
+  non è uno scalefactor che scala tutto; è l'**iniezione di valori-q-spazzatura**.
+- Reference f5 q: rms 1,22, max q^(4/3)≈22 → valori ≤ ~2^13 attesi; la coda ≥
+  2^16/2^18 è impossibile con q di riferimento. Il reference resta piccolo per
+  TUTTI i frame (max ~278 a f48), quindi il blow-up è un bug reale.
+
+→ **Root cause più probabile: desync del bit-reader Huffman alla grana B del
+frame 5** (coda densa di q enormi). Sospetti successivi: gestione
+linbits/overflow, offset del bitstream tra frame/grana, puntatore che deriva
+(il frame 0 non-muto a parte è coerente con una lettura dagli offset sbagliati).
+Per confermare: confrontare il **q grezzo dell'Huffman** del frame 5 contro
+`/tmp/ref/tq.npy` e controllare l'allineamento bit per bit del frame 5.
+
 ### Prossimi passi
 
 - **Determinismo: risolto** — confronti cross-run validi allo stesso `-m`.
   Resta la trappola `0x` (vedi sopra): lunghezza sempre senza prefisso `0x`.
 - **Localizzato: l'uscita dequant è la fonte** (`b0090870`/front-end), non M/S,
   con **evento trigger al frame 5 grana B** (×88→×584) + frame 0 non-muto.
-  Ora: catturare gli scalefactor del frame 5 per trovare il root cause
-  dell'amplificazione, e verificare perché il frame 0 (che il reference fa
-  muto) esce non-muto.
+  Diagnosi: **desync del bit-reader Huffman** al frame 5 grana B (coda di q
+  spazzatura ≥2^16). Ora: confrontare il q grezzo Huffman del frame 5 contro
+  `/tmp/ref/tq.npy` e verificare l'allineamento bit del frame 5 per confermare
+  e trovare il punto esatto (linbits/overflow, offset frame/grana);
+  cautamente il frame 0 non-muto (Xing) sulla stessa lettura.  
 - Problemi noti a parte: le letture USB si fermano a ~64 settori (riproduzione
   di ~0,4–1,3 s); slot 0x160 è un pass-through (manca il resampling
   44,1→48 kHz).
