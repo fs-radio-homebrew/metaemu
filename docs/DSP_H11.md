@@ -554,3 +554,22 @@ timeout di attesa); la mailbox è letta in polling (`0xB043821C(mb,0,8)`).
 Non è un timer emulato che non scade: il deadlock dipende da ordine/ritmo
 degli eventi (prossimo: chi genera la raffica 0x108/0x104/0x103 su T0 e se
 sull'hardware reale il task stream non resta mai saturo).
+
+### Punto 2 (ritmo parser) e punto 1 (origine eventi) — esito
+
+- Ritmo corretto: il task stream legge 2048 B per buffer (4 buffer a
+  rotazione `0xB05C4230..5A30`), 1 buffer ≈ 120 000 tick ≈ 128 ms a 128 kbps;
+  latenza RPC T2→T0 ~2 000 insn (non limita). Il sistema è quasi sempre idle.
+- Squilibrio mailbox: il task stream legge la mailbox solo nel punto
+  `0xB03E0D28` → `0xB03DFBA0` (1 messaggio per ciclo buffer), mentre ogni
+  ciclo arrivano 2 messaggi (eventi 0x104 → cmd 0xA, 0x103 → cmd 9; 0x108
+  ignorato) → +1 per ciclo, pool 16 → deadlock dopo ~16 cicli (~2 s).
+- Origine eventi (T0): macchina a stati dell'uscita audio (`0xB009F584`,
+  obj `[GbP+0x1491C]`, stessa zona della pompa `0x1C790`) pubblica
+  `0x100|stato` via broadcast `0xB009A1B4` (src 0x1A) → listener
+  forwarder `0xB009A2A4` → pompa `0xB009A308` → RPC 0x1B a T2. A ogni ciclo
+  buffer: 0x108, poi 0x104 e 0x103 a ~900 insn di distanza, cioè l'uscita
+  passa per lo stato 4 e torna a 3. Insieme alla printf "After waiting
+  approx…" a ogni ciclo, indica che l'uscita audio emulata si svuota/ferma a
+  ogni buffer: da verificare il modello di fine DMA/uscita (e il resampler
+  0x160 passthrough 44,1→48 kHz).
