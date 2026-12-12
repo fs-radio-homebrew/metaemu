@@ -222,7 +222,10 @@ impl MetaCpu {
             // METAEMU_DSPKIP_EXCLUDE=<pc,pc,...> runs the listed kernels
             // for real (template-execution bring-up).
             Kind::DspSkip => {
-                if env_on!("METAEMU_NO_DSP_SKIP") { return None; }
+                // With the H11 template model the kernels run for real, so
+                // skipping is off by default (it would zero the PCM).
+                // METAEMU_DSP_SKIP=1 forces the skip; METAEMU_NO_DSP_SKIP kept.
+                if env_on!("METAEMU_NO_DSP_SKIP") || (crate::cpu::tmpl_h11() && !env_on!("METAEMU_DSP_SKIP")) { return None; }
                 Out { d0: Some(0), d1: None, writes: vec![], cycles: 200 }
             }
             // BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num, BN_ULONG w)

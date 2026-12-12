@@ -409,6 +409,11 @@ fn run_flash(
     let mut cpu = metaemu_core::create_cpu_from_flash_lle(flash_str, None)?;
     println!("Flash boot: CPU initialized (LLE)");
     let mut audio_sink = audio_open(&cpu, audio_sink_path(audio_wav.as_ref()));
+    // METAEMU_WIFI=1: connect the sd8782 to the user-mode network (as --wifi
+    // does for run-flash-rom and metaemu-ui).
+    if std::env::var_os("METAEMU_WIFI").is_some() {
+        metaemu_netbridge::attach_wifi(&cpu, metaemu_netbridge::NetConfig { forwards: Vec::new(), verbose: false })?;
+    }
 
     for bp in breakpoints {
         cpu.add_breakpoint(bp);

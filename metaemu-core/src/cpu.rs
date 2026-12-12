@@ -3356,9 +3356,12 @@ fn dsp_shift(name: &str, a: u32, amt: i32) -> u32 {
     else if n >= 32 { 0 } else { a >> n }
 }
 
-fn tmpl_h11() -> bool {
+pub(crate) fn tmpl_h11() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("METAEMU_TMPL").map(|v| v == "h11").unwrap_or(false))
+    // H11 template model is the default: verified bit-exact on the whole 0037
+    // MP3 decoder (Huffman..synthesis vs minimp3). METAEMU_TMPL=h9 (or any
+    // other value) selects the old model.
+    *V.get_or_init(|| std::env::var("METAEMU_TMPL").map(|v| v == "h11").unwrap_or(true))
 }
 fn trace_tmpl() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
