@@ -541,3 +541,16 @@ velocità relativa thread) o un altro modello mancante.
   mailbox raramente perché è quasi sempre in attesa di un buffer di stream
   (read-ahead saturo, liberato dal parser ogni ~4,4 M). Prossimo: seguire il
   loop di `0xB03E0344` per capire quando controlla la mailbox.
+
+### Ipotesi "timeout non scaduto" (esclusa)
+
+Le tre attese del ciclo T2 sono tutte infinite nel firmware:
+- task stream: `0xB03E5310` → `0xB04381C4([obj+8], -1)` (unico chiamante
+  `0xB03E55B4`, che prima fa solo un seek 64 bit `0xB03E4BE8`);
+- parser: `0x80031FF8(0xB006A550, -1)` (210/210 chiamate con D0Ar2=-1);
+- listener eventi: pool mailbox con timeout -1.
+`0x1F4` in `0xB03DF93C` è un argomento del metodo di lettura stream (non un
+timeout di attesa); la mailbox è letta in polling (`0xB043821C(mb,0,8)`).
+Non è un timer emulato che non scade: il deadlock dipende da ordine/ritmo
+degli eventi (prossimo: chi genera la raffica 0x108/0x104/0x103 su T0 e se
+sull'hardware reale il task stream non resta mai saturo).
