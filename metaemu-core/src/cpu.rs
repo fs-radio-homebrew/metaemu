@@ -938,6 +938,36 @@ impl MetaCpu {
             return Ok(StopReason::Halt);
         }
         let pc = self.threads[t].regs.pc;
+        // METAEMU_PCSAMPLE=from:every (decimal insns): sample (thread, pc) every
+        // `every` instructions after `from`; print the top 20 every 20M insns.
+        {
+            static CFG: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
+            if let Some((from, every)) = *CFG.get_or_init(|| std::env::var("METAEMU_PCSAMPLE").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.split(':').next()?.parse().ok()?)) })) {
+                let win: u64 = std::env::var("METAEMU_PCSAMPLE").ok().and_then(|v| v.split(':').nth(2).and_then(|x| x.parse().ok())).unwrap_or(20_000_000);
+                let ic = self.instruction_count;
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                static NEXTP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                use std::sync::atomic::Ordering::Relaxed;
+                if ic >= from && ic >= NEXT.load(Relaxed) {
+                    NEXT.store(ic + every, Relaxed);
+                    static H: std::sync::Mutex<Option<HashMap<(usize, u32), u64>>> = std::sync::Mutex::new(None);
+                    let mut g = H.lock().unwrap();
+                    let h = g.get_or_insert_with(HashMap::new);
+                    *h.entry((t, pc)).or_insert(0) += 1;
+                    if ic >= NEXTP.load(Relaxed) {
+                        NEXTP.store(ic + win, Relaxed);
+                        let mut v: Vec<_> = h.iter().map(|(k, c)| (*c, *k)).collect();
+                        v.sort_unstable_by(|a, b| b.cmp(a));
+                        eprintln!("[PCSAMPLE] insn {} top:", ic);
+                        for (i, th) in self.threads.iter().enumerate() {
+                            eprintln!("[PCSAMPLE]   thread T{} running={} halted={} pc={:08x} rtp={:08x} txmaski={:08x} txstat={:08x?} timeri={} timer={} waiting={} wait_i={} istat={} idle_us={}", i, th.running, th.halted, th.regs.pc, th.regs.d1[4], th.regs.tr[3], &th.regs.tr[..4], th.regs.ct[13] as i32, th.regs.ct[4] as i32, th.regs.waiting, th.regs.wait_i, th.regs.istat, self.idle_us);
+                        }
+                        for (c, (th, p)) in v.iter().take(20) { eprintln!("[PCSAMPLE]   T{} {:08x} {}", th, p, c); }
+                        h.clear();
+                    }
+                }
+            }
+        }
         // Execute any custom fix hooks registered at this PC.
         if let Some(mut hook) = self.fix_hooks.remove(&pc) {
             hook(self);
@@ -1253,7 +1283,7 @@ impl MetaCpu {
                     };
                     let addr = match off { Some(o) => self.rd32(base.wrapping_add(o)), None => base };
                     let path = if nmax > 1 { format!("{}.{}", pfx, k) } else { pfx.clone() };
-                    let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\naddr={:08x}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1], addr);
+                    let regs = format!("d0={:08x?}\nd1={:08x?}\na0={:08x?}\na1={:08x?}\nacc={:x?}\ntxmode={:08x}\naddr={:08x}\ninsn={}\nthread={}\ntxtimer={}\nidle_us={}\n", r.d0, r.d1, r.a0, r.a1, r.acc, r.ct[1], addr, self.instruction_count, self.active_thread, self.threads[0].regs.ct[4] as i32, self.idle_us);
                     let ret = r.d1[4];
                     let _ = std::fs::write(format!("{}.regs", path), regs);
                     dump(self, addr, *l, format!("{}.in", path));
@@ -1275,7 +1305,7 @@ impl MetaCpu {
         // METAEMU_TRACE_S160=1: log ROM slot 0x160 calls (args + first src/dst words).
         if pc == 0x8000_215C && env_on!("METAEMU_TRACE_S160") {
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400 {
+            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < std::env::var("METAEMU_TRACE_S160_N").ok().and_then(|v| v.parse().ok()).unwrap_or(400) {
                 let r = self.active_regs_ref();
                 let a = [r.d1[3], r.d0[3], r.d1[2], r.d0[2], r.d1[1], r.d0[1]];
                 let ret = r.d1[4];
@@ -1690,6 +1720,26 @@ impl MetaCpu {
             if trace { eprintln!("[ITC]   no handler for op {} on T{}", op, t); }
             return Ok((0, 0xFFFF_FFFF));
         }
+        // The target handler runs at the target's interrupt level. If the
+        // target is not interruptible right now (kick trigger masked in
+        // TXMASKI = inside a critical section, or already running an ISR
+        // outside the TBI wait), answer "not serviced" (0, -1): the kernel
+        // write path (0x80034340) waits and retries. Running the handler
+        // anyway raced with the target's own queue updates: on 0037 a T0
+        // message delivered while T2 sat masked in its write-retry loop was
+        // lost, T0 kept the log channel 0x1F semaphore forever and every
+        // task that logged afterwards froze (MP3 playback stopped after
+        // ~2.7 s). EXPERIMENTAL, opt-in with METAEMU_ITC_DEFER=1: with it the
+        // playback currently does not start (the refused write is not retried).
+        {
+            let r = &self.threads[t].regs;
+            let busy = r.tr[3] & 2 == 0 || (r.istat && !r.waiting);
+            if busy && env_on!("METAEMU_ITC_DEFER") {
+                if trace { eprintln!("[ITC]   target T{} not interruptible (txmaski={:08x} istat={} waiting={}) -> retry", t, r.tr[3], r.istat, r.waiting); }
+                return Ok((0, 0xFFFF_FFFF));
+            }
+        }
+        if trace { let r = &self.threads[t].regs; eprintln!("[ITC]   target T{} state: pc={:08x} istat={} waiting={} txmaski={:08x} txstati={:08x}", t, r.pc, r.istat, r.waiting, r.tr[3], r.tr[2]); }
         let res = self.guest_call(t, hfn, a)?;
         if trace { eprintln!("[ITC]   T{} handler {:08x} -> {:08x} {:08x}", t, hfn, res.0, res.1); }
         self.itc_notify(t);

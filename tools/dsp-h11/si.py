@@ -11,7 +11,7 @@ class B:
         for _ in range(n): v=(v<<1)|((s.b[s.p>>3]>>(7-(s.p&7)))&1); s.p+=1
         return v
 out=[]
-while i+4<len(d) and len(out)<80:
+while i+4<len(d) and len(out)<int(sys.argv[2]) if len(sys.argv)>2 else 80:
     h=d[i:i+4]
     if h[0]!=0xff or (h[1]&0xe0)!=0xe0: i+=1; continue
     br=BR[h[2]>>4]; sr=SR[(h[2]>>2)&3]; pad=(h[2]>>1)&1; mode=h[3]>>6

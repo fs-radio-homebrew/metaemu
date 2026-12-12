@@ -217,10 +217,20 @@ impl FsbEngine {
         };
         let mut irq = self.irq.lock().unwrap();
         let n = mdc_irq(ch as u32);
+        if (ch == 5 || ch == 6) && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+            eprintln!("[FSB56] ch{} LIST DONE chan_irq={} desc_irq={} enabled={} status={:#x}", ch, chan_irq, desc_irq, irq.is_enabled(n), self.chans[ch as usize].status);
+        }
         if chan_irq || desc_irq {
             // Line stays asserted until the firmware clears the MDC status
             // (dma_chan_clear_irq W1C on +0x0C); edge-configured lines latch.
-            if irq.is_enabled(n) {
+            // Assert regardless of the enable mask: the controller masks at
+            // delivery and latches edges, like the hardware status bit. Our
+            // lists complete synchronously inside the MMIO write that starts
+            // them, so a line enabled just after the start (or masked in a
+            // critical section) used to lose the completion forever: the 0037
+            // S/PDIF pump (MDC ch5/ch6) then stalled the decode thread after
+            // ~35 lists. METAEMU_MDC_IRQ_GATE restores the old gating.
+            if std::env::var_os("METAEMU_MDC_IRQ_GATE").is_none() || irq.is_enabled(n) {
                 self.chans[ch as usize].irq_line = true;
                 irq.set_level(n, true);
             }
@@ -324,6 +334,9 @@ impl Peripheral for FsbEngine {
             0x08 => c.config = val,
             0x0C => {
                 c.status &= !val; // write-1-to-clear (dma_chan_clear_irq)
+                if (ch == 5 || ch == 6) && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+                    eprintln!("[FSB56] ch{} W1C {:#x} -> status={:#x} line={}", ch, val, c.status, c.irq_line);
+                }
                 if c.irq_line && (c.status & 0x30_0000 == 0 || (c.status & 0x2 == 0 && c.rxq.is_empty())) {
                     c.irq_line = false;
                     self.irq.lock().unwrap().set_level(mdc_irq(ch as u32), false);
@@ -334,6 +347,9 @@ impl Peripheral for FsbEngine {
         if off == 0x04 {
             let c = &mut self.chans[ch];
             if val & 0x8_0000 != 0 { c.status = 0; c.list_pending = false; } // reset
+            if (ch == 5 || ch == 6) && val & 0x4_0000 != 0 && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+                eprintln!("[FSB56] ch{} list-start req ctrl={:#x} status={:#x} pending={} -> {}", ch, val, c.status, c.list_pending, if !c.list_pending && c.status & 0x20_0000 == 0 { "START" } else { "IGNORED" });
+            }
             if val & 0x4_0000 != 0 && !c.list_pending && c.status & 0x20_0000 == 0 {
                 c.status = 0;
                 c.list_pending = true;

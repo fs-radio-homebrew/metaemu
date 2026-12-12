@@ -90,7 +90,7 @@ fn emu_loop(sh: Arc<EmuShared>) {
                                 StopReason::Breakpoint => println!("Breakpoint at {:08X}", pc),
                                 StopReason::Halt => println!("CPU halted"),
                                 StopReason::Exception(e) => println!("Exception: {:?}", e),
-                                StopReason::InvalidInstruction(i) => println!("Invalid instruction {:08X} at {:08X}", i, pc),
+                                StopReason::InvalidInstruction(i) => println!("Invalid instruction {:08X} at {:08X} (T{}) fault={:?} insn={}", i, pc, st.cpu.active_thread, st.cpu.last_fault, st.cpu.instruction_count),
                                 _ => {}
                             }
                             break;
@@ -512,7 +512,7 @@ impl EmulatorApp {
                 StopReason::SingleStep => {}
                 StopReason::Halt => println!("CPU halted"),
                 StopReason::Exception(e) => println!("Exception: {:?}", e),
-                StopReason::InvalidInstruction(instr) => println!("Invalid instruction {:08X}", instr),
+                StopReason::InvalidInstruction(instr) => println!("Invalid instruction {:08X} (T{}) fault={:?} insn={}", instr, st.cpu.active_thread, st.cpu.last_fault, st.cpu.instruction_count),
                 _ => {}
             }
         }
