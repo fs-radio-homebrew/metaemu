@@ -120,6 +120,10 @@ pub struct Memory {
     /// lazily: `add_region` may be called while the caller holds the
     /// peripheral's lock (loader), so it must not lock it again.
     master_candidates: Vec<Arc<Mutex<dyn Peripheral>>>,
+    /// Emulated time (us), refreshed by the CPU; paces audio-out DMA lists.
+    pub now_us: u64,
+    /// Audio-out MDC lists whose completion is deferred to (due_us, ch, irq).
+    deferred_lists: Vec<(u64, Arc<Mutex<dyn Peripheral>>, u8, bool)>,
 }
 
 /// Watches 32-bit writes to `addr`; `level` is `(val & mask) != 0` of the last
@@ -143,6 +147,8 @@ impl Clone for Memory {
             audio_path: self.audio_path.clone(),
             masters: self.masters.clone(),
             master_candidates: self.master_candidates.clone(),
+            now_us: self.now_us,
+            deferred_lists: self.deferred_lists.clone(),
         }
     }
 }
@@ -175,7 +181,26 @@ impl Memory {
             audio_path: path,
             masters: Vec::new(),
             master_candidates: Vec::new(),
+            now_us: 0,
+            deferred_lists: Vec::new(),
         }
+    }
+
+    /// Complete deferred audio-out DMA lists whose time has come.
+    pub fn poll_deferred_dma(&mut self) {
+        if self.deferred_lists.is_empty() { return; }
+        let now = self.now_us;
+        let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_lists).into_iter().partition(|d| d.0 <= now);
+        self.deferred_lists = keep;
+        for (d, p, ch, irq) in due {
+            if std::env::var_os("METAEMU_TRACE_DMA_DEFER").is_some() { eprintln!("[DMA-DEFER] ch{} done at {} (due {})", ch, now, d); }
+            p.lock().unwrap().dma_list_done(ch, irq);
+        }
+    }
+
+    /// Microseconds until the earliest deferred DMA completion (idle skip).
+    pub fn next_deferred_dma_us(&self) -> Option<u64> {
+        self.deferred_lists.iter().map(|d| d.0.saturating_sub(self.now_us).max(1)).min()
     }
 
     /// Register a GPIO/LED write watcher; returns its index in `led_watches`.
@@ -637,6 +662,7 @@ impl Memory {
     fn run_dma_list(&mut self, p: &Arc<Mutex<dyn Peripheral>>, ch: u8, first: u32) {
         let mut node = first;
         let mut irq = false;
+        let mut audio_bytes: u64 = 0;
         for _ in 0..1024 {
             let w = |m: &Self, i: u32| m.read32(node.wrapping_add(i * 4)).unwrap_or(0);
             let (ctl, cnt, periph, flags, mem, next) = (w(self, 0), w(self, 1), w(self, 2), w(self, 3), w(self, 6), w(self, 7));
@@ -650,6 +676,7 @@ impl Memory {
             // bits 8..31, flag byte (validity/channel-status/block start) in
             // bits 0..7. The same buffers go to 0x6400 as well: capture one.
             if to_periph && periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
+            if to_periph && matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) { audio_bytes += len as u64; }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
             if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
@@ -657,6 +684,20 @@ impl Memory {
             let n = next & 0x03FF_FFFF;
             if n == 0 { break; }
             node = (node & 0xFC00_0000) | n;
+        }
+        // Audio-out lists (FSB S/PDIF framer, 0x5c00/0x6400) drain at the
+        // sample rate on hardware: 8 bytes per stereo frame (two 32-bit
+        // S/PDIF words). Completing them instantly empties the firmware's
+        // output channel every buffer cycle (0037: extra 0x103 events to the
+        // T2 stream task -> mailbox exhaustion -> deadlock after ~2 s).
+        // Opt-in (METAEMU_DMA_PACE=1): did not change the 0037 freeze.
+        if audio_bytes > 0 && std::env::var_os("METAEMU_DMA_PACE").is_some() {
+            static RATE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            let rate = *RATE.get_or_init(|| std::env::var("METAEMU_SPDIF_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(44100));
+            let us = audio_bytes / 8 * 1_000_000 / rate.max(1);
+            if std::env::var_os("METAEMU_TRACE_DMA_DEFER").is_some() { eprintln!("[DMA-DEFER] ch{} {} B -> {} us (now {}) irq={}", ch, audio_bytes, us, self.now_us, irq); }
+            self.deferred_lists.push((self.now_us + us.max(1), p.clone(), ch, irq));
+            return;
         }
         p.lock().unwrap().dma_list_done(ch, irq);
     }

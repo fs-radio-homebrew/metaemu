@@ -902,6 +902,7 @@ impl MetaCpu {
     pub fn step(&mut self) -> Result<StopReason> {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
         if self.instruction_count & 0x3FF == 0 { self.memory.poll_masters(); }
+        if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
         if let Some(p) = self.pinned {
             self.active_thread = p;
         } else {
@@ -1544,7 +1545,7 @@ impl MetaCpu {
                 v.push((r.ct[4] as i32).unsigned_abs() as u64);
             }
             v
-        }).min();
+        }).chain(self.memory.next_deferred_dma_us()).min();
         if let Some(us) = next {
             self.advance_timers(us as u32);
             self.idle_us += us;

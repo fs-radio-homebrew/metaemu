@@ -586,3 +586,21 @@ successivo: a ogni ciclo buffer il canale è già vuoto quando arriva il nuovo
 messaggio. Da identificare il canale (modulo log 0x30, submit `0x1F4CC`,
 contatore `[chan+0]` incrementato in `0x1F54C`) e chi lo svuota (probabile
 completamento DMA/USB troppo rapido o non sincronizzato nell'emulatore).
+
+### Canale 0xB0270598 = coda uscita S/PDIF; pacing DMA (esito negativo)
+
+- Il canale degli eventi 0x103/0x104 è la coda messaggi della pompa S/PDIF
+  (`0xB0270598`, callback `0xB009C804`); `[chan+0]` = messaggi pendenti,
+  incrementato in `0x1F54C` (submit), decrementato in `0x1F310` dall'ISR MDC
+  (`0xB009AA24`/`0xB009AB20`, stato canale `0x02001004+ch*32`, bit 0x20 →
+  stacca i descrittori completati).
+- In emulazione le liste MDC terminavano istantaneamente (`run_dma_list`).
+  `METAEMU_DMA_PACE=1` (opzionale) completa le liste verso FSB 0x5C00/0x6400
+  dopo la durata audio (8 B/frame, `METAEMU_SPDIF_RATE`, default 44100;
+  scadenza inclusa nell'idle skip; traccia `METAEMU_TRACE_DMA_DEFER`).
+  Funziona (9072 B → 25,7 ms) ma eventi (12×0x103, 11×0x104) e punto di
+  blocco restano identici: non è la velocità del DMA.
+- Osservazione: per ogni ciclo buffer (~128 ms) il decoder accoda 4 messaggi
+  PCM in blocco; il parser invia a T0 un frame MP3 (~418 B) per RPC 0x02
+  ogni ~0,9 M insn (≈ 26 ms = durata di un frame). La catena è ritmata frame
+  per frame senza margine, quindi la coda d'uscita si svuota a ogni ciclo.
