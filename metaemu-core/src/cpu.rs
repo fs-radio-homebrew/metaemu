@@ -1879,7 +1879,6 @@ impl MetaCpu {
             if th.running && !th.halted { self.active_thread = o; return; }
         }
         if self.slice_left > 0 { self.slice_left -= 1; return; }
-        self.slice_left = self.timeslice;
         // EXPERIMENTAL: kick-first arbitration. The full hardware priority
         // (kick, external triggers, TXPOLL bitmap) is still being verified.
         // META hardware threads issue concurrently, so a sticky background
@@ -1899,13 +1898,20 @@ impl MetaCpu {
             // core after T2's channel-setup kick, T2 never resumes).
             let wake = if t.regs.waiting && t.regs.istat { ik } else { bg || ik };
             t.running && !t.halted && wake
-        }) { self.active_thread = n as u8; return; } }
+        }) { self.active_thread = n as u8; self.slice_left = self.slice_for(n); return; } }
         for i in 1..=NUM_HW_THREADS {
             let n = (self.active_thread as usize + i) % NUM_HW_THREADS;
-            if self.threads[n].running && !self.threads[n].halted { self.active_thread = n as u8; return; }
+            if self.threads[n].running && !self.threads[n].halted { self.active_thread = n as u8; self.slice_left = self.slice_for(n); return; }
         }
     }
 
+    /// Per-thread time slice: METAEMU_SLICE=t0,t1,t2,t3 (instructions),
+    /// default `timeslice` (64) for every thread.
+    fn slice_for(&self, n: usize) -> u32 {
+        static S: std::sync::OnceLock<Option<Vec<u32>>> = std::sync::OnceLock::new();
+        S.get_or_init(|| std::env::var("METAEMU_SLICE").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()))
+            .as_ref().and_then(|v| v.get(n).copied()).unwrap_or(self.timeslice)
+    }
     fn exec(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
         // DSP-pipe versions of the plain GP ALU ops (binutils "DL" prefix,
         // e.g. DL MOV D0.5,D0Re0 = 0x00280114): same encoding fields and

@@ -526,3 +526,18 @@ Stato a 200 M (stack del parser via `METAEMU_KDUMP=pc:SP:len:...`):
 Innesco: raffica di eventi 0x1B (0x108/0x104/0x103) mentre stream/parser
 sono in ritardo. Da verificare se è timing (quota CPU di T2 nel round-robin,
 velocità relativa thread) o un altro modello mancante.
+
+### Verifiche quota CPU / pool (esito)
+
+- `METAEMU_SLICE=t0,t1,t2,t3` (slice per thread, default 64): T2 favorito
+  (64,64,256,64) → 228 frame, stop ~250 M; T0 favorito (256,64,64,64) → 240
+  frame, stop ~280 M; uguale → 162 frame, 272 M. La quota sposta il punto di
+  rottura ma non elimina il blocco.
+- Pool `0xB006A550` = **1 solo elemento** riciclato in lockstep (server RPC
+  libera ogni ~0,9 M, parser rialloca): nessuna perdita, ma se il server RPC
+  si blocca il parser non lo riavrà mai.
+- Eventi verso il listener: ~1 ogni 1,5 M insn (27 put in mailbox fino a
+  174 M). Pool mailbox 16 → il task stream ne ha consumati ≤11: legge la
+  mailbox raramente perché è quasi sempre in attesa di un buffer di stream
+  (read-ahead saturo, liberato dal parser ogni ~4,4 M). Prossimo: seguire il
+  loop di `0xB03E0344` per capire quando controlla la mailbox.
