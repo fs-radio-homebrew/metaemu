@@ -453,3 +453,24 @@ Cosa si aspetta il kernel su un rifiuto dello slot 0x280:
   riceve via kick di background (`TXMASK` bit1) con `TXMASKI=0`: la coda verso
   T2 non si svuota. Prossimo passo: individuare la vera sezione critica di T2
   (LOCK / maschera di background) o modellare la consegna come la ROM.
+
+### Sessione scheduler/LOCK/ITC (stato)
+
+- **Causa a monte del freeze**: lo scheduler "kick-first" sceglieva sempre il
+  primo thread con kick di background pendente; il bit di T0 resta settato
+  mentre decodifica, quindi T2 restava affamato ~14 M insn a metà di uno
+  scambio ITC (pc `0x80034378`, TXMASKI=0 solo perché fermo in sezione
+  critica). Ora round-robin di default (`METAEMU_SCHED_KICKFIRST=1` per il
+  vecchio comportamento).
+- Con thread davvero interlacciati serviva `LOCK1/LOCK2/LOCK0` (prima NOP):
+  implementato lock hardware globale (LOCK2 esclusivo, `METAEMU_NO_HWLOCK`).
+- Consegna ITC rinviata FIFO quando il destinatario è in sezione critica
+  (TXMASKI bit1 = 0 o in ISR fuori dalla TBI wait) ora di default
+  (`METAEMU_ITC_NO_DEFER`); senza, l'handler girava a metà delle
+  manipolazioni di lista del destinatario (lista timeout circolare a
+  `0x800219e0`).
+- Risultato: decode fino a ~199 M (prima 180 M), ma resta una RPC T0→T2 persa
+  (richiesta op6 chiave 0x81000 @174,152 M: T2 la riceve e fa l'ack, la
+  risposta op6 0x81001 non arriva mai; 109 richieste / 108 risposte) → stesso
+  semaforo di log bloccato più tardi. Da indagare: il servizio su T2 che
+  gestisce quella richiesta (len 0x1B).

@@ -271,6 +271,8 @@ pub struct MetaCpu {
     /// ITC deliveries postponed until the target is interruptible: (target, handler, args).
     itc_deferred: std::collections::VecDeque<(usize, u32, [u32; 5])>,
     itc_delivering: bool,
+    /// META hardware lock (LOCK1 voluntary / LOCK2 exclusive): (owner thread, level).
+    pub hw_lock: Option<(u8, u8)>,
     pub rom_unimpl_seen: HashSet<(u32, u32)>,
     /// Hardware thread forced to run during a nested guest call (HLE).
     pub pinned: Option<u8>,
@@ -461,6 +463,7 @@ impl MetaCpu {
             itc_pending: Vec::new(),
             itc_deferred: std::collections::VecDeque::new(),
             itc_delivering: false,
+            hw_lock: None,
             rom_unimpl_seen: HashSet::new(),
             pinned: None,
             call_pending: Vec::new(),
@@ -1738,10 +1741,10 @@ impl MetaCpu {
         // log message delivered while T2 sat masked in its write-retry loop
         // was lost, T0 kept the log channel 0x1F semaphore forever and every
         // task that logged afterwards froze (MP3 playback stopped after
-        // ~2.7 s). Opt-in (METAEMU_ITC_DEFER=1): the interruptible test is
-        // still wrong for T2, which takes ITC through the *background* kick
-        // (TXMASK bit1) with TXMASKI=0, so its queue never drains.
-        if env_on!("METAEMU_ITC_DEFER") && (self.itc_deferred.iter().any(|d| d.0 == t) || !self.itc_interruptible(t)) {
+        // ~2.7 s). T2 only looked permanently masked because the old
+        // kick-first scheduler starved it inside that critical section.
+        // METAEMU_ITC_NO_DEFER restores immediate delivery.
+        if !env_on!("METAEMU_ITC_NO_DEFER") && (self.itc_deferred.iter().any(|d| d.0 == t) || !self.itc_interruptible(t)) {
             if trace { let r = &self.threads[t].regs; eprintln!("[ITC]   target T{} not interruptible (txmaski={:08x} istat={} waiting={}) -> deferred", t, r.tr[3], r.istat, r.waiting); }
             self.itc_deferred.push_back((t, hfn, a));
             return Ok((0, 0));
@@ -1855,6 +1858,9 @@ impl MetaCpu {
         let (kick, ring) = (self.rd32(ptbi + 4), self.rd32(ptbi + 8));
         if ring != 0 {
             let (head, mask, tail) = (self.rd32(ring + 4), self.rd32(ring + 8), self.rd32(ring + 12));
+            if head.wrapping_sub(tail) > mask && env_on!("METAEMU_ITC_TRACE") {
+                eprintln!("[ITC]   RING FULL T{} ring {:08x} head={:08x} tail={:08x} mask={:08x} -> notify record dropped", t, ring, head, tail, mask);
+            }
             if head.wrapping_sub(tail) <= mask {
                 let rec = ring + 0x10 + (head & mask & !15);
                 for k in 0..4 { self.wr32(rec + 4 * k, 0); }
@@ -1867,11 +1873,23 @@ impl MetaCpu {
     }
 
     fn schedule(&mut self) {
+        // LOCK2 (exclusive): only the owner issues instructions.
+        if let Some((o, 2)) = self.hw_lock {
+            let th = &self.threads[o as usize];
+            if th.running && !th.halted { self.active_thread = o; return; }
+        }
         if self.slice_left > 0 { self.slice_left -= 1; return; }
         self.slice_left = self.timeslice;
         // EXPERIMENTAL: kick-first arbitration. The full hardware priority
         // (kick, external triggers, TXPOLL bitmap) is still being verified.
-        if let Some(n) = (0..NUM_HW_THREADS).find(|&n| {
+        // META hardware threads issue concurrently, so a sticky background
+        // kick bit (T0 TXSTAT bit1 stays set while it decodes) must not let
+        // one thread win every slice: on 0037 it starved T2 for ~14M insns
+        // in the middle of an ITC exchange and froze MP3 playback. Plain
+        // round-robin is the default; METAEMU_SCHED_KICKFIRST=1 restores it.
+        static KF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let kickfirst = *KF.get_or_init(|| std::env::var_os("METAEMU_SCHED_KICKFIRST").is_some());
+        if kickfirst { if let Some(n) = (0..NUM_HW_THREADS).find(|&n| {
             let t = &self.threads[n];
             let bg = t.regs.tr[0] & t.regs.tr[1] & 2 != 0;
             let ik = t.regs.tr[2] & t.regs.tr[3] & 2 != 0;
@@ -1881,7 +1899,7 @@ impl MetaCpu {
             // core after T2's channel-setup kick, T2 never resumes).
             let wake = if t.regs.waiting && t.regs.istat { ik } else { bg || ik };
             t.running && !t.halted && wake
-        }) { self.active_thread = n as u8; return; }
+        }) { self.active_thread = n as u8; return; } }
         for i in 1..=NUM_HW_THREADS {
             let n = (self.active_thread as usize + i) % NUM_HW_THREADS;
             if self.threads[n].running && !self.threads[n].halted { self.active_thread = n as u8; return; }
@@ -1938,7 +1956,25 @@ impl MetaCpu {
             // Inter-thread locks: single-host emulation, nothing to arbitrate.
             // (The kernel also brackets these with SWAP TXMASKI, which already
             // masks the trigger, so LOCK as NOP is not the divergence.)
-            "LOCK0" | "LOCK1" | "LOCK2" => return Ok(Flow::Next),
+            "LOCK0" | "LOCK1" | "LOCK2" => {
+                // META global lock. LOCK1/LOCK2 acquire (stall while another
+                // thread owns it; LOCK2 also stops every other thread, see
+                // schedule()), LOCK0 releases. A no-op model broke the MEOS
+                // cross-thread critical sections once threads interleave.
+                if env_on!("METAEMU_NO_HWLOCK") { return Ok(Flow::Next); }
+                let me = self.active_thread;
+                let lvl = match tp.name { "LOCK1" => 1, "LOCK2" => 2, _ => 0 };
+                if lvl == 0 {
+                    if matches!(self.hw_lock, Some((o, _)) if o == me) { self.hw_lock = None; }
+                    return Ok(Flow::Next);
+                }
+                match self.hw_lock {
+                    Some((o, l)) if o != me => { let _ = l; self.slice_left = 0; return Ok(Flow::Jump(pc)); }
+                    Some((_, l)) => { self.hw_lock = Some((me, l.max(lvl))); }
+                    None => { self.hw_lock = Some((me, lvl)); }
+                }
+                return Ok(Flow::Next);
+            }
             // NOP (0xA0FFFFFE, exact match in the binutils table): no operation.
             "NOP" => return Ok(Flow::Next),
             _ => {}
