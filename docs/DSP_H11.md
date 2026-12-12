@@ -425,3 +425,31 @@ scala 2^16, errore ~0,1% su tutte le grane dal frame 2.
 1. il decode si ferma dopo ~102 frame (~2,7 s) — alimentazione USB/bitstream;
 2. il WAV/SDL riceve meno PCM di quanto decodificato (0,4 s su 1,2 G insn) —
    percorso FSB_DATA_PCM → resampler slot 0x160 → audser.
+
+## Freeze dopo ~2,7 s di MP3: diagnosi (non ancora risolto)
+
+Non è USB né audio: è un deadlock software indotto dall'HLE ITC (slot 0x280).
+- 130,68 M: T0 invia un messaggio di log (canale kernel 0x1F, chiave 0x81000)
+  a T2 mentre T2 è nel proprio loop di scrittura ITC (`0x80034378`); l'HLE
+  esegue subito l'handler di T2 (`guest_call`) → l'ack non torna mai; T0 resta
+  con il semaforo del canale log `0xB00CED00` preso (attesa in `0x800343E8`).
+- da lì ogni task che logga si blocca su quel semaforo; a 180,7 M tocca alla
+  callback timer della pompa S/PDIF (printf "After waiting approx…" via
+  `0x19C58 → 0x19E90 → 0x19F58 → 0x80031C5C → 0x8003426C → 0x80034174`),
+  quindi niente timer a 0 tick per ch6, il pool PCM resta pieno, il decoder e
+  il lettore USB si fermano.
+
+Cosa si aspetta il kernel su un rifiuto dello slot 0x280:
+- `0x8002407C` (ITC write) spedisce a blocchi di 8 byte; se un blocco
+  *intermedio* torna `(0, ≠0)` imposta stato -5 e ritorna; il chiamante
+  `0x80034340` dorme 10 tick (`0x800313D4` = ms→tick identità, `0x8001FF04` =
+  sleep) e ritenta da `[h+36]/[h+32]`.
+- per l'*ultimo* blocco (tutti i messaggi ≤ 8 byte: log, ack) lo stato è già
+  -4 (attesa ack) prima dell'invio: un rifiuto produce un livelock (ogni
+  ritentativo esce subito con -4). Quindi lo slot reale **non rifiuta mai**
+  l'ultimo blocco: va consegnato (eventualmente in ritardo).
+- Rinvio FIFO implementato (`METAEMU_ITC_DEFER=1`), ma il criterio
+  "destinatario interrompibile" (`TXMASKI` bit1) è sbagliato per T2, che
+  riceve via kick di background (`TXMASK` bit1) con `TXMASKI=0`: la coda verso
+  T2 non si svuota. Prossimo passo: individuare la vera sezione critica di T2
+  (LOCK / maschera di background) o modellare la consegna come la ROM.

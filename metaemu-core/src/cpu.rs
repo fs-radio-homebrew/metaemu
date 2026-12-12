@@ -268,6 +268,9 @@ pub struct MetaCpu {
     pub last_rom_slot: [u32; NUM_HW_THREADS],
     /// ITC opens waiting for the target's receive handle (opener thread, args).
     itc_pending: Vec<(u8, [u32; 5])>,
+    /// ITC deliveries postponed until the target is interruptible: (target, handler, args).
+    itc_deferred: std::collections::VecDeque<(usize, u32, [u32; 5])>,
+    itc_delivering: bool,
     pub rom_unimpl_seen: HashSet<(u32, u32)>,
     /// Hardware thread forced to run during a nested guest call (HLE).
     pub pinned: Option<u8>,
@@ -456,6 +459,8 @@ impl MetaCpu {
             uxx_dt: 0,
             last_rom_slot: [0; NUM_HW_THREADS],
             itc_pending: Vec::new(),
+            itc_deferred: std::collections::VecDeque::new(),
+            itc_delivering: false,
             rom_unimpl_seen: HashSet::new(),
             pinned: None,
             call_pending: Vec::new(),
@@ -1073,6 +1078,7 @@ impl MetaCpu {
         }
         if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
         if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
+        if !self.itc_deferred.is_empty() && self.instruction_count % 64 == 0 { self.itc_flush_deferred()?; }
         if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
         // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
@@ -1722,22 +1728,23 @@ impl MetaCpu {
         }
         // The target handler runs at the target's interrupt level. If the
         // target is not interruptible right now (kick trigger masked in
-        // TXMASKI = inside a critical section, or already running an ISR
-        // outside the TBI wait), answer "not serviced" (0, -1): the kernel
-        // write path (0x80034340) waits and retries. Running the handler
-        // anyway raced with the target's own queue updates: on 0037 a T0
-        // message delivered while T2 sat masked in its write-retry loop was
-        // lost, T0 kept the log channel 0x1F semaphore forever and every
+        // TXMASKI = critical section, or inside an ISR outside the TBI wait),
+        // or earlier deliveries to it are still queued, postpone the handler
+        // (FIFO) and report success (0, 0) to the sender. The kernel cannot
+        // take a "busy" on the last chunk: 0x8002407C sets the channel state
+        // to -4 (await ack) before sending it, so a retry exits at once with
+        // -4 and the sender loops forever. Running the handler immediately
+        // instead raced with the target's own queue updates: on 0037 a T0
+        // log message delivered while T2 sat masked in its write-retry loop
+        // was lost, T0 kept the log channel 0x1F semaphore forever and every
         // task that logged afterwards froze (MP3 playback stopped after
-        // ~2.7 s). EXPERIMENTAL, opt-in with METAEMU_ITC_DEFER=1: with it the
-        // playback currently does not start (the refused write is not retried).
-        {
-            let r = &self.threads[t].regs;
-            let busy = r.tr[3] & 2 == 0 || (r.istat && !r.waiting);
-            if busy && env_on!("METAEMU_ITC_DEFER") {
-                if trace { eprintln!("[ITC]   target T{} not interruptible (txmaski={:08x} istat={} waiting={}) -> retry", t, r.tr[3], r.istat, r.waiting); }
-                return Ok((0, 0xFFFF_FFFF));
-            }
+        // ~2.7 s). Opt-in (METAEMU_ITC_DEFER=1): the interruptible test is
+        // still wrong for T2, which takes ITC through the *background* kick
+        // (TXMASK bit1) with TXMASKI=0, so its queue never drains.
+        if env_on!("METAEMU_ITC_DEFER") && (self.itc_deferred.iter().any(|d| d.0 == t) || !self.itc_interruptible(t)) {
+            if trace { let r = &self.threads[t].regs; eprintln!("[ITC]   target T{} not interruptible (txmaski={:08x} istat={} waiting={}) -> deferred", t, r.tr[3], r.istat, r.waiting); }
+            self.itc_deferred.push_back((t, hfn, a));
+            return Ok((0, 0));
         }
         if trace { let r = &self.threads[t].regs; eprintln!("[ITC]   target T{} state: pc={:08x} istat={} waiting={} txmaski={:08x} txstati={:08x}", t, r.pc, r.istat, r.waiting, r.tr[3], r.tr[2]); }
         let res = self.guest_call(t, hfn, a)?;
@@ -1818,6 +1825,29 @@ impl MetaCpu {
     /// thread's TBI pCCB ring (pTBI = [GbP+4], ring = [pTBI+8]: +4 head, +8 mask, +12 tail, records
     /// at +0x10; consumed by the signal handler 0x800205E4 / 0x80020404) and
     /// write its kick register ([pTBI+4]).
+    fn itc_interruptible(&self, t: usize) -> bool {
+        let r = &self.threads[t].regs;
+        r.tr[3] & 2 != 0 && !(r.istat && !r.waiting)
+    }
+    /// Deliver postponed ITC handlers whose target became interruptible.
+    fn itc_flush_deferred(&mut self) -> Result<()> {
+        if self.itc_delivering { return Ok(()); }
+        self.itc_delivering = true;
+        let trace = env_on!("METAEMU_ITC_TRACE");
+        let mut i = 0;
+        while i < self.itc_deferred.len() {
+            let (t, hfn, a) = self.itc_deferred[i];
+            // keep FIFO per target: only the first queued entry of t may go
+            if self.itc_deferred.iter().take(i).any(|d| d.0 == t) || !self.itc_interruptible(t) { i += 1; continue; }
+            self.itc_deferred.remove(i);
+            if trace { eprintln!("[ITC]   deferred delivery to T{} handler {:08x} args {:08x?} insn={}", t, hfn, a, self.instruction_count); }
+            let res = self.guest_call(t, hfn, a);
+            if let Err(e) = res { self.itc_delivering = false; return Err(e); }
+            self.itc_notify(t);
+        }
+        self.itc_delivering = false;
+        Ok(())
+    }
     fn itc_notify(&mut self, t: usize) {
         let gbp = self.threads[t].regs.a1[0];
         let ptbi = self.rd32(gbp.wrapping_add(4)); // interrupt-level TBI
