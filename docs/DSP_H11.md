@@ -510,3 +510,19 @@ istruzioni e non seleziona più il brano.
   pool buffer `[obj+8]=0xB07CEF10`; quando i dati in coda finiscono (~272 M)
   si ferma tutto. Da capire chi dovrebbe segnalare `0xB05C6230` (probabile
   risveglio cross-thread T0→T2 mancante).
+
+### Ciclo residuo (con METAEMU_NO_FW_LOG): deadlock interno a T2
+
+Stato a 200 M (stack del parser via `METAEMU_KDUMP=pc:SP:len:...`):
+1. server RPC kernel (T2) bloccato nel listener eventi `0xB03DF7E8` (evento
+   0x103) su pool messaggi mailbox `obj+0x100` (16 voci);
+2. mailbox `obj+0xB8` consumata dal task stream `0xB03E0344`, fermo su
+   `0xB04381C4(pool 0xB05C6230,-1)` (buffer di stream, count 0);
+3. i buffer di stream li libera il parser (modulo log 0x27, `0xB056EE78`
+   chiamato da `0xB057EF5C`, free a `0xB057065C`, ogni ~4,4 M insn, ultimo
+   170,11 M), fermo su attesa del pool `0xB006A550` (timeout -1);
+4. `0xB006A550` è liberato solo dal server RPC dopo ogni richiesta
+   (`0x80034160`) → ciclo chiuso.
+Innesco: raffica di eventi 0x1B (0x108/0x104/0x103) mentre stream/parser
+sono in ritardo. Da verificare se è timing (quota CPU di T2 nel round-robin,
+velocità relativa thread) o un altro modello mancante.

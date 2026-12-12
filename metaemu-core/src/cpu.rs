@@ -1287,7 +1287,7 @@ impl MetaCpu {
                     let r = self.active_regs_ref();
                     let (reg, off) = match aspec.split_once('@') { Some((a, o)) => (a, u32::from_str_radix(o, 16).ok()), None => (aspec.as_str(), None) };
                     let base = match reg {
-                        "D1Ar1" => r.d1[3], "D0Ar2" => r.d0[3], "D1Ar3" => r.d1[2], "D0Ar4" => r.d0[2], "D1Ar5" => r.d1[1], "D0Ar6" => r.d0[1],
+                        "SP" => r.a0[0].wrapping_sub(0x400), "D1Ar1" => r.d1[3], "D0Ar2" => r.d0[3], "D1Ar3" => r.d1[2], "D0Ar4" => r.d0[2], "D1Ar5" => r.d1[1], "D0Ar6" => r.d0[1],
                         h => u32::from_str_radix(h, 16).unwrap_or(0),
                     };
                     let addr = match off { Some(o) => self.rd32(base.wrapping_add(o)), None => base };
