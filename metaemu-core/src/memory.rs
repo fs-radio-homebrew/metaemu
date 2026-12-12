@@ -666,7 +666,14 @@ impl Memory {
         for _ in 0..1024 {
             let w = |m: &Self, i: u32| m.read32(node.wrapping_add(i * 4)).unwrap_or(0);
             let (ctl, cnt, periph, flags, mem, next) = (w(self, 0), w(self, 1), w(self, 2), w(self, 3), w(self, 6), w(self, 7));
-            let len = (cnt & 0xFFFF) as usize;
+            // Flags bit 27 (only seen on the audio-out lists, FSB 0x5c00/
+            // 0x6400): count is in 32-bit words. Their 4 descriptors are
+            // 0x8DC = 2268 words = 9072 B each, in buffers 0x2400 B apart;
+            // treating the count as bytes sent 1/4 of the S/PDIF stream
+            // (0037: output starved -> underrun every buffer cycle).
+            // METAEMU_MDC_BYTE_COUNT=1 restores the byte interpretation.
+            let words = flags & 0x1800_0000 == 0x0800_0000 && std::env::var_os("METAEMU_MDC_BYTE_COUNT").is_none();
+            let len = (cnt & 0xFFFF) as usize * if words { 4 } else { 1 };
             let to_periph = flags & 0x0400_0000 == 0;
             let tx: Vec<u8> = if to_periph { (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
             if to_periph && crate::peripherals::is_audser_select(periph) { self.capture_audio(&tx); }
@@ -679,7 +686,7 @@ impl Memory {
             if to_periph && matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) { audio_bytes += len as u64; }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
-            if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
+            if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} cnt={:#x} flags={:#x} w4={:#x} w5={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, cnt, flags, w(self,4), w(self,5), if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
             if cnt & 0x8000_0000 != 0 { irq = true; break; }
             let n = next & 0x03FF_FFFF;
             if n == 0 { break; }

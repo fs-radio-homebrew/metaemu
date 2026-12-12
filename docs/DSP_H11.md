@@ -604,3 +604,19 @@ completamento DMA/USB troppo rapido o non sincronizzato nell'emulatore).
   PCM in blocco; il parser invia a T0 un frame MP3 (~418 B) per RPC 0x02
   ogni ~0,9 M insn (≈ 26 ms = durata di un frame). La catena è ritmata frame
   per frame senza margine, quindi la coda d'uscita si svuota a ogni ciclo.
+
+### MDC: count in parole da 32 bit (bug corretto)
+
+I descrittori delle liste audio (FSB 0x5C00/0x6400) hanno flags bit 27
+(`0x08000000`) e count `0x8DC` = 2268 **parole** = 9072 B, in buffer distanti
+0x2400 B (`0xB02112F8`, `0xB02136F8`, …). Li trattavamo come byte: all'uscita
+S/PDIF arrivava 1/4 dell'audio decodificato (WAV ≈ 1/4 della durata
+decodificata). Ora (default) bit27&!bit28 → lunghezza ×4
+(`METAEMU_MDC_BYTE_COUNT=1` = vecchio comportamento). Il resampler 0x160 non
+perde campioni (n == max in tutte le chiamate).
+
+Esito (NO_FW_LOG): WAV 186 KB → 744 KB; con anche `METAEMU_DMA_PACE=1`
+232 frame, uscita fino a ~338 M, WAV 1,05 MB, ~48 cicli prima del blocco
+(prima ~12). La terna 0x108/0x104/0x103 resta a ogni ciclo pompa: la sua
+semantica "canale vuoto" va rivista; il deadlock della mailbox stream
+(2 eventi per ciclo contro 1 lettura) rimane.
