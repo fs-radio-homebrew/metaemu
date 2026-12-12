@@ -573,3 +573,16 @@ sull'hardware reale il task stream non resta mai saturo).
   approx…" a ogni ciclo, indica che l'uscita audio emulata si svuota/ferma a
   ogni buffer: da verificare il modello di fine DMA/uscita (e il resampler
   0x160 passthrough 44,1→48 kHz).
+
+### Semantica eventi 0x103/0x104 (canale src 0x1A, obj [GbP_T0+0x1491C])
+
+`0xB009F584` scorre la lista completamenti (`[obj+200]`) e pubblica
+`0x100|msg[39]` per ogni messaggio. Stati (`SETB [msg+39]`): in `0x1F410`
+se il canale non ha messaggi pendenti (`[chan+0]==0`) → `chan[2]=4`,
+`msg[39]=3`, completamento immediato (`0x1EF8C` = accoda in lista
+completamenti, non tocca hw); i messaggi successivi prendono stato
+`chan[2]` (=4). Quindi 0x103 = "canale trovato vuoto", 0x104 = esito
+successivo: a ogni ciclo buffer il canale è già vuoto quando arriva il nuovo
+messaggio. Da identificare il canale (modulo log 0x30, submit `0x1F4CC`,
+contatore `[chan+0]` incrementato in `0x1F54C`) e chi lo svuota (probabile
+completamento DMA/USB troppo rapido o non sincronizzato nell'emulatore).
