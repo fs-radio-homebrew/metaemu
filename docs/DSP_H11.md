@@ -474,3 +474,24 @@ Cosa si aspetta il kernel su un rifiuto dello slot 0x280:
   risposta op6 0x81001 non arriva mai; 109 richieste / 108 risposte) → stesso
   semaforo di log bloccato più tardi. Da indagare: il servizio su T2 che
   gestisce quella richiesta (len 0x1B).
+
+### Deadlock circolare dietro il freeze (identificato)
+
+RPC eventi T0→T2 (canale kernel 0x1F, servizio 0x1B, server RPC generico del
+kernel `0x800340D0`, dispatcher `0x80031A38`, tabella `0xB0814E80` →
+`0xB03B6D28`: broadcast ai listener in `0xB0814E7C`). Il listener
+`0xB03DF7E8` per gli eventi 0x101..0x202 prende un messaggio dal pool
+`obj+0x100` (`0xB03DE7CC`, timeout -1) e lo mette nella mailbox `obj+0xB8`
+(obj = `[GbP_T2+0x9E824]` = `0xB08C02C0`); consumatore = task `0xB03E0344`
+(prio 2, creato in `0xB03DF5DC`), che a sua volta attende un buffer di stream
+(`0xB04381C4(pool,-1)` da `0xB03E5318`) liberato dal decoder su T0.
+
+Ciclo: pompa S/PDIF in underrun (`obj[60]` = istante d'attesa, `0x1C7D4`) →
+al riavvio printf "After waiting approx…" sul canale 0x1F → semaforo del
+canale tenuto dal task T0 che attende la risposta RPC 0x103 → T2: listener
+bloccato sul pool (mailbox non consumata) → task stream attende buffer →
+decoder fermo (pool PCM pieno) → pompa ferma sulla printf.
+
+Innesco = underrun (velocità emulata vs tempo reale). Prova con
+`METAEMU_CPU_MHZ=332` non conclusiva: la sequenza METAEMU_KEYS è in
+istruzioni e non seleziona più il brano.
