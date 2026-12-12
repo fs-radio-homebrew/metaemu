@@ -136,3 +136,22 @@ File: `unpack/cores/0037_EX67604_core_from_flash.bin` (offset calcolati dai load
 
 - L'inizializzazione runtime di `[ctx+44] → B0091684` non è nei disassembly frontend `B008/B00A`: avviene fuori dai dump analizzati (init/kernel). I puntatori dentro la struct statica sono tuttavia già presenti e risolti nell'immagine EX67604 caricata.
 - La mappatura semantica campo-per-campo di alcuni word intermedi della struct grana (es. il campo 4 bit a overall `+18`) è descritta per offset di storage e per uso downstream verificato; non si afferma un nome ISO aggiuntivo quando il downstream non lo conferma.
+
+## Presenza cross-versione / cross-core (check rapido, 2026)
+
+Domanda: MP3REF è una peculiarità dei core IR4 `< 2.11`? **No.**
+
+Metodo: i `unpack/archive/*/core.bin` sono il payload core **compresso LZO** (fsapi `isu_core_t`); decompressi con `lzallright.LZOCompressor.decompress` dal venv `/home/eddi/fsapi-venv` (verificato byte-exact vs `unpack/cores/0037_EX67604_core_from_flash.bin`, md5 `1490740cbd66491fb436c9ea96fabaf5`). Sul decompresso cercate 4 firme ricavate dal build 0037 EX67604 (2.10.13): `linbits[32]` @ `B00943A8`, tabella quad-A (32 B) @ `B00942E8`, prologo parser side-info MPEG-1 @ `B008ED6C` (24 B), prologo pair decoder @ `B0090148` (24 B).
+
+Esito su **144/144** core d'archivio, nessuna decompressione fallita — tutte le 4 firme presenti in ogni file:
+
+| Bucket versione SDK | Core totali | con tabelle Huffman (`linbits`+quad-A) | con codice side-info+pair-decoder |
+|---|---|---|---|
+| `< 2.11` (2.5.15 … 2.10.13) | 67 | 67/67 | 67/67 |
+| `2.11.x` | 36 | 36/36 | 36/36 |
+| `2.12–2.13` | 20 | 20/20 | 20/20 |
+| `>= 2.14` (fino a 2.14.35 / 0513) | 21 | 21/21 | 21/21 |
+
+Esempi positivi al di fuori di 0037: `0015_V2.5.15`, `0289_V2.9.10` (`<2.11`); `0035_V2.11.12`, `0286_V2.11.12` (`2.11.x`); `0388_V2.12.12c`, `0370_V2.13.18c`; `0513_V2.14.35.EX86156-1B28`, `0445_V2.14.20c` (`>=2.14`).
+
+Conclusione: la stessa libreria MP3REF (side-info + Huffman Roberts, tabelle incluse) è linkata in **tutti** i core IR4 dell'archivio, da 2.5 a 2.14.35 — non è una peculiarità `< 2.11` di 0037. Le firme codice coincidono byte-per-byte anche cross-versione, segno di build della libreria invariata; cambiano al più gli indirizzi di load (scatter) del singolo core.
