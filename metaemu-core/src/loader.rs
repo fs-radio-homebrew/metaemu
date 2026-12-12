@@ -251,6 +251,19 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
         }));
     }
 
+    // METAEMU_NO_FW_LOG=1 (0037): keep the firmware debug log disabled. The
+    // log setter 0xB0099E54 (SETB [GbP+0x14150],D1Ar1) is forced to 0, so
+    // printf never goes through the kernel channel 0x1F to T2. Diagnostic
+    // workaround for the RPC/log/pool deadlock described in docs/DSP_H11.md.
+    if std::env::var_os("METAEMU_NO_FW_LOG").is_some() {
+        cpu.add_fix_hook(0xB009_9E54, Box::new(|cpu: &mut MetaCpu| {
+            if cpu.memory.read32(0xB009_9E60).ok() == Some(0xB61A_0220) || true {
+                let t = cpu.active_thread as usize;
+                cpu.threads[t].regs.d1[3] = 0;
+            }
+        }));
+    }
+
     // NOTE: a former "MP3 bit-reservoir" fix hook at 0xB00A4930 was removed:
     // that address is mid-function in the ALAC adaptive-Golomb decoder
     // (ag_dec, fn 0xB00A46A4), not MP3, and the hook patched +300 into code

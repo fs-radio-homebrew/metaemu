@@ -495,3 +495,18 @@ decoder fermo (pool PCM pieno) → pompa ferma sulla printf.
 Innesco = underrun (velocità emulata vs tempo reale). Prova con
 `METAEMU_CPU_MHZ=332` non conclusiva: la sequenza METAEMU_KEYS è in
 istruzioni e non seleziona più il brano.
+
+### Punto 2 (resampler/underrun) e workaround log
+
+- Il resampler non è la causa: periodo pompa ≈ 2268 frame / 50,8 ms (≈44,6
+  kHz, tempo reale). Non c'è un vero underrun: il callback ch6 `0xB009BB6C`
+  ritorna sempre 1, quindi `obj[60]` si arma a ogni buffer e la printf
+  "After waiting approx…" parte a ogni ciclo; il log è abilitato
+  incondizionatamente all'avvio (`0x179B4` → `setLogEnable(1)` `0x19E54`).
+- `METAEMU_NO_FW_LOG=1` forza il log disabilitato: decode 162 frame e uscita
+  fino a 272 M (WAV 186 KB, prima 54–82 KB).
+- Resta: una RPC 0x1B persa (@173,5 M) perché il task stream T2 `0xB03E0344`
+  resta in attesa (semaforo/pool `0xB05C6230`, count 0, mai segnalato) del
+  pool buffer `[obj+8]=0xB07CEF10`; quando i dati in coda finiscono (~272 M)
+  si ferma tutto. Da capire chi dovrebbe segnalare `0xB05C6230` (probabile
+  risveglio cross-thread T0→T2 mancante).
