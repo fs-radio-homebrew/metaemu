@@ -378,7 +378,7 @@ impl MetaCpu {
         if self.instruction_count >= self.hle.next_scan && !env_on!("METAEMU_NO_BN_HLE") {
             // Frequent rescans while the boot chain is still loading code,
             // rare ones afterwards (a scan costs a few milliseconds).
-            self.hle.next_scan = self.instruction_count + if self.hle.scans < 50 { SCAN_INTERVAL } else { 10 * SCAN_INTERVAL };
+            self.hle.next_scan = self.instruction_count + if self.hle.scans < 10 { SCAN_INTERVAL } else { 10 * SCAN_INTERVAL };
             self.hle_scan();
         }
         let pb = ((pc >> 2) & 0xFFFF) as usize;

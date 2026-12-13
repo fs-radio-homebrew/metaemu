@@ -34,6 +34,16 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
    `idle_skip` 3%. Passi strutturali successivi: blocchi pre-decodificati,
    `schedule/tick_irq_sources/deliver_irqs/tick_timers` non a ogni
    istruzione (cambia il timing: va validato), TraceRing opzionale.
+   **Fatto (passo 3, sera 2026-12-13)**: blocchi di debug per istruzione
+   (PCSAMPLE, CALLWATCH, KEYS, DUMP_AT, TRACE_REGS/FROM/INSN, KDUMP) saltati
+   con un solo flag `dbg_any` letto all'avvio; traccia circolare
+   (`TraceRing`) spenta di default nella UI (`METAEMU_TRACE_RING=1` la
+   riaccende, `METAEMU_NO_TRACE_RING=1` la spegne anche in CLI); scansione HLE
+   lunga (200 M) dopo 10 scansioni invece di 50. Esecuzione tipo-UI (senza
+   KEYS) 17,7 → 16,8 s su 120 M insn; WAV identico anche su 700 M
+   (riferimento `/tmp/r44100.wav`). Provati e scartati: cache della
+   consegna IRQ (nessun guadagno), BTreeMap delle regioni (solo ~1 M accessi
+   lenti su 150 M).
 2. **Blocco dopo ~2–5 s ("LOADING 0:0x" poi stop)**: deadlock mailbox del task
    stream T2 (`0xB03E0344`): a ogni ciclo pompa arriva la terna eventi
    0x108/0x104/0x103 (2 messaggi in mailbox) contro 1 lettura → pool 16 pieno.

@@ -231,6 +231,14 @@ pub struct MetaCpu {
     pub probe: Option<std::collections::BTreeMap<u32, ProbeStat>>,
     /// Ring buffer of the last executed (thread, pc, insn) for post-mortem.
     pub trace: TraceRing,
+    /// Record executed instructions in `trace` (crash dumps of the CLI). The
+    /// UI turns it off unless METAEMU_TRACE_RING is set; METAEMU_NO_TRACE_RING
+    /// turns it off everywhere.
+    pub trace_enabled: bool,
+    /// Some per-step debug option (PCSAMPLE, CALLWATCH, KEYS, DUMP_AT,
+    /// TRACE_REGS/FROM/INSN, KDUMP) is set: read once, so a plain run skips
+    /// those blocks instead of probing their OnceLocks every instruction.
+    dbg_any: bool,
     /// Write watchpoints [start, end) (METAEMU_WATCH=addr[:len],...): logged with PC.
     pub watch: Vec<(u32, u32)>,
     /// Per-PC execution counts (enabled with METAEMU_PROFILE=1).
@@ -440,6 +448,9 @@ impl MetaCpu {
             boot_stage: BootStage::Init, boot_log: Vec::new(), timeslice: 64, slice_left: 64,
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
             trace: TraceRing::default(),
+            trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
+            dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_KEYS", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
+                      "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP"].iter().any(|v| std::env::var_os(v).is_some()),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
                 let a = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
@@ -953,7 +964,7 @@ impl MetaCpu {
         let pc = self.threads[t].regs.pc;
         // METAEMU_PCSAMPLE=from:every (decimal insns): sample (thread, pc) every
         // `every` instructions after `from`; print the top 20 every 20M insns.
-        {
+        if self.dbg_any {
             static CFG: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
             if let Some((from, every)) = *CFG.get_or_init(|| std::env::var("METAEMU_PCSAMPLE").ok().and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.split(':').next()?.parse().ok()?)) })) {
                 let win: u64 = std::env::var("METAEMU_PCSAMPLE").ok().and_then(|v| v.split(':').nth(2).and_then(|x| x.parse().ok())).unwrap_or(20_000_000);
@@ -1008,7 +1019,7 @@ impl MetaCpu {
         // Instruction trace with disassembly (opt-in: METAEMU_TRACE_INSN)
         // METAEMU_CALLWATCH=addr[,addr...] (hex): log entries to these PCs with
         // caller (D1RtP) and the first three arguments.
-        {
+        if self.dbg_any {
             static CW: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
             let cw = CW.get_or_init(|| std::env::var("METAEMU_CALLWATCH").ok().map(|v| v.split(',')
                 .filter_map(|x| u32::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default());
@@ -1096,7 +1107,7 @@ impl MetaCpu {
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
         // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
         // index `val`; ch 100/101 = `val` detents on encoder 0/1.
-        {
+        if self.dbg_any {
             static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
             let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
@@ -1117,7 +1128,7 @@ impl MetaCpu {
             }
         }
         // METAEMU_DUMP_AT=insn:addr:len (hex addr/len): hex-dump memory once.
-        {
+        if self.dbg_any {
             static DA: std::sync::OnceLock<Option<(u64, u32, u32)>> = std::sync::OnceLock::new();
             if let Some((n, a, l)) = *DA.get_or_init(|| std::env::var("METAEMU_DUMP_AT").ok().and_then(|v| {
                 let p: Vec<&str> = v.split(':').collect();
@@ -1208,11 +1219,11 @@ impl MetaCpu {
             r.pc = ret;
             return Ok(StopReason::None);
         }
-        let trace_from = {
+        let trace_from = if !self.dbg_any { u64::MAX } else {
             static TF: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             *TF.get_or_init(|| std::env::var("METAEMU_TRACE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX))
         };
-        {
+        if self.dbg_any {
             static TR: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
             if let Some((f, t2)) = *TR.get_or_init(|| std::env::var("METAEMU_TRACE_REGS").ok().and_then(|v| { let p: Vec<&str> = v.split(':').collect(); Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?)) })) {
                 if self.instruction_count >= f && self.instruction_count <= t2 && t == 0 {
@@ -1224,7 +1235,7 @@ impl MetaCpu {
                 }
             }
         }
-        if env_on!("METAEMU_TRACE_INSN") || self.instruction_count >= trace_from {
+        if self.dbg_any && (env_on!("METAEMU_TRACE_INSN") || self.instruction_count >= trace_from) {
             let tmpl = self.decode.get(insn);
             let mnemonic = tmpl.map(|t| t.name).unwrap_or("?");
             let args = tmpl.map(|t| Self::disasm_args(t, insn, pc)).unwrap_or_default();
@@ -1236,7 +1247,7 @@ impl MetaCpu {
             let from = *PF.get_or_init(|| std::env::var("METAEMU_PROFILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
             if self.instruction_count >= from { if let Some(p) = self.profile.as_mut() { *p.entry((t as u8, pc)).or_insert(0) += 1; } }
         }
-        self.trace.push((t as u8, pc, insn));
+        if self.trace_enabled { self.trace.push((t as u8, pc, insn)); }
 
         // Strada 1: when every running thread is spinning in kernel/ROM code (or
         // blocked) with no pending trigger, jump the timebase to the next timer
@@ -1263,7 +1274,7 @@ impl MetaCpu {
         // prefix[.k].out. addr is hex or an argument register name
         // (D1Ar1 D0Ar2 D1Ar3 D0Ar4 D1Ar5 D0Ar6) sampled at entry.
         // METAEMU_KDUMP_N=n dumps the first n calls (files prefix.k.*).
-        {
+        if self.dbg_any {
             static KD: std::sync::OnceLock<Vec<(u32, String, u32, String)>> = std::sync::OnceLock::new();
             let kd = KD.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
