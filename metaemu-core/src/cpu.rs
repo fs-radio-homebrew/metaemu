@@ -1138,14 +1138,15 @@ impl MetaCpu {
             if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { return None; }
         }
         #[cfg(feature = "jit")]
-        unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile) };
+        let next = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile) };
         #[cfg(not(feature = "jit"))]
         return None;
-        self.threads[t].regs.pc = end;
+        self.threads[t].regs.pc = next;
+        let cyc = if next != end { tr.cycles_t } else { tr.cycles };
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
-        self.cycle_count += tr.cycles as u64;
-        self.pending_cycles = tr.cycles;
+        self.cycle_count += cyc as u64;
+        self.pending_cycles = cyc;
         self.slice_left -= n - 1;
         // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
         let (a, b) = (ic0, ic0 + n as u64 - 1);
@@ -1163,23 +1164,30 @@ impl MetaCpu {
     /// Collect the covered straight-line run at `pc` and compile it.
     fn jit_build(&mut self, pc: u32, gen: u32, epoch: u32) -> Option<crate::jit::Trace> {
         let mut ops = Vec::new();
-        let mut cycles = 0u32;
+        let (mut cycles, mut cycles_t) = (0u32, 0u32);
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
             let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
             let Some(tp) = self.decode.get(w) else { break };
-            let Some(op) = crate::jit::alu_op(w, tp) else { break };
+            let Some(op) = crate::jit::decode(w, a, tp) else { break };
             ops.push(op);
-            cycles += self.insn_cycles(tp, w, false);
+            let c = self.insn_cycles(tp, w, false);
+            if matches!(op, crate::jit::Op::Branch { .. }) {
+                cycles_t = cycles + self.insn_cycles(tp, w, true);
+                cycles += c;
+                break;
+            }
+            cycles += c;
+            cycles_t = cycles;
         }
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
             if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(); }
-            let f = self.jit_comp.as_mut()?.compile(&ops)?;
+            let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
-            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, gen, epoch, f });
+            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, gen, epoch, f });
         }
         #[cfg(not(feature = "jit"))]
         None

@@ -1,78 +1,121 @@
-//! Native code for hot straight-line runs of plain GP ALU instructions
+//! Native code for hot straight-line runs of plain GP instructions
 //! (Cranelift). See docs/JIT.md, step 3.
 //!
-//! Covered exactly (anything else stays with the interpreter): GP `Enc::Alu`
-//! majors 0..4 (ADD/SUB/AND/OR/XOR, incl. MOV/MOVT/MB/MT immediate forms),
-//! unconditional, no flag update, data-unit destination, operands from
-//! D0/D1/A0/A1. Semantics mirror `MetaCpu::exec_alu` for those forms.
+//! Covered exactly (anything else stays with the interpreter), mirroring
+//! `MetaCpu::exec_alu` / `exec_cmp` / `exec_shift` / the Branch arm of `exec`:
+//! - GP `Enc::Alu` majors 0..4 (ADD/SUB/AND/OR/XOR incl. MOV/MOVT/MB/MT),
+//!   unconditional, data-unit destination, operands D0/D1/A0/A1, with or
+//!   without the S (flags) bit;
+//! - GP `Enc::Cmp` (CMP/TST, immediate or register), unconditional;
+//! - GP `Enc::Shift` LSL/ASL/LSR/ASR, unconditional (flags: immediate only);
+//! - a final GP branch (`Bcc` on the flags, `BR`/`B<cc>R` on TXRPT).
 
 use crate::cpu::{RegisterFile, U_A0, U_A1, U_D0, U_D1};
 use crate::isa::{Enc, InsnType, Template};
 
-/// Operand of a covered ALU instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Src { Zero, Imm(u32), Reg(u32, u32) }
 
-/// One covered ALU instruction: dst = a (op) b.
 #[derive(Clone, Copy, Debug)]
-pub struct AluOp { pub major: u32, pub dst: (u32, u32), pub a: Src, pub b: Src }
+pub enum Op {
+    /// dst = a (major) b; `setf` updates ZNCV.
+    Alu { major: u32, dst: (u32, u32), a: Src, b: Src, setf: bool },
+    /// flags of a - b (CMP) or a & b (TST).
+    Cmp { a: Src, b: Src, tst: bool },
+    /// dst = a shifted by `sh` (Imm or Reg & 31); kind 0 LSL, 1 LSR, 2 ASR.
+    Shift { kind: u32, dst: (u32, u32), a: Src, sh: Src, setf: bool },
+    /// Final branch: target, condition code (0 = always), TXRPT repeat form.
+    Branch { target: u32, cc: u32, rpt: bool },
+}
 
 fn o2r_unit(base: u32, sel: u32) -> u32 {
     match (base, sel) {
         (U_D0, 0) | (U_D1, 0) => U_A1,
         (U_D0, 1) => U_D1, (U_D1, 1) => U_D0,
         (U_D0, 3) | (U_D1, 3) => U_A0,
-        _ => u32::MAX, // RD (2) or other: not covered
+        _ => u32::MAX,
     }
 }
-
 fn sext16(v: u32) -> u32 { v as u16 as i16 as i32 as u32 }
+fn sext19(v: u32) -> u32 { ((v << 13) as i32 >> 13) as u32 }
 
-/// Decode `w` into an [`AluOp`] if it is one of the covered forms.
-pub fn alu_op(w: u32, tp: &Template) -> Option<AluOp> {
-    if tp.ty != InsnType::Gp || tp.enc != Enc::Alu || tp.cond || tp.args & 1 != 0 { return None; }
-    let major = tp.opc >> 28;
-    if major > 4 { return None; }
+fn imm16(w: u32, logic_mb: bool) -> u32 {
+    let mut v = (w >> 3) & 0xffff;
+    if (w >> 1) & 1 != 0 { v = sext16(v); }
+    let top = w & 1 != 0;
+    if top { v <<= 16; }
+    if logic_mb && (w >> 2) & 1 != 0 { v |= if top { 0x0000_ffff } else { 0xffff_0000 }; }
+    v
+}
+fn reg_b(w: u32, base: u32, s2n: u32) -> Option<Src> {
+    if w & 1 != 0 {
+        let u = o2r_unit(base, s2n >> 3);
+        if u == u32::MAX { return None; }
+        Some(Src::Reg(u, s2n & 7))
+    } else { Some(Src::Reg(base, s2n)) }
+}
+
+/// Decode `w` at `pc` into a covered [`Op`].
+pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
+    if tp.ty != InsnType::Gp { return None; }
+    let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
     let imm = (w >> 25) & 1 != 0;
     let cond = (w >> 26) & 1 != 0;
-    let setf = (w >> 27) & 1 != 0;
-    if cond || setf { return None; }
-    let o2r = w & 1 != 0;
-    let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
-    let o1z = matches!(major, 0 | 1) && (w >> 2) & 1 != 0;
-    let dn = (w >> 19) & 31;
-    let s1n = (w >> 14) & 31;
-    let s2n = (w >> 9) & 31;
-    let (a, b);
-    if imm {
-        let mut v = (w >> 3) & 0xffff;
-        if (w >> 1) & 1 != 0 { v = sext16(v); }
-        let top = w & 1 != 0;
-        if top { v <<= 16; }
-        if matches!(major, 2 | 3 | 4) && (w >> 2) & 1 != 0 { v |= if top { 0x0000_ffff } else { 0xffff_0000 }; }
-        a = if o1z { Src::Zero } else { Src::Reg(base, dn) };
-        b = Src::Imm(v);
-    } else {
-        a = if o1z { Src::Zero } else { Src::Reg(base, s1n) };
-        b = if o2r {
-            let u = o2r_unit(base, s2n >> 3);
-            if u == u32::MAX { return None; }
-            Src::Reg(u, s2n & 7)
-        } else { Src::Reg(base, s2n) };
+    let (dn, s1n, s2n) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
+    match tp.enc {
+        Enc::Alu => {
+            if tp.cond || tp.args & 1 != 0 || cond { return None; }
+            let major = tp.opc >> 28;
+            if major > 4 { return None; }
+            let setf = (w >> 27) & 1 != 0;
+            let o1z = matches!(major, 0 | 1) && (w >> 2) & 1 != 0;
+            let (a, b) = if imm {
+                (if o1z { Src::Zero } else { Src::Reg(base, dn) }, Src::Imm(imm16(w, matches!(major, 2 | 3 | 4))))
+            } else {
+                (if o1z { Src::Zero } else { Src::Reg(base, s1n) }, reg_b(w, base, s2n)?)
+            };
+            Some(Op::Alu { major, dst: (base, dn), a, b, setf })
+        }
+        Enc::Cmp => {
+            if tp.cond || cond { return None; }
+            let tst = tp.name.starts_with("TST");
+            let (a, b) = if imm {
+                (Src::Reg(base, dn), Src::Imm(imm16(w, true)))
+            } else {
+                (Src::Reg(base, s1n), reg_b(w, base, s2n)?)
+            };
+            Some(Op::Cmp { a, b, tst })
+        }
+        Enc::Shift => {
+            if tp.cond || cond { return None; }
+            let n = tp.name;
+            let kind = if n.starts_with("LSL") || n.starts_with("ASL") { 0 } else if n.starts_with("LSR") { 1 } else if n.starts_with("ASR") { 2 } else { return None };
+            let setf = (w >> 27) & 1 != 0;
+            let sh = if imm { Src::Imm((w >> 9) & 31) } else { if setf { return None; } Src::Reg(base, s2n) };
+            Some(Op::Shift { kind, dst: (base, dn), a: Src::Reg(base, s1n), sh, setf })
+        }
+        Enc::Branch => {
+            let target = pc.wrapping_add(sext19((w >> 5) & 0x7ffff).wrapping_mul(4));
+            let rpt = tp.name.len() > 1 && tp.name.ends_with('R');
+            let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
+            Some(Op::Branch { target, cc, rpt })
+        }
+        _ => None,
     }
-    Some(AluOp { major, dst: (base, dn), a, b })
 }
 
 #[cfg(feature = "jit")]
 mod native {
     use super::*;
+    use cranelift_codegen::ir::condcodes::IntCC;
     use cranelift_codegen::ir::{types, AbiParam, InstBuilder, MemFlagsData, Value};
     use cranelift_codegen::settings::{self, Configurable};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
     use cranelift_jit::{JITBuilder, JITModule};
     use cranelift_module::{Linkage, Module};
 
-    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile);
+    /// Runs the trace; returns the next PC.
+    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile) -> u32;
 
     fn reg_off(unit: u32, n: u32) -> i32 {
         let base = match unit {
@@ -83,6 +126,7 @@ mod native {
         };
         (base + 4 * (n & 31) as usize) as i32
     }
+    fn ct_off(n: usize) -> i32 { (std::mem::offset_of!(RegisterFile, ct) + 4 * n) as i32 }
 
     pub struct Compiler { module: JITModule, ctx: cranelift_codegen::Context, fctx: FunctionBuilderContext, n: u64 }
 
@@ -96,11 +140,13 @@ mod native {
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
         }
 
-        /// Compile a straight-line run of ALU ops into one native function.
-        pub fn compile(&mut self, ops: &[AluOp]) -> Option<TraceFn> {
+        /// Compile ops starting at `pc` (one per word); returns the function.
+        pub fn compile(&mut self, pc: u32, ops: &[Op]) -> Option<TraceFn> {
             let ptr = self.module.target_config().pointer_type();
             self.ctx.func.signature.params.clear();
+            self.ctx.func.signature.returns.clear();
             self.ctx.func.signature.params.push(AbiParam::new(ptr));
+            self.ctx.func.signature.returns.push(AbiParam::new(types::I32));
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -112,28 +158,129 @@ mod native {
                 b.seal_block(blk);
                 let regs = b.block_params(blk)[0];
                 let fl = MemFlagsData::trusted();
-                // Register values are re-loaded per op (later ops see earlier
-                // writes); Cranelift's GVN/alias analysis removes the rest.
-                let mut src = |b: &mut FunctionBuilder, s: Src| -> Value {
+                let src = |b: &mut FunctionBuilder, s: Src| -> Value {
                     match s {
                         Src::Zero => b.ins().iconst(types::I32, 0),
                         Src::Imm(v) => b.ins().iconst(types::I32, v as i32 as i64),
                         Src::Reg(u, n) => b.ins().load(types::I32, fl, regs, reg_off(u, n)),
                     }
                 };
-                for op in ops {
-                    let a = src(&mut b, op.a);
-                    let c = src(&mut b, op.b);
-                    let r = match op.major {
-                        0 => b.ins().iadd(a, c),
-                        1 => b.ins().isub(a, c),
-                        2 => b.ins().band(a, c),
-                        3 => b.ins().bor(a, c),
-                        _ => b.ins().bxor(a, c),
-                    };
-                    b.ins().store(fl, r, regs, reg_off(op.dst.0, op.dst.1));
+                let b2i = |b: &mut FunctionBuilder, v: Value| b.ins().uextend(types::I32, v);
+                // flags: ct[2] = (ct[2] & !0xf) | c | v<<1 | n<<2 | z<<3; None keeps a bit.
+                let set_flags = |b: &mut FunctionBuilder, r: Value, c: Option<Value>, v: Option<Value>| {
+                    let old = b.ins().load(types::I32, fl, regs, ct_off(2));
+                    let zb = b.ins().icmp_imm(IntCC::Equal, r, 0);
+                    let z = b2i(b, zb);
+                    let nb = b.ins().icmp_imm(IntCC::SignedLessThan, r, 0);
+                    let n = b2i(b, nb);
+                    let mut keep: i64 = !0xc;
+                    let mut acc = b.ins().ishl_imm(z, 3);
+                    let n2 = b.ins().ishl_imm(n, 2);
+                    acc = b.ins().bor(acc, n2);
+                    if let Some(c) = c { keep &= !1; acc = b.ins().bor(acc, c); }
+                    if let Some(v) = v { keep &= !2; let v1 = b.ins().ishl_imm(v, 1); acc = b.ins().bor(acc, v1); }
+                    let m = b.ins().band_imm(old, keep);
+                    let nv = b.ins().bor(m, acc);
+                    b.ins().store(fl, nv, regs, ct_off(2));
+                };
+                let mut ret: Option<Value> = None;
+                let mut end = pc.wrapping_add(4 * ops.len() as u32);
+                for (k, op) in ops.iter().enumerate() {
+                    let at = pc.wrapping_add(4 * k as u32);
+                    match *op {
+                        Op::Alu { major, dst, a, b: bb, setf } => {
+                            let x = src(&mut b, a);
+                            let y = src(&mut b, bb);
+                            let r = match major { 0 => b.ins().iadd(x, y), 1 => b.ins().isub(x, y), 2 => b.ins().band(x, y), 3 => b.ins().bor(x, y), _ => b.ins().bxor(x, y) };
+                            if setf {
+                                match major {
+                                    0 => {
+                                        let cb = b.ins().icmp(IntCC::UnsignedLessThan, r, x);
+                                        let c = b2i(&mut b, cb);
+                                        let t1 = b.ins().bxor(x, r); let t2 = b.ins().bxor(y, r);
+                                        let t = b.ins().band(t1, t2); let v = b.ins().ushr_imm(t, 31);
+                                        set_flags(&mut b, r, Some(c), Some(v));
+                                    }
+                                    1 => {
+                                        let cb = b.ins().icmp(IntCC::UnsignedLessThan, x, y);
+                                        let c = b2i(&mut b, cb);
+                                        let t1 = b.ins().bxor(x, y); let t2 = b.ins().bxor(x, r);
+                                        let t = b.ins().band(t1, t2); let v = b.ins().ushr_imm(t, 31);
+                                        set_flags(&mut b, r, Some(c), Some(v));
+                                    }
+                                    _ => { let z0 = b.ins().iconst(types::I32, 0); set_flags(&mut b, r, Some(z0), Some(z0)); }
+                                }
+                            }
+                            b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::Cmp { a, b: bb, tst } => {
+                            let x = src(&mut b, a);
+                            let y = src(&mut b, bb);
+                            if tst {
+                                let r = b.ins().band(x, y);
+                                let z0 = b.ins().iconst(types::I32, 0);
+                                set_flags(&mut b, r, Some(z0), Some(z0));
+                            } else {
+                                let r = b.ins().isub(x, y);
+                                let cb = b.ins().icmp(IntCC::UnsignedLessThan, x, y);
+                                let c = b2i(&mut b, cb);
+                                let t1 = b.ins().bxor(x, y); let t2 = b.ins().bxor(x, r);
+                                let t = b.ins().band(t1, t2); let v = b.ins().ushr_imm(t, 31);
+                                set_flags(&mut b, r, Some(c), Some(v));
+                            }
+                        }
+                        Op::Shift { kind, dst, a, sh, setf } => {
+                            let x = src(&mut b, a);
+                            let s = match sh { Src::Imm(v) => b.ins().iconst(types::I32, (v & 31) as i64), other => { let v = src(&mut b, other); b.ins().band_imm(v, 31) } };
+                            let r = match kind { 0 => b.ins().ishl(x, s), 1 => b.ins().ushr(x, s), _ => b.ins().sshr(x, s) };
+                            if setf {
+                                let shv = if let Src::Imm(v) = sh { v & 31 } else { 0 };
+                                let c = if shv == 0 { None } else if kind == 0 {
+                                    let t = b.ins().ushr_imm(x, (32 - shv) as i64); Some(b.ins().band_imm(t, 1))
+                                } else {
+                                    let t = b.ins().ushr_imm(x, (shv - 1) as i64); Some(b.ins().band_imm(t, 1))
+                                };
+                                set_flags(&mut b, r, c, None);
+                            }
+                            b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::Branch { target, cc, rpt } => {
+                            // Must be last. Condition on the current flags.
+                            end = at.wrapping_add(4);
+                            let f = b.ins().load(types::I32, fl, regs, ct_off(2));
+                            let bit = |b: &mut FunctionBuilder, k: i64| { let t = b.ins().ushr_imm(f, k); b.ins().band_imm(t, 1) };
+                            let (c, v, n, z) = (bit(&mut b, 0), bit(&mut b, 1), bit(&mut b, 2), bit(&mut b, 3));
+                            let one = b.ins().iconst(types::I32, 1);
+                            let not = |b: &mut FunctionBuilder, x: Value| b.ins().bxor(x, one);
+                            let take = match cc {
+                                0 => one,
+                                1 => z, 2 => not(&mut b, z), 3 => c, 4 => not(&mut b, c), 5 => n, 6 => not(&mut b, n), 7 => v, 8 => not(&mut b, v),
+                                9 => { let nc = not(&mut b, c); let nz = not(&mut b, z); b.ins().band(nc, nz) }
+                                10 => b.ins().bor(c, z),
+                                11 => { let e = b.ins().bxor(n, v); not(&mut b, e) }
+                                12 => b.ins().bxor(n, v),
+                                13 => { let e = b.ins().bxor(n, v); let ne = not(&mut b, e); let nz = not(&mut b, z); b.ins().band(nz, ne) }
+                                14 => { let e = b.ins().bxor(n, v); b.ins().bor(z, e) }
+                                _ => b.ins().iconst(types::I32, 0),
+                            };
+                            let take = if rpt {
+                                // B<cc>R: taken while TXRPT != 0, decremented when taken.
+                                let r = b.ins().load(types::I32, fl, regs, ct_off(3));
+                                let nzb = b.ins().icmp_imm(IntCC::NotEqual, r, 0);
+                                let nzr = b2i(&mut b, nzb);
+                                let t = b.ins().band(take, nzr);
+                                let dec = b.ins().isub(r, t);
+                                b.ins().store(fl, dec, regs, ct_off(3));
+                                t
+                            } else { take };
+                            let tgt = b.ins().iconst(types::I32, target as i32 as i64);
+                            let nxt = b.ins().iconst(types::I32, end as i32 as i64);
+                            ret = Some(b.ins().select(take, tgt, nxt));
+                        }
+                    }
                 }
-                b.ins().return_(&[]);
+                let r = match ret { Some(r) => r, None => b.ins().iconst(types::I32, end as i32 as i64) };
+                b.ins().return_(&[r]);
                 b.finalize(fcfg);
             }
             let ok = self.module.define_function(id, &mut self.ctx).is_ok();
@@ -148,12 +295,14 @@ mod native {
 #[cfg(feature = "jit")]
 pub use native::{Compiler, TraceFn};
 
-/// A compiled trace starting at `pc`: `n` instructions, `cycles` total.
+/// A compiled trace at `pc`: `n` words; cycles if the final branch is not
+/// taken (`cycles`) or taken (`cycles_t`).
 #[derive(Clone, Copy)]
 pub struct Trace {
     pub pc: u32,
     pub n: u32,
     pub cycles: u32,
+    pub cycles_t: u32,
     pub gen: u32,
     pub epoch: u32,
     #[cfg(feature = "jit")]

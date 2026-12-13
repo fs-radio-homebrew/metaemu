@@ -78,8 +78,17 @@ tempo simulato e l'elenco `[HLE]`.
    Copertura reale: **8%** (boot, 120 M) e **6,7%** (riproduzione, 1 G): le
    sequenze di sole ALU sono lunghe 2–3 istruzioni, quindi nessun guadagno
    misurabile. WAV MP3 invariato (25,52 s, 0 buchi).
-   Prossimo: allungare le trace con GetSet/GetSetExt (helper di memoria), CMP
-   e TST (flag ZNCV in `ct[2]`), MovU2U, shift, e salti condizionati come
-   uscite della trace.
+   **Estensione (stessa sera)**: `jit::decode` copre anche le ALU con S (flag
+   ZNCV in `ct[2]` come `flags_add/sub/logic`), CMP/TST, shift
+   LSL/ASL/LSR/ASR (flag solo nella forma immediata) e un salto finale (`Bcc`
+   sui flag, `BR`/`B<cc>R` su TXRPT); la funzione restituisce il PC
+   successivo, e i cicli tengono conto di salto preso o no. Copertura: **42%**
+   sul boot (120 M, −12% di tempo) e **22%** in riproduzione (1 G), dove però il
+   tempo non cambia (143 contro 141 s): il costo fisso per trace (ricerca,
+   contatori, polling) pesa quanto il guadagno sulle trace corte. WAV MP3
+   25,49 s continui.
+   Prossimo: load/store GP (GetSet/GetSetExt, circa 23%, tramite helper
+   `extern "C"` su `Memory`), MovU2U; trace oltre i salti non presi
+   (superblocchi); meno lavoro fisso per trace.
 4. GetSet/GetSetExt via helper di memoria; Branch/Callr come uscita del blocco.
 5. Attivazione di default dopo la validazione sul WAV; poi DSP se serve.
