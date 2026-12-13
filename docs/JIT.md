@@ -90,5 +90,25 @@ tempo simulato e l'elenco `[HLE]`.
    Prossimo: load/store GP (GetSet/GetSetExt, circa 23%, tramite helper
    `extern "C"` su `Memory`), MovU2U; trace oltre i salti non presi
    (superblocchi); meno lavoro fisso per trace.
+   **Load/store (14/12)**: `Op::Mem` copre GETx/SETx GP (`Enc::GetSet`,
+   registri D0/D1/A0/A1 senza PC né RD) tramite gli helper `jit_ld`/`jit_st`
+   (`cpu.rs`). Questi accedono solo a RAM semplice: indirizzo ≥ 0x80000000,
+   allineato, senza periferica, senza watch o tracce di scrittura. Altrimenti
+   la trace esce *prima* dell'istruzione, ripristinando la base delle GET, e
+   restituisce (eseguite << 32) | PC, così l'interprete la esegue. Ordine come
+   `exec_get_set`: nelle GET prima la base, poi la destinazione. Cicli
+   dell'uscita anticipata da `Trace::prefix`. `METAEMU_JIT_NO_GET` /
+   `METAEMU_JIT_NO_SET` per la diagnosi.
+   Risultati: boot 120 M **66%** nativo; riproduzione 1 G **37%** nativo,
+   **127 s contro 143 s** (−11%), WAV 25,52 s continui.
+   Nota timing: senza `METAEMU_KEYS` (quindi codice nativo dal boot) il test
+   da 120 M arriva a 1,688 s simulati invece di 0,763 (circa 1 s di attesa in
+   più). Bisezione: basta la trace `MOV, MOV, SETD [D1Ar1],D0.4` in
+   `0x80038340..48` (driver FSB della ROM). Semantica e scrittura sono
+   identiche: anche con la `st()` dell'interprete il risultato non cambia.
+   Cambia solo di poche istruzioni il momento in cui si servono gli
+   interrupt; lo stesso effetto (1,696 s) si ottiene senza JIT con
+   `METAEMU_IRQ_BATCH=64`. È una sensibilità al timing del boot, non un errore
+   di traduzione, e non tocca la riproduzione.
 4. GetSet/GetSetExt via helper di memoria; Branch/Callr come uscita del blocco.
 5. Attivazione di default dopo la validazione sul WAV; poi DSP se serve.

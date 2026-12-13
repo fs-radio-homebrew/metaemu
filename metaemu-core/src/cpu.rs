@@ -354,6 +354,39 @@ fn o2r_unit(base: u32, sel: u32) -> u32 {
     }
 }
 
+/// Native-trace load helper: plain RAM only (else 0 = interpret). Writes the
+/// result straight into the destination register(s), like `exec_get_set`.
+extern "C" fn jit_ld(cpu: *mut MetaCpu, dlo: *mut u32, dhi: *mut u32, a: u32, size: u32) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    if a < 0x8000_0000 || (size >= 2 && a & (size.min(4) - 1) != 0) { return 0; }
+    let m = &cpu.memory;
+    if !m.is_plain_mem(a) || (size == 8 && !m.is_plain_mem(a.wrapping_add(4))) { return 0; }
+    let (lo, hi) = match size {
+        1 => match m.read8(a) { Ok(v) => (v as u32, 0), Err(_) => return 0 },
+        2 => match (m.read8(a), m.read8(a.wrapping_add(1))) { (Ok(x), Ok(y)) => (x as u32 | (y as u32) << 8, 0), _ => return 0 },
+        4 => match m.read32(a) { Ok(v) => (v, 0), Err(_) => return 0 },
+        _ => match (m.read32(a), m.read32(a.wrapping_add(4))) { (Ok(x), Ok(y)) => (x, y), _ => return 0 },
+    };
+    unsafe { *dlo = lo; if size == 8 { *dhi = hi; } }
+    1
+}
+
+/// Native-trace store helper: plain RAM only, no write diagnostics active.
+extern "C" fn jit_st(cpu: *mut MetaCpu, a: u32, size: u32, lo: u32, hi: u32) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    if a < 0x8000_0000 || (size >= 2 && a & (size.min(4) - 1) != 0) { return 0; }
+    if !cpu.watch.is_empty() || cpu.pc_write_log.is_some() || env_on!("METAEMU_TRACE_STRINGS") { return 0; }
+    if !cpu.memory.is_plain_mem(a) || (size == 8 && !cpu.memory.is_plain_mem(a.wrapping_add(4))) { return 0; }
+    let m = &mut cpu.memory;
+    let ok = match size {
+        1 => m.write8(a, lo as u8).is_ok(),
+        2 => m.write8(a, lo as u8).is_ok() && m.write8(a.wrapping_add(1), (lo >> 8) as u8).is_ok(),
+        4 => m.write32(a, lo).is_ok(),
+        _ => m.write32(a, lo).is_ok() && m.write32(a.wrapping_add(4), hi).is_ok(),
+    };
+    ok as u32
+}
+
 /// Internal result of executing one instruction.
 enum Flow { Next, Jump(u32), Stop(String) }
 
@@ -1137,12 +1170,16 @@ impl MetaCpu {
             let inside = |a: u32| a >= pc && a < end;
             if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { return None; }
         }
+        let me = self as *mut MetaCpu as *mut u8;
         #[cfg(feature = "jit")]
-        let next = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile) };
+        let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me) };
         #[cfg(not(feature = "jit"))]
         return None;
+        let (k, next) = ((ret >> 32) as u32, ret as u32);
+        if k == 0 { return None; } // first op was a non-plain memory access
         self.threads[t].regs.pc = next;
-        let cyc = if next != end { tr.cycles_t } else { tr.cycles };
+        let cyc = if k < n { tr.prefix[k as usize] as u32 } else if next != end { tr.cycles_t } else { tr.cycles };
+        let n = k;
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
         self.cycle_count += cyc as u64;
@@ -1165,12 +1202,14 @@ impl MetaCpu {
     fn jit_build(&mut self, pc: u32, gen: u32, epoch: u32) -> Option<crate::jit::Trace> {
         let mut ops = Vec::new();
         let (mut cycles, mut cycles_t) = (0u32, 0u32);
+        let mut prefix = [0u16; 33];
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
             let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
             let Some(tp) = self.decode.get(w) else { break };
             let Some(op) = crate::jit::decode(w, a, tp) else { break };
+            prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
             let c = self.insn_cycles(tp, w, false);
             if matches!(op, crate::jit::Op::Branch { .. }) {
@@ -1184,10 +1223,10 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
-            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, gen, epoch, f });
+            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, gen, epoch, f });
         }
         #[cfg(not(feature = "jit"))]
         None

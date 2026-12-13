@@ -26,7 +26,16 @@ pub enum Op {
     Shift { kind: u32, dst: (u32, u32), a: Src, sh: Src, setf: bool },
     /// Final branch: target, condition code (0 = always), TXRPT repeat form.
     Branch { target: u32, cc: u32, rpt: bool },
+    /// GETx/SETx through the memory helpers (plain RAM only, else the trace
+    /// exits before this instruction). `ua`: base update, `pp`: post.
+    Mem { get: bool, size: u32, reg: (u32, u32), base: (u32, u32), off: Src, ua: bool, pp: bool },
 }
+
+const U_RD: u32 = 6;
+fn short_unit(v: u32) -> u32 { match v & 3 { 0 => U_A1, 1 => U_D0, 2 => U_D1, _ => U_A0 } }
+fn pair_unit(u: u32) -> u32 { match u { U_D0 => U_D1, U_D1 => U_D0, U_A0 => U_A1, _ => U_A0 } }
+/// A register the native code may touch directly (no PC alias, no special unit).
+fn plain_reg(u: u32, n: u32) -> bool { matches!(u, U_D0 | U_D1) || (matches!(u, U_A0 | U_A1) && n < 16) }
 
 fn o2r_unit(base: u32, sel: u32) -> u32 {
     match (base, sel) {
@@ -94,6 +103,25 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             let sh = if imm { Src::Imm((w >> 9) & 31) } else { if setf { return None; } Src::Reg(base, s2n) };
             Some(Op::Shift { kind, dst: (base, dn), a: Src::Reg(base, s1n), sh, setf })
         }
+        Enc::GetSet => {
+            let is_get = tp.opc >> 28 == 0xC;
+            let size = match (w >> 24) & 5 { 5 => 8, 4 => 4, 1 => 2, _ => 1 };
+            let ru = (w >> 1) & 0xf;
+            let rn = (w >> 19) & 31;
+            if ru == U_RD || !plain_reg(ru, rn) || (size == 8 && !plain_reg(pair_unit(ru), rn)) { return None; }
+            let bu = short_unit(w >> 5);
+            let bn = (w >> 14) & 31;
+            if !plain_reg(bu, bn) { return None; }
+            let off = if (w >> 25) & 1 != 0 {
+                Src::Imm(((((w >> 8) & 0x3f) << 26) as i32 >> 26).wrapping_mul(size as i32) as u32)
+            } else {
+                let on = (w >> 9) & 31;
+                if !plain_reg(bu, on) { return None; }
+                Src::Reg(bu, on)
+            };
+            if (is_get && crate::env_flag!("METAEMU_JIT_NO_GET")) || (!is_get && crate::env_flag!("METAEMU_JIT_NO_SET")) { return None; }
+            Some(Op::Mem { get: is_get, size, reg: (ru, rn), base: (bu, bn), off, ua: (w >> 7) & 1 != 0, pp: w & 1 != 0 })
+        }
         Enc::Branch => {
             let target = pc.wrapping_add(sext19((w >> 5) & 0x7ffff).wrapping_mul(4));
             let rpt = tp.name.len() > 1 && tp.name.ends_with('R');
@@ -114,8 +142,8 @@ mod native {
     use cranelift_jit::{JITBuilder, JITModule};
     use cranelift_module::{Linkage, Module};
 
-    /// Runs the trace; returns the next PC.
-    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile) -> u32;
+    /// Runs the trace: (regs, cpu) -> (executed << 32) | next PC.
+    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile, *mut u8) -> u64;
 
     fn reg_off(unit: u32, n: u32) -> i32 {
         let base = match unit {
@@ -131,11 +159,15 @@ mod native {
     pub struct Compiler { module: JITModule, ctx: cranelift_codegen::Context, fctx: FunctionBuilderContext, n: u64 }
 
     impl Compiler {
-        pub fn new() -> Option<Self> {
+        /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
+        pub fn new(ld: *const u8, st: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
-            let module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+            let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+            jb.symbol("jit_ld", ld);
+            jb.symbol("jit_st", st);
+            let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
         }
@@ -146,7 +178,17 @@ mod native {
             self.ctx.func.signature.params.clear();
             self.ctx.func.signature.returns.clear();
             self.ctx.func.signature.params.push(AbiParam::new(ptr));
-            self.ctx.func.signature.returns.push(AbiParam::new(types::I32));
+            self.ctx.func.signature.params.push(AbiParam::new(ptr));
+            self.ctx.func.signature.returns.push(AbiParam::new(types::I64));
+            // jit_ld(cpu, dst_lo*, dst_hi*, addr, size) -> ok; jit_st(cpu, addr, size, lo, hi) -> ok
+            let mut sld = self.module.make_signature();
+            for t in [ptr, ptr, ptr, types::I32, types::I32] { sld.params.push(AbiParam::new(t)); }
+            sld.returns.push(AbiParam::new(types::I32));
+            let mut sst = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32, types::I32, types::I32] { sst.params.push(AbiParam::new(t)); }
+            sst.returns.push(AbiParam::new(types::I32));
+            let fld = self.module.declare_function("jit_ld", Linkage::Import, &sld).ok()?;
+            let fst = self.module.declare_function("jit_st", Linkage::Import, &sst).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -157,7 +199,16 @@ mod native {
                 b.switch_to_block(blk);
                 b.seal_block(blk);
                 let regs = b.block_params(blk)[0];
+                let cpu = b.block_params(blk)[1];
                 let fl = MemFlagsData::trusted();
+                let rld = self.module.declare_func_in_func(fld, b.func);
+                let rst = self.module.declare_func_in_func(fst, b.func);
+                // (executed << 32) | pc
+                let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
+                    let p = b.ins().uextend(types::I64, pcv);
+                    let kk = b.ins().iconst(types::I64, (k as i64) << 32);
+                    b.ins().bor(p, kk)
+                };
                 let src = |b: &mut FunctionBuilder, s: Src| -> Value {
                     match s {
                         Src::Zero => b.ins().iconst(types::I32, 0),
@@ -244,6 +295,38 @@ mod native {
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
+                        Op::Mem { get, size, reg, base, off, ua, pp } => {
+                            let basev = src(&mut b, Src::Reg(base.0, base.1));
+                            let offv = src(&mut b, off);
+                            let sum = b.ins().iadd(basev, offv);
+                            let (addr, nb) = if ua { if pp { (basev, Some(sum)) } else { (sum, Some(sum)) } } else { (sum, None) };
+                            let sz = b.ins().iconst(types::I32, size as i64);
+                            let okv = if get {
+                                // Interpreter order: base update, then destination.
+                                if let Some(nb) = nb { b.ins().store(fl, nb, regs, reg_off(base.0, base.1)); }
+                                let dlo = b.ins().iadd_imm(regs, reg_off(reg.0, reg.1) as i64);
+                                let dhi = b.ins().iadd_imm(regs, reg_off(pair_unit(reg.0), reg.1) as i64);
+                                let call = b.ins().call(rld, &[cpu, dlo, dhi, addr, sz]);
+                                b.inst_results(call)[0]
+                            } else {
+                                let lo = src(&mut b, Src::Reg(reg.0, reg.1));
+                                let hi = if size == 8 { src(&mut b, Src::Reg(pair_unit(reg.0), reg.1)) } else { b.ins().iconst(types::I32, 0) };
+                                let call = b.ins().call(rst, &[cpu, addr, sz, lo, hi]);
+                                b.inst_results(call)[0]
+                            };
+                            let bail = b.create_block();
+                            let cont = b.create_block();
+                            b.ins().brif(okv, cont, &[], bail, &[]);
+                            b.switch_to_block(bail);
+                            b.seal_block(bail);
+                            if get && nb.is_some() { b.ins().store(fl, basev, regs, reg_off(base.0, base.1)); }
+                            let atv = b.ins().iconst(types::I32, at as i32 as i64);
+                            let r = pack(&mut b, k as u32, atv);
+                            b.ins().return_(&[r]);
+                            b.switch_to_block(cont);
+                            b.seal_block(cont);
+                            if !get { if let Some(nb) = nb { b.ins().store(fl, nb, regs, reg_off(base.0, base.1)); } }
+                        }
                         Op::Branch { target, cc, rpt } => {
                             // Must be last. Condition on the current flags.
                             end = at.wrapping_add(4);
@@ -275,11 +358,12 @@ mod native {
                             } else { take };
                             let tgt = b.ins().iconst(types::I32, target as i32 as i64);
                             let nxt = b.ins().iconst(types::I32, end as i32 as i64);
-                            ret = Some(b.ins().select(take, tgt, nxt));
+                            let sel = b.ins().select(take, tgt, nxt);
+                            ret = Some(pack(&mut b, ops.len() as u32, sel));
                         }
                     }
                 }
-                let r = match ret { Some(r) => r, None => b.ins().iconst(types::I32, end as i32 as i64) };
+                let r = match ret { Some(r) => r, None => { let e = b.ins().iconst(types::I32, end as i32 as i64); pack(&mut b, ops.len() as u32, e) } };
                 b.ins().return_(&[r]);
                 b.finalize(fcfg);
             }
@@ -303,6 +387,8 @@ pub struct Trace {
     pub n: u32,
     pub cycles: u32,
     pub cycles_t: u32,
+    /// Cycles of the first k instructions (early exit before a memory op).
+    pub prefix: [u16; 33],
     pub gen: u32,
     pub epoch: u32,
     #[cfg(feature = "jit")]
