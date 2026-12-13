@@ -44,6 +44,11 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
    (riferimento `/tmp/r44100.wav`). Provati e scartati: cache della
    consegna IRQ (nessun guadagno), BTreeMap delle regioni (solo ~1 M accessi
    lenti su 150 M).
+   **Passo 2 (parziale)**: consegna IRQ esterni ogni 8 istruzioni
+   (`METAEMU_IRQ_BATCH`, 1 = esatto come prima): −3,5% (17,4 → 16,8 s su 120 M),
+   WAV identico su 700 M (tempo simulato 96,635 contro 96,607 s). N=64 cambia
+   già il comportamento (non usare). `schedule` (slice 64) e `tick_timers`
+   (avanza solo ogni µs) costano già poco: raggrupparli non vale il rischio.
 2. **Blocco dopo ~2–5 s ("LOADING 0:0x" poi stop)**: deadlock mailbox del task
    stream T2 (`0xB03E0344`): a ogni ciclo pompa arriva la terna eventi
    0x108/0x104/0x103 (2 messaggi in mailbox) contro 1 lettura → pool 16 pieno.

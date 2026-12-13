@@ -235,6 +235,8 @@ pub struct MetaCpu {
     /// UI turns it off unless METAEMU_TRACE_RING is set; METAEMU_NO_TRACE_RING
     /// turns it off everywhere.
     pub trace_enabled: bool,
+    /// Instructions between external IRQ deliveries (METAEMU_IRQ_BATCH).
+    irq_batch: u64,
     /// Some per-step debug option (PCSAMPLE, CALLWATCH, KEYS, DUMP_AT,
     /// TRACE_REGS/FROM/INSN, KDUMP) is set: read once, so a plain run skips
     /// those blocks instead of probing their OnceLocks every instruction.
@@ -449,6 +451,7 @@ impl MetaCpu {
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
             trace: TraceRing::default(),
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
+            irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
             dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_KEYS", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
                       "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP"].iter().any(|v| std::env::var_os(v).is_some()),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
@@ -922,8 +925,14 @@ impl MetaCpu {
             self.active_thread = p;
         } else {
             self.schedule();
-            self.tick_irq_sources();
-            self.deliver_irqs();
+            // External IRQ delivery every `irq_batch` instructions (default 8,
+            // METAEMU_IRQ_BATCH=1 = every instruction as before): the
+            // controller lock dominated this path, and a few instructions of
+            // latency is far below the hardware's own IRQ entry time.
+            if self.instruction_count % self.irq_batch == 0 {
+                self.tick_irq_sources();
+                self.deliver_irqs();
+            }
             self.tick_timers();
             self.check_triggers();
         }
