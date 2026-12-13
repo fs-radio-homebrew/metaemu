@@ -49,6 +49,16 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
    WAV identico su 700 M (tempo simulato 96,635 contro 96,607 s). N=64 cambia
    già il comportamento (non usare). `schedule` (slice 64) e `tick_timers`
    (avanza solo ogni µs) costano già poco: raggrupparli non vale il rischio.
+   **Passo 1 (inizio, blocchi pre-decodificati)**: cache delle istruzioni
+   decodificate per PC (`METAEMU_NO_ICACHE` la disattiva), invalidata da un
+   contatore di scritture per pagina da 4 KiB (`Memory::code_gen`) e
+   dall'epoca della mappa; solo pagine di memoria semplice (no periferiche).
+   Più un'uscita rapida in `idle_skip`. Insieme: 16,7 → 14,1 s su 120 M (−16%),
+   WAV identico su 700 M. Scartata la scansione HLE incrementale (più lenta).
+   **Misure**: la VM varia del 10–15% tra un'esecuzione e l'altra; usare il
+   minimo di 3 esecuzioni alternate (`/tmp/bui.sh`), niente contatori HW.
+   Prossimo: eseguire sequenze di istruzioni senza i controlli per-PC (hook,
+   HLE, intercettazioni ROM) segnando nella cache le voci che li richiedono.
 2. **Blocco dopo ~2–5 s ("LOADING 0:0x" poi stop)**: deadlock mailbox del task
    stream T2 (`0xB03E0344`): a ogni ciclo pompa arriva la terna eventi
    0x108/0x104/0x103 (2 messaggi in mailbox) contro 1 lettura → pool 16 pieno.

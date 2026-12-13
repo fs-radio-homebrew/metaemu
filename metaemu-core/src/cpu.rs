@@ -1555,6 +1555,12 @@ impl MetaCpu {
     /// timebase forward to the next timer expiry instead of spinning.
     fn idle_skip(&mut self) {
         if env_on!("METAEMU_NO_IDLE_SKIP") { return; }
+        // Fast exit: the active thread runs and is not in a blocking read, so
+        // not every thread is blocked (same result as the full check below).
+        {
+            let a = &self.threads[self.active_thread as usize];
+            if a.running && !a.regs.waiting && !env_on!("METAEMU_TRACE_IDLE") { return; }
+        }
         // A thread is blockable when nothing is pending and unmasked AND it is
         // either (a) in the explicit blocking TXSTAT/TXSTATI read (r.waiting),
         // or (b) spinning in kernel/ROM code (pc >= 0x8000_0000) — the MEOS
