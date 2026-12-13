@@ -174,6 +174,20 @@ impl FsbEngine {
 
     /// Descriptor list finished: set MDC status, signal the SPIM (DMA complete,
     /// status 0x40) and raise the interrupts the firmware enabled.
+    /// Intermediate descriptor completion of a running audio-out list:
+    /// transfer-complete (bit17) + interrupt, without the end-of-list bit21,
+    /// so the firmware ISR retires one buffer per descriptor like on hardware.
+    pub fn desc_done(&mut self, ch: u8) {
+        let n = mdc_irq(ch as u32);
+        let c = &mut self.chans[ch as usize];
+        c.status |= 0x2_0000;
+        c.irq_line = true;
+        if (ch == 5 || ch == 6) && crate::env_flag!("METAEMU_TRACE_FSB56") {
+            eprintln!("[FSB56] ch{} DESC DONE status={:#x}", ch, c.status);
+        }
+        self.irq.lock().unwrap().set_level(n, true);
+    }
+
     pub fn list_done(&mut self, ch: u8, desc_irq: bool) {
         let c = &mut self.chans[ch as usize];
         c.status |= 0x2_0000 | 0x20_0000;
@@ -368,6 +382,7 @@ impl Peripheral for FsbEngine {
     fn take_dma_list(&mut self) -> Option<(u8, u32)> { self.take_list() }
     fn dma_list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> { self.list_exchange(periph, to_periph, tx, len) }
     fn dma_list_done(&mut self, ch: u8, irq: bool) { self.list_done(ch, irq) }
+    fn dma_desc_done(&mut self, ch: u8) { self.desc_done(ch) }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.spi_exchange(job, tx) }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.pending_bus_writes) }
     fn dma_complete(&mut self, job: &DmaJob) {

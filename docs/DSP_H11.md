@@ -681,3 +681,27 @@ Prossimo passo: seguire la destinazione di quell'elemento (RPC T2→T0 o coda
   ciclo (niente terna) oppure il task stream dovrebbe girare più spesso. Il
   processo host è sempre al 100% CPU: va escluso che il carico (vedi
   profiling) alteri il ritmo relativo dei thread emulati.
+
+#### Modello DMA della lista d'uscita (2026-12-13)
+
+Traccia `METAEMU_TRACE_MDC/FSB56/DMA_DEFER`: il firmware costruisce un anello di
+4 descrittori (ch5 → 0x5C00, ch6 → 0x6400, nodi `0xB0271560..C0` /
+`0xB0271620..80`, 2268 parole = 9072 B ciascuno, bit IRQ solo sull'ultimo) e
+lo rilancia a ogni ciclo. L'emulatore completa la lista intera in un colpo
+(102,9 ms con DMA_PACE). Il canale poi resta fermo circa 51 ms prima del
+rilancio successivo. Con `METAEMU_SPDIF_RATE=11025` la terna arriva comunque a
+ogni ciclo (ogni ~10 M insn invece di ~5 M): non dipende dal ritmo di consumo.
+
+Prova `METAEMU_DMA_PACE=desc` (nuovo, opzionale): un completamento con
+interrupt per descrittore (`FsbEngine::desc_done`: bit17 + IRQ, senza bit21),
+distanziati dalla durata audio, fine lista sull'ultimo. Esito: **stesso
+blocco**, appena spostato (task stream fermo su `0xB05C6230` a 259,6 M, parser
+su `0xB006A550` a 262,1 M, listener con pool `0xB08C03C0` vuoto a 262,76 M);
+WAV 3,69 s, poi idle. Nota: CALLWATCH su `0xB03DE848` non conta gli
+inserimenti del listener (usa un altro percorso): per il conteggio usare le
+allocazioni `0x8002100C` da `0xB03DE7EC`.
+Da capire: l'ISR class-20 `0xB009A8D8` legge il registro dati del canale
+(`0x02001000 + ch*0x20`) e, se vale 0, ritira **un** messaggio per interrupt;
+altrimenti drena messaggi FSB dall'MCP (`0x800386AC`). Senza modello MCP
+(coprocessore audio) il firmware non riceve i messaggi di completamento attesi:
+sospetto principale per il prossimo passo.

@@ -123,7 +123,7 @@ pub struct Memory {
     /// Emulated time (us), refreshed by the CPU; paces audio-out DMA lists.
     pub now_us: u64,
     /// Audio-out MDC lists whose completion is deferred to (due_us, ch, irq).
-    deferred_lists: Vec<(u64, Arc<Mutex<dyn Peripheral>>, u8, bool)>,
+    deferred_lists: Vec<(u64, Arc<Mutex<dyn Peripheral>>, u8, bool, bool)>,
 }
 
 /// Watches 32-bit writes to `addr`; `level` is `(val & mask) != 0` of the last
@@ -192,9 +192,11 @@ impl Memory {
         let now = self.now_us;
         let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_lists).into_iter().partition(|d| d.0 <= now);
         self.deferred_lists = keep;
-        for (d, p, ch, irq) in due {
-            if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-DEFER] ch{} done at {} (due {})", ch, now, d); }
-            p.lock().unwrap().dma_list_done(ch, irq);
+        let mut due = due;
+        due.sort_by_key(|d| d.0);
+        for (d, p, ch, irq, last) in due {
+            if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-DEFER] ch{} {} at {} (due {})", ch, if last { "done" } else { "desc" }, now, d); }
+            if last { p.lock().unwrap().dma_list_done(ch, irq); } else { p.lock().unwrap().dma_desc_done(ch); }
         }
     }
 
@@ -663,6 +665,7 @@ impl Memory {
         let mut node = first;
         let mut irq = false;
         let mut audio_bytes: u64 = 0;
+        let mut desc_bytes: Vec<u64> = Vec::new();
         for _ in 0..1024 {
             let w = |m: &Self, i: u32| m.read32(node.wrapping_add(i * 4)).unwrap_or(0);
             let (ctl, cnt, periph, flags, mem, next) = (w(self, 0), w(self, 1), w(self, 2), w(self, 3), w(self, 6), w(self, 7));
@@ -683,7 +686,7 @@ impl Memory {
             // bits 8..31, flag byte (validity/channel-status/block start) in
             // bits 0..7. The same buffers go to 0x6400 as well: capture one.
             if to_periph && periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
-            if to_periph && matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) { audio_bytes += len as u64; }
+            if to_periph && matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) { audio_bytes += len as u64; desc_bytes.push(len as u64); }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
             if crate::env_flag!("METAEMU_TRACE_MDC") { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} cnt={:#x} flags={:#x} w4={:#x} w5={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, cnt, flags, w(self,4), w(self,5), if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
@@ -703,7 +706,17 @@ impl Memory {
             let rate = *RATE.get_or_init(|| std::env::var("METAEMU_SPDIF_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(44100));
             let us = audio_bytes / 8 * 1_000_000 / rate.max(1);
             if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-DEFER] ch{} {} B -> {} us (now {}) irq={}", ch, audio_bytes, us, self.now_us, irq); }
-            self.deferred_lists.push((self.now_us + us.max(1), p.clone(), ch, irq));
+            if std::env::var("METAEMU_DMA_PACE").map_or(false, |v| v == "desc") && desc_bytes.len() > 1 {
+                // One completion per descriptor, spaced by its audio duration.
+                let mut t = self.now_us;
+                let n = desc_bytes.len();
+                for (i, b) in desc_bytes.iter().enumerate() {
+                    t += (b / 8 * 1_000_000 / rate.max(1)).max(1);
+                    self.deferred_lists.push((t, p.clone(), ch, irq, i + 1 == n));
+                }
+                return;
+            }
+            self.deferred_lists.push((self.now_us + us.max(1), p.clone(), ch, irq, true));
             return;
         }
         p.lock().unwrap().dma_list_done(ch, irq);
