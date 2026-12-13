@@ -106,6 +106,8 @@ pub struct Memory {
     pub regions: BTreeMap<u32, MemRegion>, // base -> region
     /// Fast path for RAM: direct slice access
     ram_regions: Vec<(u32, u32, Vec<u8>)>, // (base, size, data)
+    /// Index of the last ram_regions entry hit (checked before the scan).
+    ram_hint: std::cell::Cell<usize>,
     /// GPIO/LED write watchers (e.g. the boot ROM's panic_blink_loop, which
     /// toggles 0x02000004). Observed by the UI to animate skin LEDs.
     pub led_watches: Vec<LedWatch>,
@@ -142,6 +144,7 @@ impl Clone for Memory {
         Self {
             regions: self.regions.clone(),
             ram_regions: self.ram_regions.clone(),
+            ram_hint: std::cell::Cell::new(0),
             led_watches: self.led_watches.clone(),
             audio: self.audio.clone(),
             audio_path: self.audio_path.clone(),
@@ -176,6 +179,7 @@ impl Memory {
         Self {
             regions: BTreeMap::new(),
             ram_regions: Vec::new(),
+            ram_hint: std::cell::Cell::new(0),
             led_watches: Vec::new(),
             audio,
             audio_path: path,
@@ -376,7 +380,14 @@ impl Memory {
             return Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
         }
 
-        // Fast path: check RAM regions first
+        // Fast path: check RAM regions first (last hit, then scan)
+        if let Some(i) = self.ram_find(addr) {
+            let (base, _, data) = &self.ram_regions[i];
+            let off = (addr - base) as usize;
+            if off + 4 <= data.len() {
+                return Ok(u32::from_le_bytes([data[off], data[off+1], data[off+2], data[off+3]]));
+            }
+        }
         for (base, size, data) in &self.ram_regions {
             let base_val = *base;
             let size_val = *size;
@@ -444,7 +455,15 @@ impl Memory {
             }
         }
 
-        // Fast path: check RAM regions
+        // Fast path: check RAM regions (last hit, then scan)
+        if let Some(i) = self.ram_find(addr) {
+            let (base, _, data) = &mut self.ram_regions[i];
+            let off = (addr - *base) as usize;
+            if off + 4 <= data.len() {
+                data[off..off+4].copy_from_slice(&val.to_le_bytes());
+                return Ok(());
+            }
+        }
         for (base, size, data) in &mut self.ram_regions {
             let base_val = *base;
             let size_val = *size;
@@ -494,7 +513,23 @@ impl Memory {
     }
 
     /// Read 8-bit byte
+    /// Index of the ram_regions entry containing `addr` (hint first).
+    #[inline]
+    fn ram_find(&self, addr: u32) -> Option<usize> {
+        let h = self.ram_hint.get();
+        if let Some(&(b, sz, _)) = self.ram_regions.get(h) {
+            if addr.wrapping_sub(b) < sz { return Some(h); }
+        }
+        let i = self.ram_regions.iter().position(|&(b, sz, _)| addr.wrapping_sub(b) < sz)?;
+        self.ram_hint.set(i);
+        Some(i)
+    }
+
     pub fn read8(&self, addr: u32) -> Result<u8, MemError> {
+        if let Some(i) = self.ram_find(addr) {
+            let (b, _, data) = &self.ram_regions[i];
+            if let Some(v) = data.get((addr - b) as usize) { return Ok(*v); }
+        }
         // Try fast path first
         for (base, size, data) in &self.ram_regions {
             let base_val = *base;
@@ -512,6 +547,11 @@ impl Memory {
 
     /// Write 8-bit byte
     pub fn write8(&mut self, addr: u32, val: u8) -> Result<(), MemError> {
+        if let Some(i) = self.ram_find(addr) {
+            let (b, _, data) = &mut self.ram_regions[i];
+            let o = (addr - *b) as usize;
+            if o < data.len() { data[o] = val; return Ok(()); }
+        }
         for (base, size, data) in &mut self.ram_regions {
             let base_val = *base;
             let size_val = *size;
