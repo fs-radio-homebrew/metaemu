@@ -108,6 +108,12 @@ pub struct Memory {
     ram_regions: Vec<(u32, u32, Vec<u8>)>, // (base, size, data)
     /// Index of the last ram_regions entry hit (checked before the scan).
     ram_hint: std::cell::Cell<usize>,
+    /// Write generation per 4 KiB page (bumped on every write), so the CPU's
+    /// decoded-instruction cache can tell whether cached code is still valid.
+    pub code_gen: Vec<u32>,
+    /// Bumped when the map changes (regions added, images loaded): drops
+    /// every cached instruction at once.
+    pub code_epoch: u32,
     /// GPIO/LED write watchers (e.g. the boot ROM's panic_blink_loop, which
     /// toggles 0x02000004). Observed by the UI to animate skin LEDs.
     pub led_watches: Vec<LedWatch>,
@@ -145,6 +151,8 @@ impl Clone for Memory {
             regions: self.regions.clone(),
             ram_regions: self.ram_regions.clone(),
             ram_hint: std::cell::Cell::new(0),
+            code_gen: self.code_gen.clone(),
+            code_epoch: self.code_epoch.wrapping_add(1),
             led_watches: self.led_watches.clone(),
             audio: self.audio.clone(),
             audio_path: self.audio_path.clone(),
@@ -180,6 +188,8 @@ impl Memory {
             regions: BTreeMap::new(),
             ram_regions: Vec::new(),
             ram_hint: std::cell::Cell::new(0),
+            code_gen: vec![0; 1 << 20],
+            code_epoch: 0,
             led_watches: Vec::new(),
             audio,
             audio_path: path,
@@ -222,6 +232,7 @@ impl Memory {
 
     /// Add a memory region
     pub fn add_region(&mut self, region: MemRegion) {
+        self.code_epoch = self.code_epoch.wrapping_add(1);
         let base = region.base;
         let size = region.size;
         // Peripheral MMIO windows must be split out of the RAM fast path, or
@@ -276,6 +287,7 @@ impl Memory {
 
     /// Load RAM image from core_loadscript.py output (map.json + VA.bin files)
     pub fn load_ram_image(&mut self, map_path: &str) -> Result<()> {
+        self.code_epoch = self.code_epoch.wrapping_add(1);
         let map_content = std::fs::read_to_string(map_path)?;
         let map: RamMap = serde_json::from_str(&map_content)?;
 
@@ -433,6 +445,8 @@ impl Memory {
 
     /// Write 32-bit word
     pub fn write32(&mut self, addr: u32, val: u32) -> Result<(), MemError> {
+        self.bump_code(addr);
+        if addr & 0xFFF > 0xFFC { self.bump_code(addr.wrapping_add(4)); }
         // META hardware supports unaligned 32-bit accesses; emulate them
         // byte-by-byte (little-endian) instead of raising an alignment fault.
         if addr & 3 != 0 {
@@ -546,7 +560,21 @@ impl Memory {
     }
 
     /// Write 8-bit byte
+    #[inline]
+    fn bump_code(&mut self, addr: u32) {
+        let g = &mut self.code_gen[(addr >> 12) as usize];
+        *g = g.wrapping_add(1);
+    }
+
+    /// True when `addr` is plain memory (RAM fast path, or a data region
+    /// without a peripheral): contents change only through our write paths.
+    pub fn is_plain_mem(&self, addr: u32) -> bool {
+        if self.ram_find(addr).is_some() { return true; }
+        self.regions.range(..=addr).next_back().map_or(false, |(_, r)| r.contains(addr) && r.peripheral.is_none() && r.data.is_some())
+    }
+
     pub fn write8(&mut self, addr: u32, val: u8) -> Result<(), MemError> {
+        self.bump_code(addr);
         if let Some(i) = self.ram_find(addr) {
             let (b, _, data) = &mut self.ram_regions[i];
             let o = (addr - *b) as usize;
@@ -579,6 +607,8 @@ impl Memory {
 
     /// Get mutable slice for DMA/block operations
     pub fn get_slice_mut(&mut self, addr: u32, len: usize) -> Result<&mut [u8], MemError> {
+        let mut pg = addr & !0xFFF;
+        while pg < addr.saturating_add(len as u32) { self.bump_code(pg); pg = match pg.checked_add(0x1000) { Some(v) => v, None => break }; }
         for (base, size, data) in &mut self.ram_regions {
             let base_val = *base;
             let size_val = *size;

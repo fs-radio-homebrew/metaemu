@@ -235,6 +235,11 @@ pub struct MetaCpu {
     /// UI turns it off unless METAEMU_TRACE_RING is set; METAEMU_NO_TRACE_RING
     /// turns it off everywhere.
     pub trace_enabled: bool,
+    /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
+    /// direct-mapped on pc. Valid while the page's write generation and the
+    /// memory map epoch are unchanged (METAEMU_NO_ICACHE disables).
+    icache: Vec<(u32, u32, Option<&'static Template>, u32, u32)>,
+    icache_on: bool,
     /// Instructions between external IRQ deliveries (METAEMU_IRQ_BATCH).
     irq_batch: u64,
     /// Some per-step debug option (PCSAMPLE, CALLWATCH, KEYS, DUMP_AT,
@@ -451,6 +456,8 @@ impl MetaCpu {
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
             trace: TraceRing::default(),
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
+            icache: vec![(1, 0, None, 0, 0); 1 << 16],
+            icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
             irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
             dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_KEYS", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
                       "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP"].iter().any(|v| std::env::var_os(v).is_some()),
@@ -1017,8 +1024,21 @@ impl MetaCpu {
                 return Ok(self.stop_reason);
             }
         }
-        let insn = match self.memory.read32(pc) {
-            Ok(v) => v,
+        let ici = ((pc >> 2) & 0xFFFF) as usize;
+        let gen = self.memory.code_gen[(pc >> 12) as usize];
+        let epoch = self.memory.code_epoch;
+        let e = self.icache[ici];
+        let ic_hit = self.icache_on && e.0 == pc && e.3 == gen && e.4 == epoch;
+        let ic_tpl = if ic_hit { Some(e.2) } else { None };
+        let insn = if ic_hit { Ok(e.1) } else { self.memory.read32(pc) };
+        let insn = match insn {
+            Ok(v) => {
+                if !ic_hit && self.icache_on && pc & 3 == 0 && self.memory.is_plain_mem(pc) {
+                    let tp = self.decode.get(v);
+                    self.icache[ici] = (pc, v, tp, gen, epoch);
+                }
+                v
+            }
             Err(e) => {
                 self.last_fault = Some(Fault { pc, insn: 0, what: format!("instruction fetch: {}", e) });
                 self.stop_reason = StopReason::Exception(ExceptionKind::MemoryFault);
@@ -1360,7 +1380,7 @@ impl MetaCpu {
                     t, ret, a, self.rd32(a[4]), self.instruction_count, src.join(" "), ctx.join(" "));
             }
         }
-        let tpl = self.decode.get(insn);
+        let tpl = match ic_tpl { Some(t) => t, None => self.decode.get(insn) };
         let flow = if pc == 0x8000_2264 && self.active_regs_ref().d1[4] == 0x8003_86fc {
             let slot = self.active_regs_ref().d1[3];
             let word = self.fsb.as_ref().map(|f| f.lock().unwrap().mcp_pop_word(slot)).unwrap_or(0);
