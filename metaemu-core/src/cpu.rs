@@ -237,9 +237,17 @@ pub struct MetaCpu {
     pub trace_enabled: bool,
     /// Block runner (METAEMU_JIT=1) and its counters (fast insns).
     jit_on: bool,
+    /// Native traces (Cranelift) inside the block runner; METAEMU_NO_JIT_NATIVE=1 off.
+    jit_native: bool,
+    #[cfg(feature = "jit")]
+    jit_comp: Option<crate::jit::Compiler>,
+    jit_traces: Vec<Option<crate::jit::Trace>>,
+    jit_hot: Vec<u8>,
+    /// Instruction count of the last METAEMU_KEYS event (no native code before).
+    keys_until: u64,
     /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
     keys_on: bool,
-    pub jit_stats: (u64,),
+    pub jit_stats: (u64, u64, u64),
     /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
     /// direct-mapped on pc. Valid while the page's write generation and the
     /// memory map epoch are unchanged (METAEMU_NO_ICACHE disables).
@@ -463,7 +471,13 @@ impl MetaCpu {
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
-            jit_stats: (0,),
+            jit_stats: (0, 0, 0),
+            jit_native: std::env::var_os("METAEMU_NO_JIT_NATIVE").is_none(),
+            #[cfg(feature = "jit")]
+            jit_comp: None,
+            jit_traces: vec![None; 1 << 16],
+            jit_hot: vec![0; 1 << 16],
+            keys_until: std::env::var("METAEMU_KEYS").ok().and_then(|v| v.split(',').filter_map(|e| e.split(':').next()?.parse::<u64>().ok()).max()).unwrap_or(0),
             keys_on: std::env::var_os("METAEMU_KEYS").is_some(),
             icache: vec![(1, 0, None, 0, 0); 1 << 16],
             icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
@@ -1056,6 +1070,12 @@ impl MetaCpu {
             if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
             if self.trace_enabled { self.trace.push((t as u8, pc, insn)); }
             self.idle_skip();
+            if self.jit_native && self.instruction_count >= self.keys_until {
+                if let Some(n) = self.jit_try_native(t, pc, ici) {
+                    self.jit_stats.1 += n as u64;
+                    continue;
+                }
+            }
             let flow = match tpl {
                 None => Flow::Stop("no matching opcode template".into()),
                 Some(tp) => self.exec(insn, pc, tp)?,
@@ -1091,6 +1111,78 @@ impl MetaCpu {
             self.jit_stats.0 += 1;
         }
         Ok(StopReason::None)
+    }
+
+    /// Run (or build, once hot) the native trace at `pc`. Returns the number
+    /// of instructions executed natively, None to interpret this instruction.
+    fn jit_try_native(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
+        let gen = self.memory.code_gen[(pc >> 12) as usize];
+        let epoch = self.memory.code_epoch;
+        let tr = match self.jit_traces[ici] {
+            Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch => tr,
+            _ => {
+                let h = &mut self.jit_hot[ici];
+                *h = h.saturating_add(1);
+                if *h < 50 { return None; }
+                *h = 0;
+                self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
+                self.jit_traces[ici]?
+            }
+        };
+        let n = tr.n;
+        if self.slice_left < n - 1 { return None; }
+        let end = pc.wrapping_add(4 * n);
+        {
+            let r = &self.threads[t].regs;
+            let inside = |a: u32| a >= pc && a < end;
+            if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { return None; }
+        }
+        #[cfg(feature = "jit")]
+        unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile) };
+        #[cfg(not(feature = "jit"))]
+        return None;
+        self.threads[t].regs.pc = end;
+        let ic0 = self.instruction_count;
+        self.instruction_count += n as u64;
+        self.cycle_count += tr.cycles as u64;
+        self.pending_cycles = tr.cycles;
+        self.slice_left -= n - 1;
+        // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
+        let (a, b) = (ic0, ic0 + n as u64 - 1);
+        let crossed = |m: u64| b / m != a / m;
+        if crossed(0x400) { self.memory.poll_masters(); }
+        if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
+        if crossed(self.irq_batch) { self.tick_irq_sources(); self.deliver_irqs(); }
+        if crossed(crate::peripherals::ENC_PHASE_INSNS) { crate::peripherals::panel_tick(); }
+        if crossed(4096) && !self.itc_pending.is_empty() { let _ = self.itc_retry_pending(); }
+        if crossed(64) && !self.itc_deferred.is_empty() { let _ = self.itc_flush_deferred(); }
+        if crossed(2048) { let _ = self.cdmcu_poll(); }
+        Some(n)
+    }
+
+    /// Collect the covered straight-line run at `pc` and compile it.
+    fn jit_build(&mut self, pc: u32, gen: u32, epoch: u32) -> Option<crate::jit::Trace> {
+        let mut ops = Vec::new();
+        let mut cycles = 0u32;
+        for k in 0..32u32 {
+            let a = pc.wrapping_add(4 * k);
+            if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
+            let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
+            let Some(tp) = self.decode.get(w) else { break };
+            let Some(op) = crate::jit::alu_op(w, tp) else { break };
+            ops.push(op);
+            cycles += self.insn_cycles(tp, w, false);
+        }
+        if ops.len() < 2 { return None; }
+        #[cfg(feature = "jit")]
+        {
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(); }
+            let f = self.jit_comp.as_mut()?.compile(&ops)?;
+            self.jit_stats.2 += 1;
+            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, gen, epoch, f });
+        }
+        #[cfg(not(feature = "jit"))]
+        None
     }
 
     /// Fetch, per-PC handling and execution of one instruction of the active

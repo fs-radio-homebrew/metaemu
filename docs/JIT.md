@@ -63,9 +63,23 @@ tempo simulato e l'elenco `[HLE]`.
 ## Passi
 
 1. ✅ Toolchain Cranelift (Linux + Windows), istogramma dei template.
-2. Struttura: cache dei blocchi, ricerca del blocco, integrazione in `step()`
-   dietro `METAEMU_JIT=1`, inizialmente con blocchi "vuoti" (solo interprete),
-   per misurare la copertura effettiva dei blocchi.
-3. Codegen Alu/MovU2U/Cmp/Shift (registri D0/D1/A0/A1, flag ZNCV).
+2. ✅ Block runner (`step` = `step_prologue` + `step_body`; `fast_run`
+   prosegue fino a 64 istruzioni del thread attivo finché i PC non richiedono
+   la gestione completa per PC). Default attivo, `METAEMU_NO_JIT=1` lo spegne.
+   −21% sul test da 120 M; MP3 25,52 s continui contro 25,56 s
+   dell'interprete.
+3. 🟡 Codice nativo (Cranelift) per trace lineari di ALU GP coperte
+   (`jit::alu_op`: ADD/SUB/AND/OR/XOR/MOV/MOVT/MB/MT, incondizionate, senza
+   flag, destinazione D0/D1, sorgenti D0/D1/A0/A1). Compilate dopo 50
+   passaggi, da 2 a 32 istruzioni nella stessa pagina, invalidate da
+   `code_gen`/`code_epoch`; dopo la trace si aggiornano contatori, cicli e
+   fetta e si eseguono i polling periodici saltati. `METAEMU_NO_JIT_NATIVE=1`
+   le spegne. Nessun codice nativo finché restano eventi `METAEMU_KEYS`.
+   Copertura reale: **8%** (boot, 120 M) e **6,7%** (riproduzione, 1 G): le
+   sequenze di sole ALU sono lunghe 2–3 istruzioni, quindi nessun guadagno
+   misurabile. WAV MP3 invariato (25,52 s, 0 buchi).
+   Prossimo: allungare le trace con GetSet/GetSetExt (helper di memoria), CMP
+   e TST (flag ZNCV in `ct[2]`), MovU2U, shift, e salti condizionati come
+   uscite della trace.
 4. GetSet/GetSetExt via helper di memoria; Branch/Callr come uscita del blocco.
 5. Attivazione di default dopo la validazione sul WAV; poi DSP se serve.
