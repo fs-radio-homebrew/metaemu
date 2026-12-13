@@ -144,6 +144,9 @@ pub struct HleState {
     pages: Vec<u16>,
     /// Same as `pages`, as a bitmap (one bit per 64 KiB page).
     page_bits: Vec<u64>,
+    /// Bit (pc >> 2) & 0xFFFF set for every entry and ROM slot: exact-PC
+    /// prefilter so hot code pages skip the linear searches.
+    pc_bits: Vec<u64>,
     next_scan: u64,
     scans: u32,
 }
@@ -352,6 +355,11 @@ impl MetaCpu {
         }
         self.hle.pages.clear();
         self.hle.page_bits = vec![0u64; 1024];
+        self.hle.pc_bits = vec![0u64; 1024];
+        for b in found.iter().map(|f| f.0).chain(ROM_SLOTS.iter().map(|e| e.0)) {
+            let b = ((b >> 2) & 0xFFFF) as usize;
+            self.hle.pc_bits[b >> 6] |= 1 << (b & 63);
+        }
         for f in &found {
             let pg = (f.0 >> 16) as usize;
             self.hle.page_bits[pg >> 6] |= 1 << (pg & 63);
@@ -373,6 +381,8 @@ impl MetaCpu {
             self.hle.next_scan = self.instruction_count + if self.hle.scans < 50 { SCAN_INTERVAL } else { 10 * SCAN_INTERVAL };
             self.hle_scan();
         }
+        let pb = ((pc >> 2) & 0xFFFF) as usize;
+        if self.hle.pc_bits.get(pb >> 6).map_or(false, |w| w >> (pb & 63) & 1 == 0) { return None; }
         let rom = if (pc >> 16) == 0x8000 { ROM_SLOTS.iter().find(|e| e.0 == pc) } else { None };
         let kind = if let Some(&(_, k)) = rom {
             if env_on!("METAEMU_NO_DIV_HLE") { return None; }

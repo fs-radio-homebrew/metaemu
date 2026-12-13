@@ -1101,9 +1101,14 @@ impl MetaCpu {
             let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
                 Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?))
-            }).collect()).unwrap_or_default());
-            for &(n, ch, v) in ks.iter() {
-                if self.instruction_count == n {
+            }).collect::<Vec<_>>()).map(|mut v| { v.sort_by_key(|e: &(u64, usize, i32)| e.0); v }).unwrap_or_default());
+            // Sorted schedule + cursor: O(1) per step instead of a full scan.
+            static KI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let mut ki = KI.load(std::sync::atomic::Ordering::Relaxed);
+            while ki < ks.len() && ks[ki].0 < self.instruction_count { ki += 1; }
+            KI.store(ki, std::sync::atomic::Ordering::Relaxed);
+            for &(n, ch, v) in ks[ki..].iter().take_while(|e| e.0 == self.instruction_count) {
+                {
                     if ch >= 100 { crate::peripherals::panel_encoder(ch - 100, v); }
                     else if ch >= 10 { crate::peripherals::panel_ladder(ch - 10, if v < 0 { None } else { Some(v) }); }
                     else { crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) }); }

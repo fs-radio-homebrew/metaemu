@@ -374,7 +374,7 @@ fn run_ram(
         }
 
         // Progress indicator
-        if executed % 10000 == 0 {
+        if executed % 1_000_000 == 0 {
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
@@ -528,7 +528,7 @@ fn run_flash(
             }
         }
 
-        if executed % 10000 == 0 {
+        if executed % 1_000_000 == 0 {
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
@@ -755,7 +755,7 @@ Invalid instruction {:08X} at {:08X}", instr, cpu.active_regs_ref().pc);
             }
         }
 
-        if executed % 10000 == 0 {
+        if executed % 1_000_000 == 0 {
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
