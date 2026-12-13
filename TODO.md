@@ -12,6 +12,23 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
 
 ---
 
+## 🔴 Riproduzione MP3 USB (0037): fluidità e blocco
+
+1. **Velocità interprete (~10× sotto il tempo reale)**: il WAV catturato in CLI
+   è continuo (5,48 s senza buchi dopo l'avvio), ma la riproduzione richiede
+   ~38 M insn/s emulate e l'interprete ne fa ~3–4 M/s sulla VM → in UI arriva
+   ~10% dell'audio e SDL scatta (verifica: `METAEMU_AUDIO_STATS=1`). Il jitter
+   buffer SDL (commit 137102d) non può compensare. Da fare: profilare `step()`
+   (decode/dispatch, istruzioni DSP), cache di decodifica, idle skip più
+   aggressivo.
+2. **Blocco dopo ~2–5 s ("LOADING 0:0x" poi stop)**: deadlock mailbox del task
+   stream T2 (`0xB03E0344`): a ogni ciclo pompa arriva la terna eventi
+   0x108/0x104/0x103 (2 messaggi in mailbox) contro 1 lettura → pool 16 pieno.
+   Capire la semantica della terna e perché sull'hardware non satura.
+   Dettagli: `docs/DSP_H11.md`.
+
+---
+
 ## 🔴 MMIO: collisioni e discrepanze con HARDWARE_0037.md
 
 Vedi `docs/MMIO_AUDIT_0037.md`. In sintesi: Timer e USB entrambi a
