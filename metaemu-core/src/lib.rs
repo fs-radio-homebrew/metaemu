@@ -3,6 +3,13 @@
 //! Implements the Imagination META (metag) CPU architecture with 4 hardware threads,
 //! memory management with MMIO peripherals, and interrupt handling.
 
+/// Cached presence test of an environment variable (one getenv per call site).
+#[macro_export]
+macro_rules! env_flag { ($n:literal) => {{
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os($n).is_some())
+}} }
+
 pub mod audio;
 pub mod cpu;
 pub mod flash;

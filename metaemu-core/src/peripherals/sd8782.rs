@@ -459,5 +459,5 @@ impl Sd8782 {
 
 fn trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_SD8782").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_SD8782"))
 }

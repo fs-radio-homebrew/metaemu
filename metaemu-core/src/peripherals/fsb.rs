@@ -155,7 +155,7 @@ impl FsbEngine {
         // MCP stub: remember bulk payloads sent to the class-20/43 ports
         // (periph selects 0x5c00 / 0x6400) so list_done can synthesise the
         // MCP->META return message (see list_done).
-        if to_periph && matches!(periph & 0x7f_ffff, 0x5c00 | 0x6400) && std::env::var_os("METAEMU_MCP_STUB").is_some() {
+        if to_periph && matches!(periph & 0x7f_ffff, 0x5c00 | 0x6400) && crate::env_flag!("METAEMU_MCP_STUB") {
             let ch = if periph & 0x7f_ffff == 0x5c00 { 5 } else { 6 };
             self.chans[ch].mcp_tx.extend_from_slice(tx);
         }
@@ -185,7 +185,7 @@ impl FsbEngine {
         // 20) runs and can signal the parked decode thread. Message type
         // from METAEMU_MCP_STUB: "eoc" (default, len 0) or "pcm" (payload =
         // the TX bytes just sent, header len = byte count capped).
-        if std::env::var_os("METAEMU_MCP_STUB").is_some() && (ch == 5 || ch == 6) {
+        if crate::env_flag!("METAEMU_MCP_STUB") && (ch == 5 || ch == 6) {
             let payload = std::mem::take(&mut c.mcp_tx);
             let mode = std::env::var("METAEMU_MCP_STUB").unwrap_or_default();
             let (wtype, body): (u32, Vec<u8>) = if mode == "pcm" { (0x14, payload[..payload.len().min(12)].to_vec()) } else { (0x80, Vec::new()) };
@@ -217,7 +217,7 @@ impl FsbEngine {
         };
         let mut irq = self.irq.lock().unwrap();
         let n = mdc_irq(ch as u32);
-        if (ch == 5 || ch == 6) && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+        if (ch == 5 || ch == 6) && crate::env_flag!("METAEMU_TRACE_FSB56") {
             eprintln!("[FSB56] ch{} LIST DONE chan_irq={} desc_irq={} enabled={} status={:#x}", ch, chan_irq, desc_irq, irq.is_enabled(n), self.chans[ch as usize].status);
         }
         if chan_irq || desc_irq {
@@ -230,7 +230,7 @@ impl FsbEngine {
             // critical section) used to lose the completion forever: the 0037
             // S/PDIF pump (MDC ch5/ch6) then stalled the decode thread after
             // ~35 lists. METAEMU_MDC_IRQ_GATE restores the old gating.
-            if std::env::var_os("METAEMU_MDC_IRQ_GATE").is_none() || irq.is_enabled(n) {
+            if !crate::env_flag!("METAEMU_MDC_IRQ_GATE") || irq.is_enabled(n) {
                 self.chans[ch as usize].irq_line = true;
                 irq.set_level(n, true);
             }
@@ -252,7 +252,7 @@ impl Peripheral for FsbEngine {
                 if !c.rxq.is_empty() {
                     // MCP->META FSB message word queue (class-20/43 stub).
                     let w = c.rxq.pop_front().unwrap();
-                    if std::env::var_os("METAEMU_MCP_STUB").is_some() {
+                    if crate::env_flag!("METAEMU_MCP_STUB") {
                         static POPN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let n = POPN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if n < 8 || n % 10000 == 0 { eprintln!("[MCP-STUB] pop#{n} ch{} word={:08x} left={}", ch, w, c.rxq.len()); }
@@ -334,7 +334,7 @@ impl Peripheral for FsbEngine {
             0x08 => c.config = val,
             0x0C => {
                 c.status &= !val; // write-1-to-clear (dma_chan_clear_irq)
-                if (ch == 5 || ch == 6) && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+                if (ch == 5 || ch == 6) && crate::env_flag!("METAEMU_TRACE_FSB56") {
                     eprintln!("[FSB56] ch{} W1C {:#x} -> status={:#x} line={}", ch, val, c.status, c.irq_line);
                 }
                 if c.irq_line && (c.status & 0x30_0000 == 0 || (c.status & 0x2 == 0 && c.rxq.is_empty())) {
@@ -347,7 +347,7 @@ impl Peripheral for FsbEngine {
         if off == 0x04 {
             let c = &mut self.chans[ch];
             if val & 0x8_0000 != 0 { c.status = 0; c.list_pending = false; } // reset
-            if (ch == 5 || ch == 6) && val & 0x4_0000 != 0 && std::env::var_os("METAEMU_TRACE_FSB56").is_some() {
+            if (ch == 5 || ch == 6) && val & 0x4_0000 != 0 && crate::env_flag!("METAEMU_TRACE_FSB56") {
                 eprintln!("[FSB56] ch{} list-start req ctrl={:#x} status={:#x} pending={} -> {}", ch, val, c.status, c.list_pending, if !c.list_pending && c.status & 0x20_0000 == 0 { "START" } else { "IGNORED" });
             }
             if val & 0x4_0000 != 0 && !c.list_pending && c.status & 0x20_0000 == 0 {

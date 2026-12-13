@@ -189,5 +189,5 @@ impl Peripheral for SystemIrqController {
 /// `METAEMU_TRACE_SYSIRQ=1`: log IRQ enable / route writes and deliveries.
 fn sysirq_trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_SYSIRQ").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_SYSIRQ"))
 }

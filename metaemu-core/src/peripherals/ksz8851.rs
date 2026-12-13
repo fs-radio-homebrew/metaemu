@@ -317,7 +317,7 @@ fn crc32(d: &[u8]) -> u32 {
 
 fn trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_KSZ").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_KSZ"))
 }
 
 #[cfg(test)]

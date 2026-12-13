@@ -91,7 +91,7 @@ pub struct DebugUart {
 
 impl DebugUart {
     pub fn new(base: u32) -> Self {
-        let enabled = std::env::var("METAEMU_DEBUG_UART").is_ok();
+        let enabled = crate::env_flag!("METAEMU_DEBUG_UART");
         
         let mut uart = Self {
             base,
@@ -108,7 +108,7 @@ impl DebugUart {
             dll: 0x01, // Default divisor for 115200 @ common clock
             dlm: 0x00,
             pf_buf: String::new(),
-            enabled: std::env::var("METAEMU_DEBUG_UART").is_ok(),
+            enabled: crate::env_flag!("METAEMU_DEBUG_UART"),
         };
         
         if enabled {
@@ -130,7 +130,7 @@ impl DebugUart {
         std::io::stdout().flush().ok();
         
         // METAEMU_TRACE_PRINTF: buffer the firmware's printf output
-        if std::env::var("METAEMU_TRACE_PRINTF").is_ok() {
+        if crate::env_flag!("METAEMU_TRACE_PRINTF") {
             if ch == b'\n' {
                 eprintln!("[DEBUG_UART PRINTF] {}", self.pf_buf);
                 self.pf_buf.clear();

@@ -316,7 +316,7 @@ impl I2cSlave for Aw9523 {
 
 impl Aw9523 {
     fn trace_enabled(&self) -> bool {
-        std::env::var_os("METAEMU_TRACE_SCB").is_some()
+        crate::env_flag!("METAEMU_TRACE_SCB")
     }
 }
 
@@ -377,7 +377,7 @@ impl Scb {
             _ => {}
         }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
-               trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
+               trace: crate::env_flag!("METAEMU_TRACE_SCB"),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
                armed: false, pending_count: 0, stages: Vec::new() }
     }
@@ -414,11 +414,11 @@ impl Scb {
             };
             sl.insert(addr, slave);
         }
-        if std::env::var_os("METAEMU_TRACE_SCB").is_some() {
+        if crate::env_flag!("METAEMU_TRACE_SCB") {
             eprintln!("[SCB] 0x{:08X}: {} slave(s) from the board config", base, devices.len());
         }
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
-               trace: std::env::var_os("METAEMU_TRACE_SCB").is_some(),
+               trace: crate::env_flag!("METAEMU_TRACE_SCB"),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
                armed: false, pending_count: 0, stages }
     }

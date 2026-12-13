@@ -280,6 +280,9 @@ pub struct MetaCpu {
     pub call_pending: Vec<PendingCall>,
     /// Custom fix hooks for firmware workarounds (PC -> callback).
     pub fix_hooks: HashMap<u32, Box<dyn FnMut(&mut MetaCpu) + Send + Sync>>,
+    /// Bloom-style filter over PCs that have a fix hook or breakpoint
+    /// (bit (pc >> 2) & 0xFFFF): skips the SipHash map lookups on every step.
+    pc_filter: Box<[u64; 1024]>,
     pub uxx_rq: u32,
     /// Native replacements of hot leaf routines (hle.rs).
     hle: hle::HleState,
@@ -468,6 +471,7 @@ impl MetaCpu {
             pinned: None,
             call_pending: Vec::new(),
             fix_hooks: HashMap::new(),
+            pc_filter: Box::new([0u64; 1024]),
             uxx_rq: 0x8000_0000,
             hle: Default::default(),
             cdmcu: Default::default(),
@@ -978,11 +982,15 @@ impl MetaCpu {
             }
         }
         // Execute any custom fix hooks registered at this PC.
+        let pcbit = ((pc >> 2) & 0xFFFF) as usize;
+        let pc_flagged = self.pc_filter[pcbit >> 6] >> (pcbit & 63) & 1 != 0;
+        if pc_flagged {
         if let Some(mut hook) = self.fix_hooks.remove(&pc) {
             hook(self);
             self.fix_hooks.insert(pc, hook);
         }
-        if let Some(bp) = self.breakpoints.get_mut(&pc) {
+        }
+        if !pc_flagged {} else if let Some(bp) = self.breakpoints.get_mut(&pc) {
             if bp.enabled && !self.single_step {
                 bp.hit_count += 1;
                 self.stop_reason = StopReason::Breakpoint;
@@ -1894,7 +1902,7 @@ impl MetaCpu {
         // in the middle of an ITC exchange and froze MP3 playback. Plain
         // round-robin is the default; METAEMU_SCHED_KICKFIRST=1 restores it.
         static KF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let kickfirst = *KF.get_or_init(|| std::env::var_os("METAEMU_SCHED_KICKFIRST").is_some());
+        let kickfirst = *KF.get_or_init(|| env_on!("METAEMU_SCHED_KICKFIRST"));
         if kickfirst { if let Some(n) = (0..NUM_HW_THREADS).find(|&n| {
             let t = &self.threads[n];
             let bg = t.regs.tr[0] & t.regs.tr[1] & 2 != 0;
@@ -2532,7 +2540,7 @@ impl MetaCpu {
         let inc = match m { 1 => Some(1u32), 2 => Some(r[inc_i]), 3 => Some(r[inc_i + 1]), _ => None };
         if let Some(d) = inc {
             let mut n = a.wrapping_add(d);
-            if msize >= 2 && std::env::var_os("METAEMU_NO_DRMOD").is_none() {
+            if msize >= 2 && !env_on!("METAEMU_NO_DRMOD") {
                 let p2 = msize.next_power_of_two();
                 let start = a & !(p2 - 1);
                 n = start.wrapping_add((n.wrapping_sub(start) as i32).rem_euclid(msize as i32) as u32);
@@ -2542,7 +2550,7 @@ impl MetaCpu {
         a.wrapping_mul(4)
     }
     fn h11_read(&mut self, unit1: bool, code: u32) -> u32 {
-        if (16..20).contains(&code) && std::env::var_os("METAEMU_TMPL_ACC16").is_some() {
+        if (16..20).contains(&code) && env_on!("METAEMU_TMPL_ACC16") {
             return self.active_regs_ref().acc[unit1 as usize][(code - 16) as usize] as u32;
         }
         if code < 16 { return self.rd(if unit1 { U_D1 } else { U_D0 }, code).unwrap_or(0); }
@@ -2552,7 +2560,7 @@ impl MetaCpu {
         (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % n] as u32) << (8 * k))
     }
     fn h11_write(&mut self, unit1: bool, code: u32, val: u32) {
-        if (16..20).contains(&code) && std::env::var_os("METAEMU_TMPL_ACC16").is_some() {
+        if (16..20).contains(&code) && env_on!("METAEMU_TMPL_ACC16") {
             self.active_regs().acc[unit1 as usize][(code - 16) as usize] = val as i32 as i64; return;
         }
         if code < 16 { let _ = self.wr(if unit1 { U_D1 } else { U_D0 }, code, val); return; }
@@ -2621,7 +2629,7 @@ impl MetaCpu {
                 // Dual access word order: the primary unit (bit 24) takes the word at
                 // the lower address (0xB008F4F0/F4F4 table load, antialias T3/T4).
                 // METAEMU_TMPL_SWAPDIR=1: old rule (swap on '--' only).
-                let desc = if std::env::var_os("METAEMU_TMPL_SWAPDIR").is_some() { dual && (dw >> 18) & 1 != 0 && (dw >> 14) & 3 == 3 } else { dual && (dw >> 24) & 1 != 0 };
+                let desc = if env_on!("METAEMU_TMPL_SWAPDIR") { dual && (dw >> 18) & 1 != 0 && (dw >> 14) & 3 == 3 } else { dual && (dw >> 24) & 1 != 0 };
                 let (addr, post) = if (dw >> 18) & 1 != 0 {
                     (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
                 } else {
@@ -2636,27 +2644,27 @@ impl MetaCpu {
                         (base, Some((base_no, off as i32)))
                     }
                 };
-                let rdpipe = std::env::var_os("METAEMU_TMPL_NORD").is_none();
+                let rdpipe = !env_on!("METAEMU_TMPL_NORD");
                 if load && rdpipe {
                     // Read pipeline: consume the oldest queued result, queue a
                     // new read from this template's address (primed by MOVx RA).
                     let (mut lo, mut hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
-                    if desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() && std::env::var_os("METAEMU_TMPL_NOSWAPLD").is_none() { std::mem::swap(&mut lo, &mut hi); }
+                    if desc && !env_on!("METAEMU_TMPL_NOSWAP") && !env_on!("METAEMU_TMPL_NOSWAPLD") { std::mem::swap(&mut lo, &mut hi); }
                     if dual { memval[0] = lo; memval[1] = hi; } else { memval[units[0] as usize] = lo; }
                     let lo2 = self.ld32(addr).map_err(anyhow::Error::msg)?;
                     let hi2 = if dual { self.ld32(addr.wrapping_add(4)).map_err(anyhow::Error::msg)? } else { 0 };
                     self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
                 } else {
                     if load { for (k, &u) in units.iter().enumerate() { memval[u as usize] = self.ld32(addr.wrapping_add(4 * k as u32)).map_err(anyhow::Error::msg)?; } }
-                    else { store_addr = Some(addr); store_desc = desc && std::env::var_os("METAEMU_TMPL_NOSWAP").is_none() && std::env::var_os("METAEMU_TMPL_NOSWAPST").is_none(); }
+                    else { store_addr = Some(addr); store_desc = desc && !env_on!("METAEMU_TMPL_NOSWAP") && !env_on!("METAEMU_TMPL_NOSWAPST"); }
                 }
                 if let Some((no, d)) = post { let v = self.rd(au, no).unwrap_or(0); let nv = if no == base_no { self.modwrap(au, v, v.wrapping_add(d as u32)) } else { v.wrapping_add(d as u32) }; let _ = self.wr(au, no, nv); }
             }
         }
         let major = dtp.opc >> 28;
         let txmode = self.active_regs_ref().ct[1];
-        let hi32 = txmode & 3 == 2 && std::env::var_os("METAEMU_TMPL_NOHI").is_none(); // TXMODE_DXARITH_32H
-        let frac = txmode & 4 != 0 && std::env::var_os("METAEMU_TMPL_NOFRAC").is_none(); // fractional product shift
+        let hi32 = txmode & 3 == 2 && !env_on!("METAEMU_TMPL_NOHI"); // TXMODE_DXARITH_32H
+        let frac = txmode & 4 != 0 && !env_on!("METAEMU_TMPL_NOFRAC"); // fractional product shift
         let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
         let acc_mode = dw & 0x84;
         for &u in &units {
@@ -2742,7 +2750,7 @@ impl MetaCpu {
         let r = self.active_regs_ref();
         let mode = if unit == U_A0 { (r.ct[1] >> 8) & 7 } else { (r.ct[1] >> 12) & 7 };
         let size = r.ct[12] & 0xffff;
-        if mode != 3 || size < 2 || std::env::var_os("METAEMU_NO_MODULO").is_some() { return new; }
+        if mode != 3 || size < 2 || env_on!("METAEMU_NO_MODULO") { return new; }
         let p2 = size.next_power_of_two();
         let start = old & !(p2 - 1);
         let rel = (new.wrapping_sub(start) as i32).rem_euclid(size as i32) as u32;
@@ -2755,8 +2763,8 @@ impl MetaCpu {
     fn dsp_mul32(&self, a: u32, b: u32) -> u32 {
         let tm = self.active_regs_ref().ct[1];
         let mut p = (a as i32 as i64) * (b as i32 as i64);
-        if tm & 4 != 0 && std::env::var_os("METAEMU_TMPL_NOFRAC").is_none() { p = p.wrapping_shl(1); }
-        if tm & 3 == 2 && std::env::var_os("METAEMU_TMPL_NOHI").is_none() { (p >> 32) as u32 } else { p as u32 }
+        if tm & 4 != 0 && !env_on!("METAEMU_TMPL_NOFRAC") { p = p.wrapping_shl(1); }
+        if tm & 3 == 2 && !env_on!("METAEMU_TMPL_NOHI") { (p >> 32) as u32 } else { p as u32 }
     }
 
     fn exec_alu(&mut self, w: u32, pc: u32, tp: &'static Template) -> Result<Flow> {
@@ -2884,7 +2892,7 @@ impl MetaCpu {
         // without the wrap the read lands in the other channel's ring and
         // every third call outputs silence. METAEMU_NO_MODULO_ADD disables.
         let res = if is_addr && major == 8 && du == base && !cond && (if imm { true } else { s1n == dn }) && !o1z
-            && std::env::var_os("METAEMU_NO_MODULO_ADD").is_none() { self.modwrap(base, a, res) } else { res };
+            && !env_on!("METAEMU_NO_MODULO_ADD") { self.modwrap(base, a, res) } else { res };
         // ALU ops with o1z and the SUB opcode are NEG; handled by a=0 above.
         let dsp_acc_dest = tp.ty == InsnType::Dsp && (16..20).contains(&dn) && tp.args & 0x10 != 0 && (w & 0x84) != 0;
         // Dual-unit DSP execution (bit4): the same op executes in the other
@@ -3151,7 +3159,7 @@ impl MetaCpu {
             let src_off = self.rd(src_unit, src_off_no).unwrap_or(0);
             let dst_base = self.rd(dst_unit, dst_base_no).unwrap_or(0);
             let dst_off = self.rd(dst_unit, dst_off_no).unwrap_or(0);
-            let (dst_addr, src_addr) = if std::env::var_os("METAEMU_XFR_PRE").is_some() {
+            let (dst_addr, src_addr) = if env_on!("METAEMU_XFR_PRE") {
                 (dst_base.wrapping_add(dst_off), src_base.wrapping_add(src_off))
             } else { (dst_base, src_base) };
             let (lo, hi) = self.active_regs_ref().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
@@ -3221,13 +3229,19 @@ impl MetaCpu {
 
     // ---------------- control ----------------
     pub fn add_breakpoint(&mut self, addr: u32) {
+        self.mark_pc(addr);
         self.breakpoints.insert(addr, Breakpoint { address: addr, enabled: true, hit_count: 0 });
     }
 
     /// Register a custom fix hook at a specific PC.
     /// The callback receives a mutable reference to the CPU and can modify state.
     pub fn add_fix_hook(&mut self, pc: u32, hook: Box<dyn FnMut(&mut MetaCpu) + Send + Sync>) {
+        self.mark_pc(pc);
         self.fix_hooks.insert(pc, hook);
+    }
+    fn mark_pc(&mut self, pc: u32) {
+        let b = ((pc >> 2) & 0xFFFF) as usize;
+        self.pc_filter[b >> 6] |= 1 << (b & 63);
     }
 
     pub fn remove_breakpoint(&mut self, addr: u32) -> bool { self.breakpoints.remove(&addr).is_some() }
@@ -3378,7 +3392,7 @@ pub(crate) fn tmpl_h11() -> bool {
 }
 fn trace_tmpl() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("METAEMU_TRACE_H11").is_some())
+    *V.get_or_init(|| env_on!("METAEMU_TRACE_H11"))
 }
 
 /// META NORM: number of redundant sign bits (leading sign bits - 1).

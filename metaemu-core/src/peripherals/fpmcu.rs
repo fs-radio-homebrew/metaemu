@@ -150,7 +150,7 @@ impl Fpmcu {
     pub fn new(base: u32, irq: Arc<Mutex<SystemIrqController>>, irq_num: u32) -> Self {
         Self {
             base, regs: [0; 0x40], irq, irq_num,
-            trace: std::env::var_os("METAEMU_TRACE_FPMCU").is_some(),
+            trace: crate::env_flag!("METAEMU_TRACE_FPMCU"),
             dlm: 0, dll: 0, lcr: 0, fcr: 0, mcr: 0,
             lsr: 0x60, // THRE=1, TEMT=1 (empty)
             ier: 0,
@@ -226,7 +226,7 @@ impl Fpmcu {
                 // debug console is UART0; see rom.c debug_uart / uart16550.c).
                 // Echo raw TX to stdout so that log stays visible on this,
                 // the real 0x02043100 model. Opt-in, off by default.
-                if std::env::var_os("METAEMU_DEBUG_UART").is_some() {
+                if crate::env_flag!("METAEMU_DEBUG_UART") {
                     let ch = val as u8;
                     if ch != 0 {
                         print!("{}", ch as char);

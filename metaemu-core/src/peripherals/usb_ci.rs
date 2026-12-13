@@ -112,7 +112,7 @@ pub struct UsbCi {
 
 impl UsbCi {
     pub fn new(base: u32) -> Self {
-        let trace = std::env::var_os("METAEMU_TRACE_EHCI").is_some();
+        let trace = crate::env_flag!("METAEMU_TRACE_EHCI");
         let mut s = Self { base, regs: vec![0; 0x400], irq: None, device: None, connect_timer: 0, port_reset: 0, trace };
         s.reset_ctrl();
         s

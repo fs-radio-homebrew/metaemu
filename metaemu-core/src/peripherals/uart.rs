@@ -56,7 +56,7 @@ impl Peripheral for Uart {
                 // METAEMU_TRACE_PRINTF: buffer the firmware's printf output and
                 // emit whole lines with a tag (LLE equivalent of the old HLE
                 // printf tracer). Flushes on newline or when the buffer fills.
-                if std::env::var("METAEMU_TRACE_PRINTF").is_ok() && ch != 0 {
+                if crate::env_flag!("METAEMU_TRACE_PRINTF") && ch != 0 {
                     if ch == b'\n' {
                         eprintln!("[PRINTF] {}", self.pf_buf);
                         self.pf_buf.clear();

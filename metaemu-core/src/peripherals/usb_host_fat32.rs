@@ -139,7 +139,7 @@ pub struct VirtualFat32 {
 
 impl VirtualFat32 {
     pub fn new(root_dir: &Path) -> Self {
-        let trace = std::env::var_os("METAEMU_TRACE_USB_HOST").is_some();
+        let trace = crate::env_flag!("METAEMU_TRACE_USB_HOST");
         let (date, time) = mtime_fat(root_dir);
         let root = Node {
             long_name: String::new(), short: [b' '; 11], needs_lfn: false, is_dir: true, size: 0,

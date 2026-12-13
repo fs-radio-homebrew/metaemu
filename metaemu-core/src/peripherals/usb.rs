@@ -575,7 +575,7 @@ enum HostRequest {
 
 impl UsbHost {
     pub fn new(device_base: u32, firmware_path: Option<PathBuf>, upload_mode: bool, upload_output_path: Option<PathBuf>) -> Self {
-        let upload_mode = upload_mode || std::env::var("METAEMU_USB_UPLOAD").is_ok();
+        let upload_mode = upload_mode || crate::env_flag!("METAEMU_USB_UPLOAD");
         let upload_output_path = upload_output_path
             .or_else(|| std::env::var("METAEMU_USB_UPLOAD_OUTPUT").ok().map(PathBuf::from));
         // In upload mode the host has no firmware to send; it reads from the device.
@@ -602,7 +602,7 @@ impl UsbHost {
             firmware_data,
             step: 0,
             delay_counter: 0,
-            enabled: std::env::var("METAEMU_USB_HOST").is_ok(),
+            enabled: crate::env_flag!("METAEMU_USB_HOST"),
             manifest_wait_started: false,
             manifest_poll_count: 0,
             upload_mode,

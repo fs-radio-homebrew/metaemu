@@ -177,7 +177,7 @@ pub const SPIM0_IRQ: u32 = 10;
 /// Cached `METAEMU_TRACE_MMIO` lookup (avoids per-access `std::env::var`).
 pub fn trace_mmio() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_MMIO"))
 }
 
 /// Plug a USB stick serving `usb_dir` into the root port of the ChipIdea

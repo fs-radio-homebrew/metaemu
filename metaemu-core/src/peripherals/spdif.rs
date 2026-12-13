@@ -144,7 +144,7 @@ impl SpdifTx {
             regs: [0; 0x40],
             irq,
             irq_num,
-            trace: std::env::var_os("METAEMU_TRACE_SPDIF").is_some(),
+            trace: crate::env_flag!("METAEMU_TRACE_SPDIF"),
             initialized: false,
             config: SpdifConfig::default(),
             tx_fifo: Vec::new(),

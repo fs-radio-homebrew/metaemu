@@ -118,7 +118,7 @@ impl FsbPort {
         Self {
             base, name, irq, irq_num,
             state: PortState::new(),
-            trace: std::env::var_os("METAEMU_TRACE_FSB_PORT").is_some(),
+            trace: crate::env_flag!("METAEMU_TRACE_FSB_PORT"),
             rx_callback: 0,
             rx_thread: 0,
         }

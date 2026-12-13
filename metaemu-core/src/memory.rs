@@ -193,7 +193,7 @@ impl Memory {
         let (due, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_lists).into_iter().partition(|d| d.0 <= now);
         self.deferred_lists = keep;
         for (d, p, ch, irq) in due {
-            if std::env::var_os("METAEMU_TRACE_DMA_DEFER").is_some() { eprintln!("[DMA-DEFER] ch{} done at {} (due {})", ch, now, d); }
+            if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-DEFER] ch{} done at {} (due {})", ch, now, d); }
             p.lock().unwrap().dma_list_done(ch, irq);
         }
     }
@@ -672,7 +672,7 @@ impl Memory {
             // treating the count as bytes sent 1/4 of the S/PDIF stream
             // (0037: output starved -> underrun every buffer cycle).
             // METAEMU_MDC_BYTE_COUNT=1 restores the byte interpretation.
-            let words = flags & 0x1800_0000 == 0x0800_0000 && std::env::var_os("METAEMU_MDC_BYTE_COUNT").is_none();
+            let words = flags & 0x1800_0000 == 0x0800_0000 && !crate::env_flag!("METAEMU_MDC_BYTE_COUNT");
             let len = (cnt & 0xFFFF) as usize * if words { 4 } else { 1 };
             let to_periph = flags & 0x0400_0000 == 0;
             let tx: Vec<u8> = if to_periph { (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect() } else { Vec::new() };
@@ -686,7 +686,7 @@ impl Memory {
             if to_periph && matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) { audio_bytes += len as u64; }
             let rx = p.lock().unwrap().dma_list_exchange(periph, to_periph, &tx, len);
             if !to_periph { for (i, b) in rx.iter().enumerate() { let _ = self.write8(mem.wrapping_add(i as u32), *b); } }
-            if std::env::var_os("METAEMU_TRACE_MDC").is_some() { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} cnt={:#x} flags={:#x} w4={:#x} w5={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, cnt, flags, w(self,4), w(self,5), if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
+            if crate::env_flag!("METAEMU_TRACE_MDC") { eprintln!("[MDC] ch{} node {:#x} ctl={:#x} cnt={:#x} flags={:#x} w4={:#x} w5={:#x} {} {:#x}+{} periph={:#x} {:02x?}", ch, node, ctl, cnt, flags, w(self,4), w(self,5), if to_periph {"TX"} else {"RX"}, mem, len, periph, if to_periph { &tx[..len.min(16)] } else { &rx[..len.min(16)] }); }
             if cnt & 0x8000_0000 != 0 { irq = true; break; }
             let n = next & 0x03FF_FFFF;
             if n == 0 { break; }
@@ -698,11 +698,11 @@ impl Memory {
         // output channel every buffer cycle (0037: extra 0x103 events to the
         // T2 stream task -> mailbox exhaustion -> deadlock after ~2 s).
         // Opt-in (METAEMU_DMA_PACE=1): did not change the 0037 freeze.
-        if audio_bytes > 0 && std::env::var_os("METAEMU_DMA_PACE").is_some() {
+        if audio_bytes > 0 && crate::env_flag!("METAEMU_DMA_PACE") {
             static RATE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             let rate = *RATE.get_or_init(|| std::env::var("METAEMU_SPDIF_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(44100));
             let us = audio_bytes / 8 * 1_000_000 / rate.max(1);
-            if std::env::var_os("METAEMU_TRACE_DMA_DEFER").is_some() { eprintln!("[DMA-DEFER] ch{} {} B -> {} us (now {}) irq={}", ch, audio_bytes, us, self.now_us, irq); }
+            if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-DEFER] ch{} {} B -> {} us (now {}) irq={}", ch, audio_bytes, us, self.now_us, irq); }
             self.deferred_lists.push((self.now_us + us.max(1), p.clone(), ch, irq));
             return;
         }
@@ -734,10 +734,10 @@ impl Memory {
     /// declares as its output so its volume/mute registers take effect.
     /// S/PDIF-framed 32-bit words -> i16 (top 16 bits of the 24-bit sample).
     fn capture_spdif(&self, tx: &[u8]) {
-        if std::env::var_os("METAEMU_NO_SPDIF_CAPTURE").is_some() { return; }
+        if crate::env_flag!("METAEMU_NO_SPDIF_CAPTURE") { return; }
         let samples: Vec<i16> = tx.chunks_exact(4).map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]) >> 16) as i16).collect();
         if samples.is_empty() { return; }
-        if std::env::var_os("METAEMU_TRACE_SPDIF_CAPTURE").is_some() {
+        if crate::env_flag!("METAEMU_TRACE_SPDIF_CAPTURE") {
             let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
             eprintln!("[SPDIF-OUT] {} samples, peak {}", samples.len(), peak);
         }
@@ -761,7 +761,7 @@ impl Memory {
 /// METAEMU_TRACE_MMIO=1: log every 32-bit MMIO access (cached lookup).
 fn trace_mmio() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMIO").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_MMIO"))
 }
 
 #[cfg(test)]

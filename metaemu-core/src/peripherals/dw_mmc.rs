@@ -174,7 +174,7 @@ impl DwMmc {
         Self {
             base,
             regs: [0; 0x100],
-            trace: std::env::var_os("METAEMU_TRACE_DW_MMC").is_some(),
+            trace: crate::env_flag!("METAEMU_TRACE_DW_MMC"),
             sdio_dev: None,
             fifo: std::collections::VecDeque::new(),
             data_xfer_active: false,
@@ -710,11 +710,11 @@ impl Peripheral for DwMmc {
 
 fn trace_extra() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_SDIO").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_SDIO"))
 }
 
 /// `METAEMU_TRACE_MMCIRQ=1`: log MMC interrupt line assertions.
 fn mmc_irq_trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("METAEMU_TRACE_MMCIRQ").is_some())
+    *T.get_or_init(|| crate::env_flag!("METAEMU_TRACE_MMCIRQ"))
 }

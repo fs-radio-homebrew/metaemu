@@ -142,6 +142,8 @@ pub struct HleState {
     found: Vec<(u32, Kind, &'static [u32])>,
     /// 64 KiB pages (pc >> 16) that contain an entry: cheap per-step filter.
     pages: Vec<u16>,
+    /// Same as `pages`, as a bitmap (one bit per 64 KiB page).
+    page_bits: Vec<u64>,
     next_scan: u64,
     scans: u32,
 }
@@ -308,7 +310,7 @@ impl MetaCpu {
             firsts.dedup();
             for i in 0..n.saturating_sub(16) {
                 let w0 = rd(i);
-                if !firsts.contains(&w0) { continue; }
+                if firsts.binary_search(&w0).is_err() { continue; }
                 for &(kind, sig) in SIGS {
                     if sig[0] == w0 && sig.iter().enumerate().all(|(k, &w)| rd(i + k) == w) {
                         found.push((base + 4 * i as u32, kind, sig));
@@ -349,7 +351,10 @@ impl MetaCpu {
             }
         }
         self.hle.pages.clear();
+        self.hle.page_bits = vec![0u64; 1024];
         for f in &found {
+            let pg = (f.0 >> 16) as usize;
+            self.hle.page_bits[pg >> 6] |= 1 << (pg & 63);
             let page = (f.0 >> 16) as u16;
             if !self.hle.pages.contains(&page) { self.hle.pages.push(page); }
         }
@@ -373,7 +378,8 @@ impl MetaCpu {
             if env_on!("METAEMU_NO_DIV_HLE") { return None; }
             k
         } else {
-            if !self.hle.pages.contains(&((pc >> 16) as u16)) { return None; }
+            let pg = (pc >> 16) as usize;
+            if self.hle.page_bits.get(pg >> 6).map_or(true, |w| w >> (pg & 63) & 1 == 0) { return None; }
             let &(_, k, sig) = self.hle.found.iter().find(|e| e.0 == pc)?;
             // Re-check the code words (the region may have been overwritten).
             if !sig.iter().enumerate().all(|(i, &w)| self.memory.read32(pc + 4 * i as u32).ok() == Some(w)) { return None; }

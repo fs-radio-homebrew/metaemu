@@ -53,7 +53,7 @@ impl Default for St7565 {
 
 impl St7565 {
     pub fn command(&mut self, c: u8) {
-        if std::env::var_os("METAEMU_TRACE_LCD").is_some() { eprintln!("[LCD] cmd {:02x}", c); }
+        if crate::env_flag!("METAEMU_TRACE_LCD") { eprintln!("[LCD] cmd {:02x}", c); }
         if self.expect_arg { self.expect_arg = false; return; }
         if self.ssd_args > 0 { self.ssd_arg(c); return; }
         if !self.ssd && matches!(c, 0xFD | 0xD5 | 0xA8 | 0xD3 | 0xDA | 0xD9 | 0xDB | 0x8D) { self.ssd = true; }

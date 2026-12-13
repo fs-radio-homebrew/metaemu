@@ -112,7 +112,7 @@ impl Spi1Bus {
     pub fn shift_out(&mut self, tx: &[u8]) {
         if let Some(k) = self.ksz.as_mut() { for &b in tx { k.xfer(b); } return; }
         if self.lcd_cs {
-            if std::env::var_os("METAEMU_TRACE_LCDCS").is_some() { eprintln!("[SPITR] shift_out lcd_cs=true dc={} {} bytes", self.lcd_dc, tx.len()); }
+            if crate::env_flag!("METAEMU_TRACE_LCDCS") { eprintln!("[SPITR] shift_out lcd_cs=true dc={} {} bytes", self.lcd_dc, tx.len()); }
             let mut l = self.lcd.lock().unwrap();
             for &b in tx { if self.lcd_dc { l.data(b) } else { l.command(b) } }
         } else {
@@ -125,7 +125,7 @@ impl Spi1Bus {
         if !self.txn_tx.is_empty() {
             let tx = std::mem::take(&mut self.txn_tx);
             if let Some(what) = crate::peripherals::At45Slave::execute(&mut self.flash, &mut self.at45_bufs, &tx) {
-                if trace_mmio() || std::env::var_os("METAEMU_TRACE_AT45").is_some() { eprintln!("[AT45] {}", what); }
+                if trace_mmio() || crate::env_flag!("METAEMU_TRACE_AT45") { eprintln!("[AT45] {}", what); }
             }
         }
         self.txn_tx.clear();
@@ -202,7 +202,7 @@ impl Peripheral for Spi1Master {
         let o = (addr - self.base) as usize;
         if trace_mmio() { eprintln!("[SPI1] W {:#x} reg[{}] <- {:#x}", addr, o, val); }
         if o < self.regs.len() { self.regs[o] = val; }
-        if o == 0x2C && std::env::var_os("METAEMU_TRACE_SPIM_IE").is_some() {
+        if o == 0x2C && crate::env_flag!("METAEMU_TRACE_SPIM_IE") {
             eprintln!("[SPIM_IE] {:#x} <- {:#x} status={:#x}", self.base, val, self.bus.lock().unwrap().status());
         }
         if o == 0x2C { let mut b = self.bus.lock().unwrap(); b.spim_ie = val & 0x7F; b.update_irq(); }
