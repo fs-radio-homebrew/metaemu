@@ -125,6 +125,9 @@ pub fn boot_keys_dfu_from_env() -> bool {
 pub fn request_soft_reset(boot_flags: u32) { SOFT_RESET_REQ.store(0x8000_0000 | boot_flags, Ordering::Release); }
 /// Take a pending soft reset request (returns the boot flags).
 #[inline]
+/// A soft reset is requested (not consumed).
+pub fn soft_reset_pending() -> bool { SOFT_RESET_REQ.load(Ordering::Relaxed) != 0 }
+
 pub fn take_soft_reset() -> Option<u32> {
     if SOFT_RESET_REQ.load(Ordering::Relaxed) == 0 { return None; }
     let v = SOFT_RESET_REQ.swap(0, Ordering::AcqRel);

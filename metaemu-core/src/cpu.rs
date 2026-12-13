@@ -235,6 +235,11 @@ pub struct MetaCpu {
     /// UI turns it off unless METAEMU_TRACE_RING is set; METAEMU_NO_TRACE_RING
     /// turns it off everywhere.
     pub trace_enabled: bool,
+    /// Block runner (METAEMU_JIT=1) and its counters (fast insns).
+    jit_on: bool,
+    /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
+    keys_on: bool,
+    pub jit_stats: (u64,),
     /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
     /// direct-mapped on pc. Valid while the page's write generation and the
     /// memory map epoch are unchanged (METAEMU_NO_ICACHE disables).
@@ -456,10 +461,14 @@ impl MetaCpu {
             decode: DecodeCache::default(), last_fault: None, mmio_seen: HashSet::new(), probe: std::env::var_os("METAEMU_PROBE").map(|_| Default::default()),
             trace: TraceRing::default(),
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
+            jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
+                && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
+            jit_stats: (0,),
+            keys_on: std::env::var_os("METAEMU_KEYS").is_some(),
             icache: vec![(1, 0, None, 0, 0); 1 << 16],
             icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
             irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
-            dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_KEYS", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
+            dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
                       "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP", "METAEMU_TMPL_STATS"].iter().any(|v| std::env::var_os(v).is_some()),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
@@ -925,6 +934,17 @@ impl MetaCpu {
 
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
+        self.step_prologue();
+        let r = self.step_body()?;
+        if self.jit_on && r == StopReason::None && !self.single_step && self.pinned.is_none() && !self.dbg_any {
+            return self.fast_run();
+        }
+        Ok(r)
+    }
+
+    /// Per-instruction bookkeeping before fetch: soft reset, bus masters,
+    /// deferred DMA, scheduler, external IRQs, timers, triggers.
+    fn step_prologue(&mut self) {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
         if self.instruction_count & 0x3FF == 0 { self.memory.poll_masters(); }
         if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
@@ -973,6 +993,109 @@ impl MetaCpu {
                 }
             }
         }
+        // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
+        // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
+        // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
+        // index `val`; ch 100/101 = `val` detents on encoder 0/1.
+        if self.keys_on {
+            static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
+            let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
+                let p: Vec<&str> = e.split(':').collect();
+                Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?))
+            }).collect::<Vec<_>>()).map(|mut v| { v.sort_by_key(|e: &(u64, usize, i32)| e.0); v }).unwrap_or_default());
+            // Sorted schedule + cursor: O(1) per step instead of a full scan.
+            static KI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let mut ki = KI.load(std::sync::atomic::Ordering::Relaxed);
+            while ki < ks.len() && ks[ki].0 < self.instruction_count { ki += 1; }
+            KI.store(ki, std::sync::atomic::Ordering::Relaxed);
+            for &(n, ch, v) in ks[ki..].iter().take_while(|e| e.0 == self.instruction_count) {
+                {
+                    if ch >= 100 { crate::peripherals::panel_encoder(ch - 100, v); }
+                    else if ch >= 10 { crate::peripherals::panel_ladder(ch - 10, if v < 0 { None } else { Some(v) }); }
+                    else { crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) }); }
+                    eprintln!("[KEYS] insn {} ADC ch{} = {}", n, ch, v);
+                }
+            }
+        }
+    }
+
+    /// True when the instruction at `pc` of the active thread needs none of
+    /// the per-PC handling of `step_body` (hooks, breakpoints, HLE entries
+    /// and scans, ROM API stubs / intercepts), so `fast_run` may execute it.
+    #[inline]
+    fn fast_pc_ok(&self, pc: u32) -> bool {
+        let b = ((pc >> 2) & 0xFFFF) as usize;
+        if self.pc_filter[b >> 6] >> (b & 63) & 1 != 0 { return false; }
+        if (0x8000_1FFC..0x8000_2400).contains(&pc) { return false; }
+        self.hle_fast_ok(pc)
+    }
+
+    /// Block execution (METAEMU_JIT=1): after a full step, keep executing the
+    /// active thread's following instructions with only the bookkeeping a
+    /// plain instruction needs (same prologue, decoded-instruction cache,
+    /// exec, flow, counters). Any instruction that needs the full per-PC
+    /// handling runs through `step_body` and ends the block, so every side
+    /// effect happens exactly once. Step 2 of docs/JIT.md: the block runner
+    /// the Cranelift code will plug into.
+    fn fast_run(&mut self) -> Result<StopReason> {
+        for _ in 0..63 {
+            if self.slice_left == 0 || self.hw_lock.is_some() || crate::peripherals::soft_reset_pending() { break; }
+            self.step_prologue();
+            let t = self.active_thread as usize;
+            if !self.threads[t].running || self.threads[t].halted { return Ok(StopReason::Halt); }
+            let pc = self.threads[t].regs.pc;
+            let ici = ((pc >> 2) & 0xFFFF) as usize;
+            let e = self.icache[ici];
+            if !self.fast_pc_ok(pc) || !(self.icache_on && e.0 == pc && e.3 == self.memory.code_gen[(pc >> 12) as usize] && e.4 == self.memory.code_epoch) {
+                return self.step_body();
+            }
+            let (insn, tpl) = (e.1, e.2);
+            if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
+            if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
+            if !self.itc_deferred.is_empty() && self.instruction_count % 64 == 0 { self.itc_flush_deferred()?; }
+            if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
+            if self.trace_enabled { self.trace.push((t as u8, pc, insn)); }
+            self.idle_skip();
+            let flow = match tpl {
+                None => Flow::Stop("no matching opcode template".into()),
+                Some(tp) => self.exec(insn, pc, tp)?,
+            };
+            self.pending_cycles = match (&flow, tpl) {
+                (Flow::Jump(_), Some(tp)) => self.insn_cycles(tp, insn, true),
+                (_, Some(tp)) => self.insn_cycles(tp, insn, false),
+                _ => 1,
+            };
+            match flow {
+                Flow::Next => {
+                    let r = &mut self.threads[t].regs;
+                    let mut np = pc.wrapping_add(4);
+                    if r.ct[8] != 0 && pc == r.ct[9] && r.ct[10] != 0 {
+                        r.ct[10] -= 1;
+                        np = r.ct[8];
+                    } else if r.ct[5] != 0 && pc == r.ct[6] && r.ct[7] != 0 {
+                        r.ct[7] -= 1;
+                        np = r.ct[5];
+                    }
+                    r.pc = np;
+                }
+                Flow::Jump(a) => self.threads[t].regs.pc = a,
+                Flow::Stop(what) => {
+                    let name = self.decode.get(insn).map(|t| t.name).unwrap_or("?");
+                    self.last_fault = Some(Fault { pc, insn, what: format!("{} ({})", what, name) });
+                    self.stop_reason = StopReason::InvalidInstruction(insn);
+                    return Ok(self.stop_reason);
+                }
+            }
+            self.instruction_count += 1;
+            self.cycle_count += self.pending_cycles as u64;
+            self.jit_stats.0 += 1;
+        }
+        Ok(StopReason::None)
+    }
+
+    /// Fetch, per-PC handling and execution of one instruction of the active
+    /// thread (the part of a step after `step_prologue`).
+    fn step_body(&mut self) -> Result<StopReason> {
         let t = self.active_thread as usize;
         if !self.threads[t].running || self.threads[t].halted {
             return Ok(StopReason::Halt);
@@ -1132,30 +1255,6 @@ impl MetaCpu {
         if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
         if !self.itc_deferred.is_empty() && self.instruction_count % 64 == 0 { self.itc_flush_deferred()?; }
         if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
-        // METAEMU_KEYS=insn:ch:val[,insn:ch:val...]: from instruction `insn`
-        // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
-        // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
-        // index `val`; ch 100/101 = `val` detents on encoder 0/1.
-        if self.dbg_any {
-            static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
-            let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
-                let p: Vec<&str> = e.split(':').collect();
-                Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?))
-            }).collect::<Vec<_>>()).map(|mut v| { v.sort_by_key(|e: &(u64, usize, i32)| e.0); v }).unwrap_or_default());
-            // Sorted schedule + cursor: O(1) per step instead of a full scan.
-            static KI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let mut ki = KI.load(std::sync::atomic::Ordering::Relaxed);
-            while ki < ks.len() && ks[ki].0 < self.instruction_count { ki += 1; }
-            KI.store(ki, std::sync::atomic::Ordering::Relaxed);
-            for &(n, ch, v) in ks[ki..].iter().take_while(|e| e.0 == self.instruction_count) {
-                {
-                    if ch >= 100 { crate::peripherals::panel_encoder(ch - 100, v); }
-                    else if ch >= 10 { crate::peripherals::panel_ladder(ch - 10, if v < 0 { None } else { Some(v) }); }
-                    else { crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) }); }
-                    eprintln!("[KEYS] insn {} ADC ch{} = {}", n, ch, v);
-                }
-            }
-        }
         // METAEMU_DUMP_AT=insn:addr:len (hex addr/len): hex-dump memory once.
         if self.dbg_any {
             static DA: std::sync::OnceLock<Option<(u64, u32, u32)>> = std::sync::OnceLock::new();

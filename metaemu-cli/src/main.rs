@@ -336,6 +336,9 @@ fn run_ram(
     print_regs(&cpu);
 
     let mut executed = 0u64;
+    let ic0 = cpu.instruction_count;
+    let mut next_print = 1_000_000u64;
+    let mut next_drain = 1_000_000u64;
     loop {
         if max_instr > 0 && executed >= max_instr {
             println!("\nReached max instructions ({})", max_instr);
@@ -343,7 +346,8 @@ fn run_ram(
         }
 
         let reason = cpu.step()?;
-        executed += 1;
+        // A step can run a whole block (METAEMU_JIT): count real instructions.
+        executed = cpu.instruction_count - ic0;
 
         match reason {
             StopReason::None => {}
@@ -374,7 +378,8 @@ fn run_ram(
         }
 
         // Progress indicator
-        if executed % 1_000_000 == 0 {
+        if executed >= next_print {
+            next_print += 1_000_000;
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
@@ -476,6 +481,9 @@ fn run_flash(
     }
 
     let mut executed = 0u64;
+    let ic0 = cpu.instruction_count;
+    let mut next_print = 1_000_000u64;
+    let mut next_drain = 1_000_000u64;
     loop {
         // Run USB host simulation step
         if let Some(ref mut host) = usb_host {
@@ -498,7 +506,8 @@ fn run_flash(
         }
 
         let reason = cpu.step()?;
-        executed += 1;
+        // A step can run a whole block (METAEMU_JIT): count real instructions.
+        executed = cpu.instruction_count - ic0;
 
         match reason {
             StopReason::None => {}
@@ -528,14 +537,16 @@ fn run_flash(
             }
         }
 
-        if executed % 1_000_000 == 0 {
+        if executed >= next_print {
+            next_print += 1_000_000;
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
         // METAEMU_LCD_TRACE: log framebuffer changes (see `lcd_trace`).
-        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
+        if executed >= next_drain {
+            next_drain += 1_000_000; lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
     }
     audio_finish(&cpu, &mut audio_sink)?;
 
@@ -691,6 +702,9 @@ fn run_flash_rom(
     let mut panel_script: VecDeque<(u64, Vec<String>)> = panel_script.into();
 
     let mut executed = 0u64;
+    let ic0 = cpu.instruction_count;
+    let mut next_print = 1_000_000u64;
+    let mut next_drain = 1_000_000u64;
     loop {
         if max_instr > 0 && executed >= max_instr {
             println!("
@@ -721,7 +735,8 @@ Reached max instructions ({})", max_instr);
         }
 
         let reason = cpu.step()?;
-        executed += 1;
+        // A step can run a whole block (METAEMU_JIT): count real instructions.
+        executed = cpu.instruction_count - ic0;
 
         match reason {
             StopReason::None => {}
@@ -755,7 +770,8 @@ Invalid instruction {:08X} at {:08X}", instr, cpu.active_regs_ref().pc);
             }
         }
 
-        if executed % 1_000_000 == 0 {
+        if executed >= next_print {
+            next_print += 1_000_000;
             print!("
 Executed: {} instructions", executed);
             use std::io::{self, Write};
@@ -764,7 +780,8 @@ Executed: {} instructions", executed);
         // METAEMU_LCD_TRACE=1: log every front-panel framebuffer change (checked
         // every 1M insns) with instruction count, emulated time and wall time;
         // METAEMU_LCD_TRACE=prefix also saves each frame as prefix_<insn>.pgm.
-        if executed % 1_000_000 == 0 { lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
+        if executed >= next_drain {
+            next_drain += 1_000_000; lcd_trace(&cpu, executed); audio_drain(&cpu, &mut audio_sink)?; }
     }
     audio_finish(&cpu, &mut audio_sink)?;
 

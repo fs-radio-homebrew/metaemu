@@ -371,6 +371,15 @@ impl MetaCpu {
 
     /// Called on every step before decode. Returns Some(..) when the
     /// instruction at `pc` was replaced by a native function call.
+    /// `hle_step` would do nothing at `pc` now: no rescan due, no entry or
+    /// ROM slot at this PC (used by the block runner).
+    #[inline]
+    pub(super) fn hle_fast_ok(&self, pc: u32) -> bool {
+        if self.instruction_count >= self.hle.next_scan && !env_on!("METAEMU_NO_BN_HLE") && !env_on!("METAEMU_NO_HLE") { return false; }
+        let pb = ((pc >> 2) & 0xFFFF) as usize;
+        match self.hle.pc_bits.get(pb >> 6) { Some(w) => w >> (pb & 63) & 1 == 0, None => false }
+    }
+
     pub(super) fn hle_step(&mut self, t: usize, pc: u32) -> Option<StopReason> {
         let verify = env_on!("METAEMU_HLE_VERIFY");
         if verify && !self.hle.checks.is_empty() { self.hle_verify_return(t, pc); }
