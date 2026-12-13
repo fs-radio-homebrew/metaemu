@@ -39,7 +39,8 @@ struct Feeder {
 
 impl AudioCallback<i16> for Feeder {
     fn callback(&mut self, stream: &mut AudioStream, requested: i32) {
-        let want = (requested.max(0) as usize) / 2; // i16 samples
+        // The sdl3 wrapper already converts SDL's byte count to i16 samples.
+        let want = requested.max(0) as usize;
         if want == 0 { return; }
         let ch = self.format.channels.max(1) as usize;
         let per_ms = self.format.sample_rate as usize * ch / 1000;
