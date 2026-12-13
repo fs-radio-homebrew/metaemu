@@ -18,9 +18,22 @@ Branch attivo: `main`. Build: `cargo build --release -p metaemu-core -p metaemu-
    è continuo (5,48 s senza buchi dopo l'avvio), ma la riproduzione richiede
    ~38 M insn/s emulate e l'interprete ne fa ~3–4 M/s sulla VM → in UI arriva
    ~10% dell'audio e SDL scatta (verifica: `METAEMU_AUDIO_STATS=1`). Il jitter
-   buffer SDL (commit 137102d) non può compensare. Da fare: profilare `step()`
-   (decode/dispatch, istruzioni DSP), cache di decodifica, idle skip più
-   aggressivo.
+   buffer SDL (commit 137102d) non può compensare.
+   **Fatto (2026-12-13, perf su VM)**: 150 M insn della riproduzione MP3 da
+   41,2 s a 23,8 s (−42%, ~6,3 M insn/s), WAV e tempo simulato identici
+   byte per byte. Interventi: variabili d'ambiente in cache nei percorsi critici
+   (`env_flag!`/`env_on!`, prima ~10% in getenv/strncmp), bitmap dei PC prima
+   delle HashMap SipHash di hook/breakpoint, bitmap esatta dei PC prima delle
+   ricerche lineari HLE (`hle.found`, slot ROM), bitmap delle pagine HLE,
+   ricerca binaria in `hle_scan`, cursore ordinato per `METAEMU_KEYS`, una sola
+   decodifica per istruzione, progresso CLI ogni 1 M.
+   **Resta** (~6× sotto il tempo reale): `step()` 29%, `exec` 11%,
+   `DecodeCache::get` 9%, `Memory::read32` 6% + BTreeMap 2% (coremem
+   0x8000xxxx passa dalla BTreeMap: cache dell'ultima regione), `hle_scan` 4%
+   (riscansione periodica di tutta la RAM), `TraceRing::push` 3,5%,
+   `idle_skip` 3%. Passi strutturali successivi: blocchi pre-decodificati,
+   `schedule/tick_irq_sources/deliver_irqs/tick_timers` non a ogni
+   istruzione (cambia il timing: va validato), TraceRing opzionale.
 2. **Blocco dopo ~2–5 s ("LOADING 0:0x" poi stop)**: deadlock mailbox del task
    stream T2 (`0xB03E0344`): a ogni ciclo pompa arriva la terna eventi
    0x108/0x104/0x103 (2 messaggi in mailbox) contro 1 lettura → pool 16 pieno.

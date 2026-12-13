@@ -1340,6 +1340,7 @@ impl MetaCpu {
                     t, ret, a, self.rd32(a[4]), self.instruction_count, src.join(" "), ctx.join(" "));
             }
         }
+        let tpl = self.decode.get(insn);
         let flow = if pc == 0x8000_2264 && self.active_regs_ref().d1[4] == 0x8003_86fc {
             let slot = self.active_regs_ref().d1[3];
             let word = self.fsb.as_ref().map(|f| f.lock().unwrap().mcp_pop_word(slot)).unwrap_or(0);
@@ -1347,14 +1348,14 @@ impl MetaCpu {
             self.active_regs().d0[0] = word;
             Flow::Jump(0x8003_86fc)
         } else {
-            match self.decode.get(insn) {
+            match tpl {
                 None => Flow::Stop("no matching opcode template".into()),
                 Some(tp) => self.exec(insn, pc, tp)?,
             }
         };
         // Charge this instruction's cycle cost to the NEXT tick_timers() call.
         // (Cycle-accurate CPI model; `taken` = the PC was redirected.)
-        self.pending_cycles = match (&flow, self.decode.get(insn)) {
+        self.pending_cycles = match (&flow, tpl) {
             (Flow::Jump(_), Some(tp)) => self.insn_cycles(tp, insn, true),
             (_, Some(tp)) => self.insn_cycles(tp, insn, false),
             _ => 1,
