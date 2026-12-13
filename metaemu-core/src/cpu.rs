@@ -1710,7 +1710,10 @@ impl MetaCpu {
         let tt = ((id as i32) >> 26) as i64;
         let trace = env_on!("METAEMU_ITC_TRACE");
         if trace { eprintln!("[ITC] T{} op {} -> T{} args {:08x} {:08x} {:08x} {:08x} {:08x} insn={}", s, op, tt, a[0], a[1], a[2], a[3], a[4], self.instruction_count); }
-        if tt < 0 || tt as usize >= NUM_HW_THREADS || !self.threads[tt as usize].running { return Ok((0, 0xFFFF_FFFF)); }
+        if tt < 0 || tt as usize >= NUM_HW_THREADS || !self.threads[tt as usize].running {
+            if trace { eprintln!("[ITC]   reject: target T{} not running", tt); }
+            return Ok((0, 0xFFFF_FFFF));
+        }
         let t = tt as usize;
         let gbp_t = self.threads[t].regs.a1[0];
         if op == 4 {
@@ -1724,7 +1727,10 @@ impl MetaCpu {
         }
         let ptbi = self.itc_ptbi(gbp_t);
         let idx = op.wrapping_sub(4);
-        if ptbi == 0 || idx > 0x1F { return Ok((0, 0xFFFF_FFFF)); }
+        if ptbi == 0 || idx > 0x1F {
+            if trace { eprintln!("[ITC]   reject: ptbi {:08x} idx {}", ptbi, idx); }
+            return Ok((0, 0xFFFF_FFFF));
+        }
         let hfn = self.rd32(ptbi + 16 + 4 * idx);
         if hfn == 0 {
             if trace { eprintln!("[ITC]   no handler for op {} on T{}", op, t); }

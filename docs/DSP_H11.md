@@ -652,3 +652,32 @@ non torna: dopo 229,3779 M il server non riceve nessuna richiesta del parser
 (il successivo ritorno a 230,4225 M è un messaggio listener `0xB08C03E0`).
 Prossimo passo: seguire la destinazione di quell'elemento (RPC T2→T0 o coda
 `0xB05BF040`) tra 229,40 e 229,41 M e capire chi doveva restituirlo.
+
+#### Correzione e catena completa (stessa sessione, più tardi)
+
+- **Errore nella revisione sopra**: i 41 `0xB03DE848` registrati sono gli
+  *inserimenti* del listener nella mailbox (il campo `msg+8 = 0xB08C03C0` è il
+  pool proprietario, non la destinazione). Conteggio corretto fino a 230,7 M:
+  **41 inserimenti** (coppie 0x104/0x103 ogni ~5 M insn, da 130,1 M) contro
+  **25 letture** → lo squilibrio 2:1 è reale; il ramo "parcheggio" del flag
+  `0x338` invece non interviene mai (flag sempre 0).
+- Il pool del parser `0xB006A550` ha più elementi (indirizzi `0xB0053B80`,
+  `…C00`, `…C80`, `…D00`): sono i frame MP3 consegnati al decoder T0 (mailbox
+  `0xB0272048`, T0 riceve `0xB0053D00` a 229,4053 M). Il parser che aspetta il
+  pool è backpressure normale: T0 tiene i frame finché il pool PCM `0xB021A318`
+  si libera (attesa 3,99 M insn, fine 230,325 M); subito prima T0 emette la
+  terna (`0xB009A2D0`: 0x0108001A, 0x0104001A, 0x0103001A).
+- Catena: terna → RPC 0x1B T0→T2 → listener → mailbox (+2 per ciclo) → il task
+  stream legge ~1 per ciclo perché tra una lettura e l'altra è fermo sul pool
+  buffer → pool messaggi 16 vuoto a 230,72 M → server RPC T2 fermo → nessun
+  rilascio frame/buffer → tutto fermo.
+- ITC verificato: tutti i messaggi, compreso l'ack 0x1003 a 229,4062 M,
+  vengono consegnati (aggiunte tracce `reject:` sui ritorni silenziosi di
+  `itc_request`).
+- `METAEMU_SPDIF_RATE` con `METAEMU_DMA_PACE=1`: 44100/43000/40000 danno un WAV
+  identico; 22050 e 11025 spostano poco il blocco (WAV 1,02 MB / 0,98 MB). Il
+  ritmo d'uscita non è la leva.
+- Domanda aperta: sull'hardware la coda S/PDIF non dovrebbe svuotarsi a ogni
+  ciclo (niente terna) oppure il task stream dovrebbe girare più spesso. Il
+  processo host è sempre al 100% CPU: va escluso che il carico (vedi
+  profiling) alteri il ritmo relativo dei thread emulati.
