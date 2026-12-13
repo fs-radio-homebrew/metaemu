@@ -705,3 +705,30 @@ Da capire: l'ISR class-20 `0xB009A8D8` legge il registro dati del canale
 altrimenti drena messaggi FSB dall'MCP (`0x800386AC`). Senza modello MCP
 (coprocessore audio) il firmware non riceve i messaggi di completamento attesi:
 sospetto principale per il prossimo passo.
+
+#### Semantica di 0x103 = underrun reale (2026-12-13, pomeriggio)
+
+- `0xB009F4BC` = submit di un buffer PCM sulla coda d'uscita (globale
+  `[0xB05CBFC4]`): `*q += 1`, stato messaggio `+0x27` = argomento, avvia la
+  pompa (`q+0x5C` o `q+0x58`).
+- `0xB009F2E4` = callback di ritiro buffer, chiamata dalle ISR MDC
+  `0xB009AA24` (ch5, ctx+0x150) e `0xB009AB20` (ch6, ctx+0x64) tramite
+  `ctx+0xC`: `*q -= 1`; se la coda arriva a 0 e il messaggio non ha stato →
+  `q[2]=4`, stato 3, completamento immediato (`0xB009EF8C`) e
+  `0x80035160(q+0xD0, 3)` ⇒ **evento 0x103 = uscita a secco**; poi 0x104 dal
+  messaggio successivo (stato `q[2]`=4).
+- Con `METAEMU_DMA_PACE=desc` (−265 M): per ciclo 4 submit e 4 ritiri, ma i
+  ritiri arrivano 1 alla volta da ch5 e **3 in raffica** da ch6 a fine lista
+  (es. 204,1095 / 204,1109 / 204,1114 / 204,1121 M): la raffica azzera la coda
+  prima che il decoder abbia reinviato ⇒ underrun a ogni ciclo, terna ancora
+  presente (48 allocazioni del listener fino a 263 M, quindi peggio del modo
+  `1`).
+- Prova scartata: alzare l'IRQ di ch5/6 solo con `ctrl` bit31 (il firmware lo
+  mette solo su ch6). La terna sparisce, ma il decoder resta fermo per sempre sul
+  pool PCM `0xB021A318` (dal 135,9 M): l'ISR di ch5 serve a ritirare i buffer.
+  Le due ISR si dividono il ritiro, non lo raddoppiano.
+- Prossimo passo: capire perché l'ISR di ch6 ritira 3 buffer in un colpo.
+  Possibilità: conteggio da un messaggio FSB, cioè dal registro dati
+  `0x02001000+ch*0x20` letto da `0x800386AC`, con `len-2` ritiri se `len ≥ 4`.
+  Va modellato l'avanzamento per descrittore su ch6 come su ch5, in modo che
+  ogni canale ritiri il proprio buffer quando lo termina.
