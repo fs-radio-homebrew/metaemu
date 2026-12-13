@@ -2,10 +2,10 @@
 mod opcodes_gen;
 pub use opcodes_gen::OPTAB;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InsnType { Gp, Fpu, Dsp, DspFpu }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Enc {
     None, MovU2U, MovPort, Mmov, Mdrd, MovlTtrec, GetSet, GetSetExt, MgetMset, CondSet, Xfr,
     MovCt, Swap, Jump, Callr, Alu, Shift, MinMax, Bitop, Cmp, Branch, Kick, Switch, Cacher,

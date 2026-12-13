@@ -16,6 +16,7 @@ pub mod flash;
 pub mod hw;
 pub mod hwdetect;
 pub mod isa;
+pub mod jit;
 pub mod loader;
 pub mod memory;
 pub mod peripherals;

@@ -10,3 +10,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 log = { workspace = true }
+cranelift-codegen = { version = "0.138.1", optional = true }
+cranelift-frontend = { version = "0.138.1", optional = true }
+cranelift-jit = { version = "0.138.1", optional = true }
+cranelift-module = { version = "0.138.1", optional = true }
+cranelift-native = { version = "0.138.1", optional = true }
+
+[features]
+default = ["jit"]
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native"]
+cranelift-codegen = ["dep:cranelift-codegen"]
+cranelift-frontend = ["dep:cranelift-frontend"]
+cranelift-jit = ["dep:cranelift-jit"]
+cranelift-module = ["dep:cranelift-module"]
+cranelift-native = ["dep:cranelift-native"]

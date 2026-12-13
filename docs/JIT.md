@@ -1,0 +1,71 @@
+# JIT a blocchi per metaemu (Cranelift)
+
+Stato: **avviato** (2026-12-13). Toolchain in posizione (feature `jit`, attiva
+di default, crate Cranelift 0.138, compila per Linux e `x86_64-pc-windows-gnu`).
+Nessun codice generato ancora in uso.
+
+## Perché
+
+Durante la riproduzione MP3 (0037) la CPU emulata esegue circa 163 M
+istruzioni per secondo simulato, quasi senza idle. L'interprete fa circa 8–9 M
+istruzioni al secondo, quindi è circa 19 volte sotto il tempo reale. Il profilo
+host è piatto (voce massima 3,6%): l'overhead è distribuito sul dispatch per
+istruzione e non si elimina con ritocchi locali.
+
+## Carico da coprire (`METAEMU_TMPL_STATS=200000000`, 20 M insn di riproduzione)
+
+| Famiglia | Quota |
+|---|---|
+| Alu/Gp (MOV 8,7 ADD 8,0 SUB 3,4 AND 2,1 OR 1,8 MOVT 1,2 …) | 28,2% |
+| GetSet/Gp (GETD 7,2 SETD 3,5 SETB 2,3 GETB 1,2 …) | 16,2% |
+| Dtemplate/Dsp (T1 6,7 T0 1,2 T3 1,2 T2 0,9) | 11,0% |
+| Branch/Gp (BR, Bcc) | 9,7% |
+| MovU2U/Gp | 7,4% |
+| Cmp/Gp (CMP 5,7 TST 0,9) | 6,8% |
+| GetSetExt/Gp (GETD/GETL/SETD estesi) | 6,7% |
+| Dalu/Dsp | 5,4% |
+| Shift/Gp | 2,9% |
+| Callr, Bitop, MgetMset, Jump, Swap, … | ~5% |
+
+Primo obiettivo: Alu, MovU2U, Cmp, Shift, GetSet(Ext), Branch e Callr GP, circa
+il **78%**. DSP (16,5%) e tutto il resto restano all'interprete (ibrido).
+
+## Disegno
+
+- **Blocco** = sequenza di istruzioni GP supportate a partire da un PC, chiusa
+  da un salto o da un'istruzione non supportata. Non entra in un blocco un PC
+  "speciale": hook (`pc_filter`), breakpoint, voci HLE (`hle.pc_bits`), stub ROM
+  `0x80001FFC..0x80002314`, intercettazioni ROM (`0x80002264`, `0x8000227C`,
+  `0x800022F4/8`, …), ritorni CALLWATCH/KDUMP.
+- **Funzione generata**: `extern "C" fn(regs: *mut RegisterFile, ctx: *mut
+  MetaCpu) -> u32`. Opera sui registri in memoria (load/store per campo, offset
+  da `memoffset`), con gli accessi a memoria tramite helper `extern "C"` che
+  chiamano `Memory::read32/write32`. Così MMIO, DMA e il contatore `code_gen`
+  restano esatti. Ritorna il numero di istruzioni eseguite; il PC finale va in
+  `regs.pc`.
+- **Cache**: per PC, validata come la cache delle istruzioni (`code_gen` della
+  pagina e `code_epoch`). Si compila dopo N esecuzioni del blocco (hotness).
+- **Tempo e scheduler**: un blocco non supera `slice_left` né il prossimo
+  confine dei timer. Dopo il blocco si sommano i cicli (`insn_cycles` per
+  istruzione, calcolati alla compilazione) e si eseguono
+  `tick_timers`/`check_triggers`/IRQ come dopo un passo. Il timing cambia di
+  poche istruzioni (come `METAEMU_IRQ_BATCH`).
+- **Fallback**: `METAEMU_NO_JIT=1` disattiva; un blocco con istruzioni non
+  supportate ricade sull'interprete istruzione per istruzione.
+
+## Validazione (scelta: solo WAV)
+
+WAV della riproduzione su 700 M–1 G istruzioni: continuo, stessa durata e
+contenuto confrontabile con l'interprete. Il byte-per-byte non è garantito,
+perché il raggruppamento dei timer sposta l'interleaving dei thread. Più il
+tempo simulato e l'elenco `[HLE]`.
+
+## Passi
+
+1. ✅ Toolchain Cranelift (Linux + Windows), istogramma dei template.
+2. Struttura: cache dei blocchi, ricerca del blocco, integrazione in `step()`
+   dietro `METAEMU_JIT=1`, inizialmente con blocchi "vuoti" (solo interprete),
+   per misurare la copertura effettiva dei blocchi.
+3. Codegen Alu/MovU2U/Cmp/Shift (registri D0/D1/A0/A1, flag ZNCV).
+4. GetSet/GetSetExt via helper di memoria; Branch/Callr come uscita del blocco.
+5. Attivazione di default dopo la validazione sul WAV; poi DSP se serve.

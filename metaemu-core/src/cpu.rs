@@ -460,7 +460,7 @@ impl MetaCpu {
             icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
             irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
             dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_KEYS", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
-                      "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP"].iter().any(|v| std::env::var_os(v).is_some()),
+                      "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP", "METAEMU_TMPL_STATS"].iter().any(|v| std::env::var_os(v).is_some()),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
                 let a = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
@@ -1381,6 +1381,32 @@ impl MetaCpu {
             }
         }
         let tpl = match ic_tpl { Some(t) => t, None => self.decode.get(insn) };
+        // METAEMU_TMPL_STATS=from (decimal insns): histogram of executed
+        // templates (name/encoding) after `from`, top 40 printed every 20M
+        // insns. Sizes the JIT's first coverage target.
+        if self.dbg_any {
+            static FROM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+            if let Some(from) = *FROM.get_or_init(|| std::env::var("METAEMU_TMPL_STATS").ok().and_then(|v| v.parse().ok())) {
+                if self.instruction_count >= from {
+                    static H: std::sync::Mutex<Option<HashMap<(&'static str, Enc, InsnType), u64>>> = std::sync::Mutex::new(None);
+                    let mut g = H.lock().unwrap();
+                    let h = g.get_or_insert_with(HashMap::new);
+                    if let Some(tp) = tpl { *h.entry((tp.name, tp.enc, tp.ty)).or_insert(0) += 1; }
+                    if (self.instruction_count - from) % 20_000_000 == 19_999_999 {
+                        let tot: u64 = h.values().sum();
+                        let mut v: Vec<_> = h.iter().map(|(k, c)| (*c, *k)).collect();
+                        v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        let mut by_enc: HashMap<(Enc, InsnType), u64> = HashMap::new();
+                        for (c, k) in &v { *by_enc.entry((k.1, k.2)).or_insert(0) += c; }
+                        let mut e: Vec<_> = by_enc.into_iter().collect();
+                        e.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+                        eprintln!("[TMPL] insn {} total {}", self.instruction_count, tot);
+                        for (k, c) in &e { eprintln!("[TMPL] enc {:?}/{:?} {:.2}%", k.0, k.1, *c as f64 * 100.0 / tot as f64); }
+                        for (c, k) in v.iter().take(40) { eprintln!("[TMPL]   {:10} {:?}/{:?} {:.2}%", k.0, k.1, k.2, *c as f64 * 100.0 / tot as f64); }
+                    }
+                }
+            }
+        }
         let flow = if pc == 0x8000_2264 && self.active_regs_ref().d1[4] == 0x8003_86fc {
             let slot = self.active_regs_ref().d1[3];
             let word = self.fsb.as_ref().map(|f| f.lock().unwrap().mcp_pop_word(slot)).unwrap_or(0);
