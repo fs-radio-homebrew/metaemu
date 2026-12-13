@@ -732,3 +732,31 @@ sospetto principale per il prossimo passo.
   `0x02001000+ch*0x20` letto da `0x800386AC`, con `len-2` ritiri se `len ≥ 4`.
   Va modellato l'avanzamento per descrittore su ch6 come su ch5, in modo che
   ogni canale ritiri il proprio buffer quando lo termina.
+
+## 2026-12-13 sera: blocco della mailbox risolto (DMA d'uscita "live")
+
+I nodi dell'uscita (ch5 `0xB0271560..C0`, ch6 `0xB0271620..80`) formano un
+**anello** (560→580→5A0→5C0→560). Il firmware sposta un terminatore (bit31 nel
+conteggio e `next=0`) quando aggancia un buffer nuovo. Il DMA reale segue
+l'anello dal vivo e si ferma solo sul terminatore. L'emulatore invece leggeva la
+catena una sola volta all'avvio e chiudeva la lista dopo 4 descrittori,
+spegnendo `ctrl` bit18. Per l'ISR `0xB009A8D8` (`ctrl & 0x50000 == 0` = canale
+fermo) quella condizione significa flush: ritirava tutti i buffer in coda
+(ramo `0xB009AB20`), anche quelli già ritirati uno per interrupt. La coda
+andava a 0, scattava l'underrun (0x103, poi 0x104), la mailbox del task stream
+saturava e tutto si bloccava.
+
+Nuovo default `METAEMU_DMA_PACE` assente o `live` (`memory.rs`
+`live_start`/`poll_live_desc`): ogni descrittore viene catturato all'avvio e
+completato dopo la sua durata audio con un IRQ di descrittore. Poi si rilegge
+`next` in quel momento: `0` = fine lista, altrimenti si prosegue sul nodo
+successivo. Un rilancio della lista su un canale già attivo viene ignorato. Gli
+altri valori restano: `0` istantaneo, `1` per lista, `desc` per descrittore.
+
+Risultato (CLI, 1 G insn): WAV continuo di **25,6 s** (prima 5,5 s), anche con il
+log del firmware attivo (24,9 s). Nessuna attesa del listener resta aperta.
+Nuovo stop verso 628 M: le letture USB del file si fermano dopo **256 KB
+contigui** (LBA 14434..14945); da indagare (lettura stream / FAT).
+Campionamento PC durante la riproduzione (`METAEMU_PCSAMPLE`): i cicli più caldi
+sono DSP veri della decodifica (T0 `0x8000542C..38`, `0xB008F618..`) e un
+ciclo di calcolo su T2 (`0xB0410FE4..`, con `UModDi3`), non polling.
