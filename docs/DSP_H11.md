@@ -620,3 +620,35 @@ Esito (NO_FW_LOG): WAV 186 KB → 744 KB; con anche `METAEMU_DMA_PACE=1`
 (prima ~12). La terna 0x108/0x104/0x103 resta a ogni ciclo pompa: la sua
 semantica "canale vuoto" va rivista; il deadlock della mailbox stream
 (2 eventi per ciclo contro 1 lettura) rimane.
+
+### Revisione 2026-12-13: la terna NON satura la mailbox (diagnosi corretta)
+
+Disassemblato del ciclo del task stream `0xB03E0344` (fine ciclo `0xB03E0D28..0xB03E0DD8`):
+dopo ogni passo legge **un** messaggio da `obj+0xB8` (`0xB03DFBA0`, timeout 0 se
+c'è lavoro, -1 se idle). Se il flag `obj+0x338` è acceso e `msg+4` ∈ 7..11 il
+messaggio è parcheggiato in `obj+0xD0` (`0xB03DE848`) e non liberato; se il flag
+è spento prima svuota `obj+0xD0`, poi gestisce il messaggio e lo rende al pool
+`obj+0x100` (`0xB03E0340`). Flag: acceso in `0xB03E0DF4` (`0xB03DEF0C(0,1)`),
+spento in `0xB03DF24C` (`0xB03DEF0C(1,0)`).
+
+Misura (`METAEMU_KDUMP` su `0xB03E0D54` e `0xB03DE848`, run NO_FW_LOG+DMA_PACE):
+flag `0x338` = 0 in tutti i 25 passaggi; i messaggi cmd 9 (0x103) e cmd 0xA
+(0x104) tornano regolarmente al pool `0xB08C03C0` (41 rilasci). Quindi lo
+"squilibrio 2:1" non esiste: la terna è innocua finché il task stream gira.
+
+Ordine reale del blocco (`METAEMU_CALLWATCH`, -m 231M/420M):
+1. **229,4066 M** parser T2 attende il pool a 1 elemento `0xB006A550`
+   (`0x80031FF8` da `0x800320C8`) e non lo riavrà più; l'ultimo elemento l'aveva
+   preso a 229,4006 M;
+2. 229,4550 M task stream attende `0xB05C6230` (buffer di stream, li libera il
+   parser) → smette di leggere la mailbox;
+3. 230,7233 M listener eventi (dentro il server RPC T2) trova vuoto il pool
+   messaggi `obj+0x100` (`0x8002100C` da `0xB03DE7EC`) → server RPC fermo;
+4. 233,8 M T0 si ferma sul semaforo del canale kernel `0xB00CED00`
+   (`0x80021768` da `0x800341D4`) anche con NO_FW_LOG.
+La mailbox piena è una **conseguenza**. Causa a monte: l'elemento di
+`0xB006A550` preso dal parser a 229,4006 M (frame MP3 verso T0 / richiesta RPC)
+non torna: dopo 229,3779 M il server non riceve nessuna richiesta del parser
+(il successivo ritorno a 230,4225 M è un messaggio listener `0xB08C03E0`).
+Prossimo passo: seguire la destinazione di quell'elemento (RPC T2→T0 o coda
+`0xB05BF040`) tra 229,40 e 229,41 M e capire chi doveva restituirlo.
