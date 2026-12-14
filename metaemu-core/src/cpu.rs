@@ -39,6 +39,25 @@ mod cdmcu;
 
 pub const NUM_HW_THREADS: usize = 4;
 
+
+/// METAEMU_CYC_STATS=1: core cycles charged per encoding (interpreted path)
+/// and per native trace, printed every 100 M instructions.
+pub(crate) fn cyc_note(key: &'static str, insns: u64, cycles: u64, ic: u64) {
+    use std::sync::Mutex;
+    static M: Mutex<Option<(HashMap<&'static str, (u64, u64)>, u64)>> = Mutex::new(None);
+    let mut g = M.lock().unwrap();
+    let (h, next) = g.get_or_insert_with(|| (HashMap::new(), 100_000_000));
+    let e = h.entry(key).or_insert((0, 0)); e.0 += insns; e.1 += cycles;
+    if ic >= *next {
+        *next = ic + 100_000_000;
+        let (ti, tc): (u64, u64) = h.values().fold((0, 0), |a, v| (a.0 + v.0, a.1 + v.1));
+        let mut v: Vec<_> = h.iter().map(|(k, v)| (*k, *v)).collect();
+        v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        eprintln!("\n[CYC] insn={} total insns={} cycles={} cpi={:.2}", ic, ti, tc, tc as f64 / ti.max(1) as f64);
+        for (k, (i, cy)) in v.iter().take(14) { eprintln!("[CYC]   {:<12} insns={:>11} cycles={:>11} ({:.1}%) cpi={:.2}", k, i, cy, *cy as f64 * 100.0 / tc.max(1) as f64, *cy as f64 / (*i).max(1) as f64); }
+        h.clear();
+    }
+}
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -1228,6 +1247,7 @@ impl MetaCpu {
                 (_, Some(tp)) => self.insn_cycles(tp, insn, false),
                 _ => 1,
             };
+            if crate::env_flag!("METAEMU_CYC_STATS") { cyc_note(tpl.map_or("none", |t| t.name), 1, self.pending_cycles as u64, self.instruction_count); }
             match flow {
                 Flow::Next => {
                     let r = &mut self.threads[t].regs;
@@ -1382,6 +1402,7 @@ impl MetaCpu {
         self.instruction_count += n as u64;
         self.cycle_count += cyc as u64;
         self.pending_cycles = cyc;
+        if crate::env_flag!("METAEMU_CYC_STATS") { cyc_note("<native>", n as u64, cyc as u64, self.instruction_count); }
         self.slice_left = self.slice_left.saturating_sub(n - 1);
         // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
         let (a, b) = (ic0, ic0 + n as u64 - 1);
@@ -1893,6 +1914,7 @@ impl MetaCpu {
             (_, Some(tp)) => self.insn_cycles(tp, insn, false),
             _ => 1,
         };
+        if crate::env_flag!("METAEMU_CYC_STATS") { cyc_note(tpl.map_or("none", |t| t.name), 1, self.pending_cycles as u64, self.instruction_count); }
         match flow {
             Flow::Next => {
                 let r = &mut self.threads[t].regs;

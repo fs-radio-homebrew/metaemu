@@ -202,6 +202,7 @@ impl MetaCpu {
             // next tick advances every TXTIMER by `us` microseconds.
             Kind::Udelay => {
                 if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE") { return None; }
+                if env_on!("METAEMU_TRACE_UDELAY") { eprintln!("\n[UDELAY] us={} ret={:08x}", a[0], self.threads[self.active_thread as usize].regs.d1[4]); }
                 Out { d0: None, d1: None, writes: vec![], cycles: (a[0] + 1).saturating_mul(self.cpu_mhz) }
             }
             // dsp_gain(int32_t *buf, u32 gain, int frames, 0): in place on
@@ -437,6 +438,7 @@ impl MetaCpu {
         self.pending_cycles = out.cycles;
         self.instruction_count += 1;
         self.cycle_count += out.cycles as u64;
+        if crate::env_flag!("METAEMU_CYC_STATS") { crate::cpu::cyc_note(match kind { Kind::UModDi3 => "h:UModDi3", Kind::MulDi3 => "h:MulDi3", Kind::Udelay => "h:Udelay", Kind::DspGain => "h:DspGain", Kind::DivSi3 | Kind::UDivSi3 | Kind::ModSi3 | Kind::UModSi3 => "h:div32", Kind::DspSkip => "h:DspSkip", _ => "h:Bn" }, 1, out.cycles as u64, self.instruction_count); }
         Some(StopReason::None)
     }
 

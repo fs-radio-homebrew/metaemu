@@ -798,3 +798,34 @@ risponde con l'ack) ma il server RPC in attesa su `0xB05E27BC` non viene risvegl
 attesa kernel), finché un evento non correlato ~38 s dopo (attività USB) fa girare lo
 scheduler di T2. Da verificare: confrontare la consegna differita a 427,53 M con
 quelle riuscite (stato TXSTATI/TXMASKI di T2, ring pCCB, post su `0xB05E27BC`).
+
+### Causa dello stallo: keygen RSA in background + eventi di underrun (2026-12-14)
+
+- La consegna ITC non perde nulla. Con `METAEMU_WATCH=b05e27bc:40` si vede che
+  `0xB05E27BC` è un **pool** di 11 elementi (contatore a `+4`), non una mailbox:
+  il server RPC su T2 ne prende uno per ogni evento (`0x8002100C` da `0xB03AC814`) e
+  lo rende dopo l'elaborazione (`0x80020EEC` da `0xB03AC94C`). Dopo ~376 M non torna
+  più nessun elemento; il contatore scende 11 → 0 (414 M) e alla richiesta RPC 0x1B
+  successiva (426 M) il server si accoda in attesa sul pool: è lo stesso schema
+  documentato sopra (eventi underrun 0x103/0x104/0x108 consumati dal task stream più
+  lentamente di quanto arrivano).
+- Perché arrivano gli underrun: nuovo `METAEMU_CYC_STATS=1` (cicli addebitati per
+  codifica, ogni 100 M insn). Fino a ~590 M **il 56–60% dei cicli della CPU emulata va
+  nelle funzioni bignum di OpenSSL** (HLE `Bn*`, ~350 k chiamate ogni 100 M insn, più
+  `UModDi3` ~11%): è una generazione di chiave RSA in background
+  (`fsRsaGenerateKeyTask` in `net/stack/ssl/fs_rsa.c`, `BN_generate_prime_ex`). Il
+  decoder MP3 resta con ~0,83× del tempo reale → la coda d'uscita si svuota → terna
+  di eventi a ogni ciclo → pool esaurito → stallo. Dopo ~590 M il keygen finisce, la
+  CPI scende da ~5,7 a 1,75 e la riproduzione va a regime (fase C).
+- Le stime HLE non sono gonfiate: misurato con `METAEMU_NO_BN_HLE` + CALLWATCH,
+  `bn_mul_add_words(n=16)` esegue ~1064 istruzioni (~1800 cicli col modello) contro
+  i 900 cicli dell'HLE; `bn_sqr_comba8` ~2233 istruzioni.
+- Prove: `METAEMU_CPI=1` (CPU emulata più veloce) → nessuno stallo, audio continuo;
+  `METAEMU_SPDIF_RATE=38000` (uscita più lenta) → nessuno stallo, 32,5 s di audio in
+  1 G insn. `METAEMU_CPU_MHZ=250` non è valutabile (la sequenza KEYS in istruzioni
+  non avvia più la riproduzione).
+- Domanda aperta: sul dispositivo reale la chiave viene probabilmente generata una
+  sola volta e salvata (NV/flash); nell'emulatore il keygen riparte a ogni boot. Da
+  verificare dove la chiave viene salvata e se le scritture in flash persistono.
+
+Nuovi strumenti: `METAEMU_TIMELINE`, `METAEMU_CYC_STATS`, `METAEMU_TRACE_UDELAY`.
