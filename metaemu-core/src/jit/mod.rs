@@ -19,7 +19,7 @@ pub enum Src { Zero, Imm(u32), Reg(u32, u32) }
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     /// dst = a (major) b; `setf` updates ZNCV.
-    Alu { major: u32, dst: (u32, u32), a: Src, b: Src, setf: bool, dual: Option<(Src, Src, (u32, u32))> },
+    Alu { major: u32, dst: (u32, u32), a: Src, b: Src, setf: bool, dual: Option<(Src, Src, (u32, u32))> , cc: u32 },
     /// flags of a - b (CMP) or a & b (TST).
     Cmp { a: Src, b: Src, tst: bool },
     /// dst = a shifted by `sh` (Imm or Reg & 31); kind 0 LSL, 1 LSR, 2 ASR.
@@ -90,8 +90,24 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
     let (dn, s1n, s2n) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
     match tp.enc {
         Enc::Alu => {
-            if tp.cond || tp.args & 1 != 0 || cond { return None; }
+            if tp.args & 1 != 0 || tp.cond != cond { return None; }
             let major = tp.opc >> 28;
+            if cond {
+                // Conditional GP ALU (ADDNE, SUBEQ...): cc in bits 4..1, 8-bit
+                // immediate (bits 13..6) or register form with dest unit in bits 8..5.
+                if major > 4 || crate::env_flag!("METAEMU_JIT_NO_CALU") { return None; }
+                let setf = (w >> 27) & 1 != 0;
+                if setf { return None; }
+                let cc = (w >> 1) & 0xf;
+                let a = Src::Reg(base, s1n);
+                let (du, b) = if imm {
+                    if (w >> 5) & 1 != 0 { return None; } // ca: dest unit overlaps cc
+                    (base, Src::Imm((w >> 6) & 0xff))
+                } else { ((w >> 5) & 0xf, reg_b(w, base, s2n)?) };
+                if !plain_reg(du, dn) || !plain_reg(base, s1n) { return None; }
+                if let Src::Reg(u, n) = b { if !plain_reg(u, n) { return None; } }
+                return Some(Op::Alu { major, dst: (du, dn), a, b, setf: false, dual: None, cc });
+            }
             if major == 8 {
                 // Address-unit ADD/SUB (incl. MOV/MOVT): exec_alu applies the
                 // modulo wrap only when !o1z && (imm || s1n == dn); not covered.
@@ -117,7 +133,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
                 }
                 if !plain_reg(abase, d) { return None; }
                 for x in [a, b] { if let Src::Reg(u, n) = x { if !plain_reg(u, n) { return None; } } }
-                return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (abase, d), a, b, setf: false, dual: None });
+                return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (abase, d), a, b, setf: false, dual: None, cc: 0 });
             }
             if major > 4 { return None; }
             let setf = (w >> 27) & 1 != 0;
@@ -127,7 +143,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             } else {
                 (if o1z { Src::Zero } else { Src::Reg(base, s1n) }, reg_b(w, base, s2n)?)
             };
-            Some(Op::Alu { major, dst: (base, dn), a, b, setf, dual: None })
+            Some(Op::Alu { major, dst: (base, dn), a, b, setf, dual: None, cc: 0 })
         }
         Enc::Cmp => {
             if tp.cond || cond { return None; }
@@ -269,11 +285,11 @@ fn decode_dsp(w: u32, tp: &Template) -> Option<Op> {
                 let a = if o1z { Src::Zero } else { Src::Reg(base, dn) };
                 // H11 dual immediate (bit 2): same op in the other unit.
                 let dual = if (w & 0x4) != 0 { Some((if o1z { Src::Zero } else { Src::Reg(other, dn) }, Src::Imm(v), (other, dn))) } else { None };
-                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Imm(v), setf, dual })
+                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Imm(v), setf, dual, cc: 0 })
             } else {
                 let a = if o1z { Src::Zero } else { Src::Reg(base, s1n) };
                 let dual = if (w & 0x10) != 0 { Some((if o1z { Src::Zero } else { Src::Reg(other, s1n) }, Src::Reg(other, s2n), (other, dn))) } else { None };
-                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Reg(base, s2n), setf, dual })
+                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Reg(base, s2n), setf, dual, cc: 0 })
             }
         }
         5 => {
@@ -429,7 +445,7 @@ mod native {
                 for (k, op) in ops.iter().enumerate() {
                     let at = pc.wrapping_add(4 * k as u32);
                     match *op {
-                        Op::Alu { major, dst, a, b: bb, setf, dual } => {
+                        Op::Alu { major, dst, a, b: bb, setf, dual, cc } => {
                             let x = src(&mut b, a);
                             let y = src(&mut b, bb);
                             // Dual-unit DSP op: computed from pre-write values,
@@ -460,6 +476,11 @@ mod native {
                                     _ => { let z0 = b.ins().iconst(types::I32, 0); set_flags(&mut b, r, Some(z0), Some(z0)); }
                                 }
                             }
+                            let r = if cc == 0 { r } else {
+                                let t = cond_val(&mut b, cc);
+                                let old = b.ins().load(types::I32, fl, regs, reg_off(dst.0, dst.1));
+                                b.ins().select(t, r, old)
+                            };
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
                         Op::Cmp { a, b: bb, tst } => {

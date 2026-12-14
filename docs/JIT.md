@@ -173,3 +173,8 @@ tempo simulato e l'elenco `[HLE]`.
 - Le trace possono chiudersi sulla fine di un loop TXL1/TXL2. Il loop-back (decremento del contatore e salto all'inizio) è applicato in `jit_try_native` come in `step_body`; la build taglia la trace sull'istruzione di fine loop.
 - Lo slice dello scheduler può essere superato di n-1 istruzioni (`METAEMU_JIT_STRICT_SLICE=1` lo vieta).
 - 300 M: 31,25 s → 28,7–29,8 s. 1 G: 95 s (prima ~109–114 s). WAV identico al 100% (25,59 s, nessun buco).
+
+## 2026-12-14 — ALU GP condizionate native
+- `Op::Alu` ha il campo `cc`: ADDNE/SUBEQ/ANDcc... (bit26) compilate con `select` sul registro di destinazione.
+  Coperte la forma immediata a 8 bit (senza `ca`) e quella a registri (unità di destinazione nei bit 8..5); escluse quelle con setf e major 8/6. `METAEMU_JIT_NO_CALU=1` le disattiva.
+- 300 M: 28,7 → 28,35 s. 1 G: 95 → 85 s. WAV identico al 100%.
