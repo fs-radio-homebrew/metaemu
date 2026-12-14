@@ -19,11 +19,11 @@ pub enum Src { Zero, Imm(u32), Reg(u32, u32) }
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     /// dst = a (major) b; `setf` updates ZNCV.
-    Alu { major: u32, dst: (u32, u32), a: Src, b: Src, setf: bool },
+    Alu { major: u32, dst: (u32, u32), a: Src, b: Src, setf: bool, dual: Option<(Src, Src, (u32, u32))> },
     /// flags of a - b (CMP) or a & b (TST).
     Cmp { a: Src, b: Src, tst: bool },
     /// dst = a shifted by `sh` (Imm or Reg & 31); kind 0 LSL, 1 LSR, 2 ASR.
-    Shift { kind: u32, dst: (u32, u32), a: Src, sh: Src, setf: bool },
+    Shift { kind: u32, dst: (u32, u32), a: Src, sh: Src, setf: bool, dual: Option<(Src, (u32, u32))> },
     /// Final branch: target, condition code (0 = always), TXRPT repeat form.
     Branch { target: u32, cc: u32, rpt: bool },
     /// GETx/SETx through the memory helpers (plain RAM only, else the trace
@@ -79,6 +79,7 @@ fn reg_b(w: u32, base: u32, s2n: u32) -> Option<Src> {
 
 /// Decode `w` at `pc` into a covered [`Op`].
 pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
+    if tp.ty == InsnType::Dsp { return decode_dsp(w, tp); }
     if tp.ty != InsnType::Gp { return None; }
     let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
     let imm = (w >> 25) & 1 != 0;
@@ -113,7 +114,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
                 }
                 if !plain_reg(abase, d) { return None; }
                 for x in [a, b] { if let Src::Reg(u, n) = x { if !plain_reg(u, n) { return None; } } }
-                return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (abase, d), a, b, setf: false });
+                return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (abase, d), a, b, setf: false, dual: None });
             }
             if major > 4 { return None; }
             let setf = (w >> 27) & 1 != 0;
@@ -123,7 +124,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             } else {
                 (if o1z { Src::Zero } else { Src::Reg(base, s1n) }, reg_b(w, base, s2n)?)
             };
-            Some(Op::Alu { major, dst: (base, dn), a, b, setf })
+            Some(Op::Alu { major, dst: (base, dn), a, b, setf, dual: None })
         }
         Enc::Cmp => {
             if tp.cond || cond { return None; }
@@ -141,7 +142,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             let kind = if n.starts_with("LSL") || n.starts_with("ASL") { 0 } else if n.starts_with("LSR") { 1 } else if n.starts_with("ASR") { 2 } else { return None };
             let setf = (w >> 27) & 1 != 0;
             let sh = if imm { Src::Imm((w >> 9) & 31) } else { if setf { return None; } Src::Reg(base, s2n) };
-            Some(Op::Shift { kind, dst: (base, dn), a: Src::Reg(base, s1n), sh, setf })
+            Some(Op::Shift { kind, dst: (base, dn), a: Src::Reg(base, s1n), sh, setf, dual: None })
         }
         Enc::GetSet => {
             let is_get = tp.opc >> 28 == 0xC;
@@ -233,6 +234,53 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             let rpt = tp.name.len() > 1 && tp.name.ends_with('R');
             let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
             Some(Op::Branch { target, cc, rpt })
+        }
+        _ => None,
+    }
+}
+
+/// Plain DSP-pipe ALU/shift forms (`Enc::Dalu`, H11 model), mirroring the
+/// DSP branches of `exec_alu` / `exec_shift` that apply to them.
+fn decode_dsp(w: u32, tp: &Template) -> Option<Op> {
+    if tp.enc != Enc::Dalu || tp.cond || tp.args >= 0x8000 || !crate::cpu::tmpl_h11() { return None; }
+    if crate::env_flag!("METAEMU_JIT_NO_DSP") { return None; }
+    if (w & 0x0200_0002) == 0x2 && tp.opc >> 28 != 9 { return None; } // template-usage (exec_dlt)
+    if tp.args & 0x04 != 0 && w & 0x40 != 0 { return None; }          // excluded from dsp_alu
+    let major = tp.opc >> 28;
+    let imm = (w >> 25) & 1 != 0;
+    let cond = (w >> 26) & 1 != 0;
+    if cond || w & 1 != 0 { return None; }                              // conditional, o2r / RD pipe
+    let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+    let other = if base == U_D0 { U_D1 } else { U_D0 };
+    let (dn, s1n, s2n) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
+    if dn > 15 || (!imm && (s1n > 15 || s2n > 15)) { return None; }   // DSPRAM / accumulators
+    match major {
+        0..=4 => {
+            if tp.args & 0x08 != 0 && ((w >> 6) & 5) == 5 { return None; } // XACC
+            if tp.args & 0x10 != 0 && (w & 0x84) != 0 && (16..20).contains(&dn) { return None; }
+            let o1z = matches!(major, 0 | 1) && (w >> 2) & 1 != 0;
+            let setf = (w >> 27) & 1 != 0;
+            if imm {
+                let mut v = (w >> 3) & 0xffff;
+                if (w >> 1) & 1 != 0 { v = sext16(v); }
+                let a = if o1z { Src::Zero } else { Src::Reg(base, dn) };
+                // H11 dual immediate (bit 2): same op in the other unit.
+                let dual = if (w & 0x4) != 0 { Some((if o1z { Src::Zero } else { Src::Reg(other, dn) }, Src::Imm(v), (other, dn))) } else { None };
+                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Imm(v), setf, dual })
+            } else {
+                let a = if o1z { Src::Zero } else { Src::Reg(base, s1n) };
+                let dual = if (w & 0x10) != 0 { Some((if o1z { Src::Zero } else { Src::Reg(other, s1n) }, Src::Reg(other, s2n), (other, dn))) } else { None };
+                Some(Op::Alu { major, dst: (base, dn), a, b: Src::Reg(base, s2n), setf, dual })
+            }
+        }
+        5 => {
+            if !imm { return None; } // register shifts are dsp_shift (signed) in H11
+            let n = tp.name;
+            let kind = if n.starts_with("LSL") || n.starts_with("ASL") { 0 } else if n.starts_with("LSR") { 1 } else if n.starts_with("ASR") { 2 } else { return None };
+            let sh = (w >> 9) & 31;
+            let dual = if (w & 0x10) != 0 { Some((Src::Reg(other, s1n), (other, dn))) } else { None };
+            if s1n > 15 { return None; }
+            Some(Op::Shift { kind, dst: (base, dn), a: Src::Reg(base, s1n), sh: Src::Imm(sh), setf: (w >> 27) & 1 != 0, dual })
         }
         _ => None,
     }
@@ -371,9 +419,17 @@ mod native {
                 for (k, op) in ops.iter().enumerate() {
                     let at = pc.wrapping_add(4 * k as u32);
                     match *op {
-                        Op::Alu { major, dst, a, b: bb, setf } => {
+                        Op::Alu { major, dst, a, b: bb, setf, dual } => {
                             let x = src(&mut b, a);
                             let y = src(&mut b, bb);
+                            // Dual-unit DSP op: computed from pre-write values,
+                            // written before the primary (exec_alu order).
+                            if let Some((da, db, dd)) = dual {
+                                let x2 = src(&mut b, da);
+                                let y2 = src(&mut b, db);
+                                let r2 = match major { 0 => b.ins().iadd(x2, y2), 1 => b.ins().isub(x2, y2), 2 => b.ins().band(x2, y2), 3 => b.ins().bor(x2, y2), _ => b.ins().bxor(x2, y2) };
+                                b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
+                            }
                             let r = match major { 0 => b.ins().iadd(x, y), 1 => b.ins().isub(x, y), 2 => b.ins().band(x, y), 3 => b.ins().bor(x, y), _ => b.ins().bxor(x, y) };
                             if setf {
                                 match major {
@@ -412,8 +468,10 @@ mod native {
                                 set_flags(&mut b, r, Some(c), Some(v));
                             }
                         }
-                        Op::Shift { kind, dst, a, sh, setf } => {
+                        Op::Shift { kind, dst, a, sh, setf, dual } => {
                             let x = src(&mut b, a);
+                            // exec_shift: flags, then the dual write, then the primary.
+                            let dual_vals = dual.map(|(da, dd)| (src(&mut b, da), dd));
                             let s = match sh { Src::Imm(v) => b.ins().iconst(types::I32, (v & 31) as i64), other => { let v = src(&mut b, other); b.ins().band_imm(v, 31) } };
                             let r = match kind { 0 => b.ins().ishl(x, s), 1 => b.ins().ushr(x, s), _ => b.ins().sshr(x, s) };
                             if setf {
@@ -424,6 +482,10 @@ mod native {
                                     let t = b.ins().ushr_imm(x, (shv - 1) as i64); Some(b.ins().band_imm(t, 1))
                                 };
                                 set_flags(&mut b, r, c, None);
+                            }
+                            if let Some((x2, dd)) = dual_vals {
+                                let r2 = match kind { 0 => b.ins().ishl(x2, s), 1 => b.ins().ushr(x2, s), _ => b.ins().sshr(x2, s) };
+                                b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
