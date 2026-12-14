@@ -190,3 +190,9 @@ tempo simulato e l'elenco `[HLE]`.
 - `step_prologue` eseguiva `instruction_count % irq_batch` (divisione u64 a runtime) a ogni istruzione: 41% del tempo del prologo. Con `irq_batch` potenza di due (default 8) ora è una maschera.
 - 300 M: 27,6 → 26,3–26,9 s. 1 G: 79 s. WAV identico al 100%.
 - `DspSkip`: gli ingressi HLE sono registrati solo se lo skip può scattare (non con H11, default).
+
+## 2026-12-14 — concatenamento delle trace (`jit_chain`)
+- Misura preliminare (`METAEMU_JIT_WHY`, 1 G): 98 M chiamate native con media ~7,3 istruzioni per trace; 69 M tentativi su PC nella cache negativa, 13 M su PC freddi.
+- Dopo una trace nativa, `jit_chain` esegue direttamente le trace successive dello stesso thread senza prologo, entro la finestra di 64 istruzioni. Lo slice è consumato come farebbe il prologo, i cicli dell'intera catena vanno in `pending_cycles` (il TXTIMER li vede al prologo successivo). La catena si ferma su redirect/errore, trigger pendente su qualsiasi thread, lock hardware, soft reset, PC che richiede il percorso completo o PC senza trace valida. `METAEMU_JIT_NO_CHAIN=1` la disattiva.
+- 1 G: 80 M trace concatenate su ~98 M; 79 → 77 s. 300 M: 26,3 → 26,2 s. WAV identico al 100%.
+- Il guadagno è piccolo perché ogni anello paga ancora i controlli di `jit_try_native`; il resto del tempo è nel percorso interpretato (243 M istruzioni, di cui 119 M nel boot con KEYS).

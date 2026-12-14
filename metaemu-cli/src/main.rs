@@ -557,7 +557,7 @@ Executed: {} instructions", executed);
     // Simulated time calculation (CPI=1 means 1 instruction per cycle, 166MHz = 166 cycles/us)
     let cycles_per_us = 166; // 166 MHz / 1e6
     let simulated_us = cpu.instruction_count / cycles_per_us + cpu.idle_us;
-    println!("JIT: {} insns in blocks, {} native, {} traces compiled, {} revalidated", cpu.jit_stats.0, cpu.jit_stats.1, cpu.jit_stats.2, cpu.jit_stats.3);
+    println!("JIT: {} insns in blocks, {} native, {} traces compiled, {} revalidated, {} chained", cpu.jit_stats.0, cpu.jit_stats.1, cpu.jit_stats.2, cpu.jit_stats.3, cpu.jit_chain_links);
     println!("Simulated time: {:.3} s ({} us skipped while idle)",
         simulated_us as f64 / 1e6, cpu.idle_us);
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }

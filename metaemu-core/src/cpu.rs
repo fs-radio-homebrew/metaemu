@@ -261,6 +261,8 @@ pub struct MetaCpu {
     /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
     keys_on: bool,
     pub jit_stats: (u64, u64, u64, u64),
+    jit_chain_stop: bool,
+    pub jit_chain_links: u64,
     /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
     /// direct-mapped on pc. Valid while the page's write generation and the
     /// memory map epoch are unchanged (METAEMU_NO_ICACHE disables).
@@ -565,6 +567,8 @@ impl MetaCpu {
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
             jit_stats: (0, 0, 0, 0),
+            jit_chain_stop: false,
+            jit_chain_links: 0,
             jit_native: std::env::var_os("METAEMU_NO_JIT_NATIVE").is_none(),
             #[cfg(feature = "jit")]
             jit_comp: None,
@@ -1172,6 +1176,7 @@ impl MetaCpu {
             if self.jit_native && self.instruction_count >= self.keys_until {
                 if let Some(n) = self.jit_try_native(t, pc, ici) {
                     self.jit_stats.1 += n as u64;
+                    if !crate::env_flag!("METAEMU_JIT_NO_CHAIN") { self.jit_chain(t); }
                     continue;
                 }
             }
@@ -1251,6 +1256,40 @@ impl MetaCpu {
         Ok(StopReason::None)
     }
 
+    /// Trace chaining: after a native trace, run the following compiled
+    /// traces of the same thread directly, without the per-step prologue,
+    /// inside the current 64-instruction window. The slice is consumed as the
+    /// prologue would (1 per trace + n-1 inside), the core cycles of the whole
+    /// chain go to `pending_cycles` (TXTIMER sees them at the next prologue),
+    /// and the chain stops on a redirect/error, a pending trigger on any
+    /// thread, a hardware lock, a soft reset, a PC that needs the full path,
+    /// or a PC without a valid trace. Trigger/timer checks are thus delayed by
+    /// at most one window (same order as METAEMU_IRQ_BATCH).
+    fn jit_chain(&mut self, t: usize) {
+        let win = (self.instruction_count - 1) >> 6;
+        let mut acc = self.pending_cycles;
+        let mut links = 0u64;
+        loop {
+            if self.jit_chain_stop || self.slice_left == 0 || self.hw_lock.is_some() || crate::peripherals::soft_reset_pending() { break; }
+            if self.instruction_count >> 6 != win || self.instruction_count & 63 == 0 { break; }
+            if self.threads.iter().any(|th| th.regs.tr[2] != 0) { break; }
+            let pc = self.threads[t].regs.pc;
+            let ici = ((pc >> 2) & 0xFFFF) as usize;
+            let (gen, epoch) = (self.memory.code_gen[(pc >> 12) as usize], self.memory.code_epoch);
+            if !matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch) { break; }
+            if !self.fast_pc_ok(pc) { break; }
+            if self.trace_enabled { let w = self.icache[ici].1; self.trace.push((t as u8, pc, w)); }
+            self.slice_left -= 1;
+            match self.jit_try_native(t, pc, ici) {
+                Some(n) => { self.jit_stats.1 += n as u64; acc += self.pending_cycles; links += 1; }
+                None => { self.slice_left += 1; break; }
+            }
+        }
+        self.jit_chain_stop = false;
+        self.pending_cycles = acc;
+        self.jit_chain_links += links;
+    }
+
     /// Run (or build, once hot) the native trace at `pc`. Returns the number
     /// of instructions executed natively, None to interpret this instruction.
     fn jit_try_native(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
@@ -1259,7 +1298,7 @@ impl MetaCpu {
             static W: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
             let why = if r.is_some() { 0 } else { JIT_WHY.with(|w| w.get()) };
             W[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if W.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed)).sum::<u64>() >= 500_000 {
+            if W.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed)).sum::<u64>() >= 100_000 {
                 eprintln!("[JITWHY] ok={} fail={} cold={} txl={} k0={} slice={}", W[0].swap(0, std::sync::atomic::Ordering::Relaxed), W[1].swap(0, std::sync::atomic::Ordering::Relaxed), W[2].swap(0, std::sync::atomic::Ordering::Relaxed), W[3].swap(0, std::sync::atomic::Ordering::Relaxed), W[4].swap(0, std::sync::atomic::Ordering::Relaxed), W[5].swap(0, std::sync::atomic::Ordering::Relaxed));
             }
         }
@@ -1324,6 +1363,7 @@ impl MetaCpu {
             self.jit_pending_err = Some(e);
         }
         let redirected = self.jit_redirect.take();
+        if redirected.is_some() || self.jit_pending_err.is_some() { self.jit_chain_stop = true; }
         if let Some(t) = redirected { next = t; }
         if k == 0 { why(4); return None; } // first op not executed natively
         // Fallthrough past the last instruction: TXL2 (inner) then TXL1 loop-back.
