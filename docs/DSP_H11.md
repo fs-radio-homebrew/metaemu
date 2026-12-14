@@ -760,3 +760,41 @@ contigui** (LBA 14434..14945); da indagare (lettura stream / FAT).
 Campionamento PC durante la riproduzione (`METAEMU_PCSAMPLE`): i cicli più caldi
 sono DSP veri della decodifica (T0 `0x8000542C..38`, `0xB008F618..`) e un
 ciclo di calcolo su T2 (`0xB0410FE4..`, con `UModDi3`), non polling.
+
+## 2026-12-14 — dove si ferma la riproduzione (timeline)
+
+Nuovo `METAEMU_TIMELINE=1` (CLI, con `METAEMU_AUDIO_WAV`): ogni 10 M insn stampa
+tempo simulato, tempo saltato in idle e audio uscito. Run standard, 1 G insn:
+
+| fase | insn | tempo sim. | idle | audio |
+|---|---|---|---|---|
+| A riproduzione | 150→520 M | 4,7→17,0 s | 0 | 0,7→10,8 s (~0,83× tempo reale, CPU emulata sempre occupata) |
+| B blocco | 530→630 M | 17,5→55,9 s | +37 s | fermo a 11,08 s |
+| C ripresa | 640 M→1 G | 57→73 s | +12 s | 11,1→25,6 s (~0,9×) |
+
+Quindi il "45% del tempo reale" è quasi tutto la fase B: ~38 s simulati di stallo
+completo, poi la riproduzione riparte da sola.
+
+Fase B:
+- USB (`METAEMU_TRACE_EHCI`): l'ultima READ prima dello stallo è LBA 14850 (~425 M);
+  durante lo stallo il firmware manda solo TEST UNIT READY (21 volte, ~1,8 s di
+  intervallo, tutte con CSW ok); a ~630 M le READ riprendono da LBA 14854. Il
+  limite "256 KB" non è fisso: è solo il punto in cui la lettura si ferma.
+- `METAEMU_PCSAMPLE`: T0 e T2 fermi nell'attesa kernel `0x80022808`, T2 serve solo i tick.
+- `METAEMU_CALLWATCH` (wait `0x80021768`/`0x8002100c`/`0x80031FF8`): da ~416 M T0 attende
+  il semaforo del canale kernel `0xB00CED24`/`0xB00CED38` (risposta RPC) e il server RPC
+  su T2 attende una richiesta su `0xB05E27BC` (da `0xB03AC814`); entrambi tornano
+  insieme a ~627 M (211 M insn dopo). Il parser attende i pool `0xB05C6230`/`0xB006A550`
+  come già documentato.
+- `METAEMU_ITC_TRACE` (stesso run, tempi spostati di qualche M): ultimo scambio prima
+  dello stallo a 427,53 M: T0 op6 → T2 RPC 0x1B (`0x81000`), *deferred delivery* a T2
+  handler `0x80024510`, T2 op7 → T0 ack 0x1002. Manca la risposta (T2 op6 0x1B `0x81001`
+  + ack 0x1003), che nei cicli precedenti arriva entro pochi k insn. Nessun messaggio
+  ITC fino a 633 M.
+
+Ipotesi di lavoro: la richiesta RPC viene consegnata all'handler ITC di T2 (che
+risponde con l'ack) ma il server RPC in attesa su `0xB05E27BC` non viene risvegliato
+(post del semaforo o rischedulazione persi nella consegna differita mentre T2 è in
+attesa kernel), finché un evento non correlato ~38 s dopo (attività USB) fa girare lo
+scheduler di T2. Da verificare: confrontare la consegna differita a 427,53 M con
+quelle riuscite (stato TXSTATI/TXMASKI di T2, ring pCCB, post su `0xB05E27BC`).

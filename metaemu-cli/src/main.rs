@@ -96,6 +96,19 @@ fn audio_drain(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> 
         }
         sink.as_mut().unwrap().write_samples(&samples)?;
     }
+    // METAEMU_TIMELINE=1: every 10 M insns, simulated time vs idle vs audio out.
+    if std::env::var_os("METAEMU_TIMELINE").is_some() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let ic = cpu.instruction_count;
+        if ic >= NEXT.load(std::sync::atomic::Ordering::Relaxed) {
+            NEXT.store(ic / 10_000_000 * 10_000_000 + 10_000_000, std::sync::atomic::Ordering::Relaxed);
+            if let Some(s) = sink.as_ref() {
+                let ch = s.fmt.channels.max(1) as f64;
+                eprintln!("\n[TL] insn={} sim_ms={} idle_ms={} wav_ms={:.0}", ic, cpu.emulated_us() / 1000, cpu.idle_us / 1000,
+                    s.samples as f64 * 1000.0 / (s.fmt.sample_rate as f64 * ch));
+            }
+        }
+    }
     Ok(())
 }
 
