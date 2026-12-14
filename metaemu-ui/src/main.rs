@@ -136,6 +136,10 @@ pub struct EmulatorApp {
     running: bool,
     frame_time: Duration,
     last_frame: Instant,
+    /// (busy_us, idle_us, wall) at the last CPU-load sample (window title).
+    load_prev: Option<(u64, u64, Instant)>,
+    /// Text of the CPU-load badge drawn in the top-right corner.
+    load_text: String,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
     start: Instant,
@@ -278,6 +282,8 @@ impl EmulatorApp {
             running: true,
             frame_time,
             last_frame: Instant::now(),
+            load_prev: None,
+            load_text: String::new(),
             canvas,
             skin,
             leds,
@@ -344,6 +350,23 @@ impl EmulatorApp {
             }
 
             self.update_leds(cpu);
+            // Emulated-core load and speed in the window title, every 0.5 s:
+            // load = share of emulated time spent executing (not idle);
+            // speed = emulated time / wall time (1.00x = real time).
+            let now = Instant::now();
+            let (busy, idle) = (cpu.busy_us(), cpu.idle_us);
+            match self.load_prev {
+                Some((b0, i0, w0)) if now.duration_since(w0) >= Duration::from_millis(500) => {
+                    let (db, di) = (busy.saturating_sub(b0), idle.saturating_sub(i0));
+                    let sim = (db + di) as f64;
+                    let load = if sim > 0.0 { db as f64 * 100.0 / sim } else { 0.0 };
+                    let speed = sim / 1e6 / now.duration_since(w0).as_secs_f64();
+                    self.load_text = format!("CPU {:3.0}%  {:.2}x", load, speed);
+                    self.load_prev = Some((busy, idle, now));
+                }
+                None => self.load_prev = Some((busy, idle, now)),
+                _ => {}
+            }
             self.debug_overlay.update_pc(cpu.active_regs_ref().pc);
             }
 
@@ -537,6 +560,21 @@ impl EmulatorApp {
         println!("CPU reset");
     }
 
+    /// CPU-load badge in the top-right corner of the window (SDL built-in
+    /// 8x8 debug font): emulated-core load and emulation speed.
+    fn draw_load_badge(&mut self) {
+        if self.load_text.is_empty() { return; }
+        let Ok((w, _)) = self.canvas.output_size() else { return };
+        let tw = 8.0 * self.load_text.len() as f32;
+        let (x, y) = (w as f32 - tw - 12.0, 6.0);
+        self.canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
+        let _ = self.canvas.fill_rect(sdl3::render::FRect::new(x - 6.0, y - 4.0, tw + 12.0, 16.0));
+        self.canvas.set_draw_color(Color::RGB(120, 255, 120));
+        if let Ok(s) = std::ffi::CString::new(self.load_text.as_str()) {
+            unsafe { sdl3::sys::render::SDL_RenderDebugText(self.canvas.raw(), x, y, s.as_ptr()); }
+        }
+    }
+
     fn render(&mut self) -> anyhow::Result<()> {
         let (win_w, win_h) = self.canvas.output_size()?;
 
@@ -568,6 +606,7 @@ impl EmulatorApp {
         self.canvas.fill_rect(Rect::new(0, status_y, win_w, 30))?;
 
         // Present
+        self.draw_load_badge();
         self.canvas.present();
         Ok(())
     }
@@ -600,6 +639,7 @@ impl EmulatorApp {
             self.debug_overlay.render(&mut self.canvas, &st.cpu)?;
         }
 
+        self.draw_load_badge();
         self.canvas.present();
         Ok(())
     }

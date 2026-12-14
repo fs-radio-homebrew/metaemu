@@ -104,12 +104,70 @@ fn audio_drain(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> 
             NEXT.store(ic / 10_000_000 * 10_000_000 + 10_000_000, std::sync::atomic::Ordering::Relaxed);
             if let Some(s) = sink.as_ref() {
                 let ch = s.fmt.channels.max(1) as f64;
-                eprintln!("\n[TL] insn={} sim_ms={} idle_ms={} wav_ms={:.0}", ic, cpu.emulated_us() / 1000, cpu.idle_us / 1000,
+                static PREV: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+                let mut p = PREV.lock().unwrap();
+                let (db, di) = (cpu.busy_us() - p.0, cpu.idle_us - p.1);
+                *p = (cpu.busy_us(), cpu.idle_us);
+                let load = if db + di > 0 { db as f64 * 100.0 / (db + di) as f64 } else { 0.0 };
+                eprintln!("\n[TL] insn={} sim_ms={} idle_ms={} load={:.0}% wav_ms={:.0}", ic, cpu.emulated_us() / 1000, cpu.idle_us / 1000, load,
                     s.samples as f64 * 1000.0 / (s.fmt.sample_rate as f64 * ch));
             }
         }
     }
     Ok(())
+}
+
+/// Load of the emulated core since the previous call: share of emulated time
+/// spent executing rather than skipped as idle (progress line).
+fn load_pct(cpu: &MetaCpu) -> f64 {
+    static PREV: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+    let mut p = PREV.lock().unwrap();
+    let (b, i) = (cpu.busy_us(), cpu.idle_us);
+    let (db, di) = (b.saturating_sub(p.0), i.saturating_sub(p.1));
+    *p = (b, i);
+    if db + di == 0 { 0.0 } else { db as f64 * 100.0 / (db + di) as f64 }
+}
+
+/// Progress. On a terminal: a fixed status line on the first row (the rest
+/// of the screen scrolls below it, ANSI scroll region), refreshed at most
+/// every 250 ms: instructions, emulated time, emulated-core load, speed.
+/// Not a terminal, or METAEMU_NO_STATUSLINE: the old `\rExecuted` line.
+fn status_line(cpu: &MetaCpu, executed: u64) {
+    use std::io::{IsTerminal, Write};
+    static ST: std::sync::Mutex<Option<(std::time::Instant, u64, bool)>> = std::sync::Mutex::new(None);
+    let tty = std::io::stdout().is_terminal() && std::env::var_os("METAEMU_NO_STATUSLINE").is_none();
+    let mut out = std::io::stdout();
+    if !tty {
+        let _ = write!(out, "\rExecuted: {} instructions  CPU emulata {:3.0}%", executed, load_pct(cpu));
+        return;
+    }
+    let mut g = ST.lock().unwrap();
+    let now = std::time::Instant::now();
+    let sim = cpu.emulated_us();
+    let (t0, s0, init) = g.get_or_insert((now, sim, false));
+    if !*init {
+        // Reserve row 1: scroll region = rows 2..bottom, cursor below it.
+        let _ = write!(out, "\x1b[2J\x1b[2r\x1b[2;1H");
+        *init = true;
+    }
+    let dt = now.duration_since(*t0);
+    if dt < std::time::Duration::from_millis(250) { return; }
+    let speed = sim.saturating_sub(*s0) as f64 / 1e6 / dt.as_secs_f64();
+    *t0 = now; *s0 = sim;
+    let line = format!(" insn {:>7.1} M | tempo emulato {:>8.2} s | CPU emulata {:3.0}% | velocita {:.2}x ",
+        executed as f64 / 1e6, sim as f64 / 1e6, load_pct(cpu), speed);
+    let _ = write!(out, "\x1b7\x1b[1;1H\x1b[2K\x1b[7m{}\x1b[0m\x1b8", line);
+    let _ = out.flush();
+}
+
+/// Restore the full scroll region (status line) before the final report.
+fn status_end() {
+    use std::io::{IsTerminal, Write};
+    if std::io::stdout().is_terminal() && std::env::var_os("METAEMU_NO_STATUSLINE").is_none() {
+        let mut out = std::io::stdout();
+        let _ = write!(out, "\x1b7\x1b[r\x1b8");
+        let _ = out.flush();
+    }
 }
 
 fn audio_finish(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> {
@@ -393,13 +451,13 @@ fn run_ram(
         // Progress indicator
         if executed >= next_print {
             next_print += 1_000_000;
-            print!("
-Executed: {} instructions", executed);
+            status_line(&cpu, executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
     }
 
+    status_end();
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
@@ -552,8 +610,7 @@ fn run_flash(
 
         if executed >= next_print {
             next_print += 1_000_000;
-            print!("
-Executed: {} instructions", executed);
+            status_line(&cpu, executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
@@ -563,6 +620,7 @@ Executed: {} instructions", executed);
     }
     audio_finish(&cpu, &mut audio_sink)?;
 
+    status_end();
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
@@ -786,8 +844,7 @@ Invalid instruction {:08X} at {:08X}", instr, cpu.active_regs_ref().pc);
 
         if executed >= next_print {
             next_print += 1_000_000;
-            print!("
-Executed: {} instructions", executed);
+            status_line(&cpu, executed);
             use std::io::{self, Write};
             io::stdout().flush()?;
         }
@@ -799,6 +856,7 @@ Executed: {} instructions", executed);
     }
     audio_finish(&cpu, &mut audio_sink)?;
 
+    status_end();
     println!("
 
 Final state (after {} instructions):", executed);

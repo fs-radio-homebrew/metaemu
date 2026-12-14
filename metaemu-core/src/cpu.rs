@@ -3820,6 +3820,11 @@ impl MetaCpu {
     /// Emulated wall time in microseconds: executed core cycles at `cpu_mhz`
     /// plus the time skipped while all threads were idle. Used by front-ends
     /// to pace emulation against the host clock.
+    /// Emulated time spent executing (not skipped as idle), in µs. With
+    /// `idle_us` it gives the load of the emulated core over an interval:
+    /// load = Δbusy / (Δbusy + Δidle).
+    pub fn busy_us(&self) -> u64 { self.cycle_count / self.cpu_mhz.max(1) as u64 }
+
     pub fn emulated_us(&self) -> u64 {
         self.cycle_count / self.cpu_mhz.max(1) as u64 + self.idle_us
     }

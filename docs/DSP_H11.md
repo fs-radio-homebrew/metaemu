@@ -829,3 +829,15 @@ quelle riuscite (stato TXSTATI/TXMASKI di T2, ring pCCB, post su `0xB05E27BC`).
   verificare dove la chiave viene salvata e se le scritture in flash persistono.
 
 Nuovi strumenti: `METAEMU_TIMELINE`, `METAEMU_CYC_STATS`, `METAEMU_TRACE_UDELAY`.
+
+## Indicatore di carico della CPU emulata (2026-12-14)
+- `MetaCpu::busy_us()`: tempo emulato speso a eseguire; con `idle_us` dà il carico
+  del core emulato su un intervallo: Δbusy / (Δbusy + Δidle).
+- UI: riquadro in alto a destra della finestra SDL (font di debug SDL), aggiornato
+  ogni 0,5 s: `CPU nn%  v.vvx` (carico e velocità rispetto al tempo reale).
+- CLI: su terminale, riga di stato fissa in cima (regione di scorrimento ANSI dalla
+  riga 2), aggiornata ogni 250 ms: istruzioni, tempo emulato, carico, velocità.
+  Fuori da un terminale o con `METAEMU_NO_STATUSLINE=1` resta la riga `\rExecuted`.
+  `METAEMU_TIMELINE` riporta anche `load=`.
+- Uso: il keygen RSA del boot tiene il carico al 100% fino a ~525 M insn (~16 s
+  emulati); a riposo/riproduzione normale il carico scende (~24% durante l'MP3).
