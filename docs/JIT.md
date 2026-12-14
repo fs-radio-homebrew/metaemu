@@ -178,3 +178,10 @@ tempo simulato e l'elenco `[HLE]`.
 - `Op::Alu` ha il campo `cc`: ADDNE/SUBEQ/ANDcc... (bit26) compilate con `select` sul registro di destinazione.
   Coperte la forma immediata a 8 bit (senza `ca`) e quella a registri (unità di destinazione nei bit 8..5); escluse quelle con setf e major 8/6. `METAEMU_JIT_NO_CALU=1` le disattiva.
 - 300 M: 28,7 → 28,35 s. 1 G: 95 → 85 s. WAV identico al 100%.
+
+## 2026-12-14 — diagnostica e limite non legato alla CPU
+- Allocazione per esecuzione eliminata in `exec_tmpl_h11` (Vec → slice) e `crossed()` senza divisioni per le potenze di due: 300 M 28,35 → 27,6 s.
+- Nuove variabili diagnostiche: `METAEMU_JIT_MISS_PC` (PC interpretati più frequenti, con stato trace/hot/fail), `METAEMU_JIT_BUILD_DBG` (motivo del rifiuto alla compilazione), `METAEMU_JIT_WHY` (motivi per cui `jit_try_native` non esegue codice nativo).
+- Il boot (fino all'ultimo evento KEYS, ~126 M) resta tutto interpretato per via di `keys_until` (119 M insn). Senza KEYS (UI) il boot usa il JIT.
+- Dopo il boot è interpretato solo ~14% (83 M su 573 M); i miss residui sono codice freddo e il codice ROM di context switch 0x80022778.. (RTH/RTI, MOV di registri di controllo).
+- **Limite non di CPU**: su 1 G istruzioni il tempo simulato è 56,6 s, di cui 50,5 s saltati in idle, ma il WAV contiene solo 25,7 s di musica (11 s a 620 M). Il firmware produce audio a ~45% del tempo reale *anche con CPU host infinita*: passa la maggior parte del tempo simulato in idle in attesa di qualcosa (lettura USB / ritmo DMA / MDC). Nella UI, dove l'idle è tempo reale, questo da solo basta a causare gli skip.

@@ -40,6 +40,7 @@ mod cdmcu;
 pub const NUM_HW_THREADS: usize = 4;
 
 const TRACE_LEN: usize = 4096;
+thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
 /// Zeroed ROM area used as the ITC route word ([ROUTE+16] == 0).
 const ITC_ROUTE: u32 = 0x8000_F000;
@@ -1177,6 +1178,22 @@ impl MetaCpu {
             if crate::env_flag!("METAEMU_JIT_MISS_STATS") {
                 if let Some(tp) = tpl {
                     jit_miss_note(tp, self.instruction_count);
+                    if crate::env_flag!("METAEMU_JIT_MISS_PC") {
+                        static P: std::sync::Mutex<Option<HashMap<u32, u64>>> = std::sync::Mutex::new(None);
+                        let mut g = P.lock().unwrap();
+                        let h = g.get_or_insert_with(HashMap::new);
+                        *h.entry(pc).or_insert(0) += 1;
+                        if self.instruction_count % 100_000_000 < 64 && h.len() > 0 {
+                            let mut v: Vec<_> = h.iter().map(|(a, b)| (*a, *b)).collect();
+                            v.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+                            for (p, n) in v.iter().take(12) {
+                                let i = ((p >> 2) & 0xFFFF) as usize;
+                                let tr = self.jit_traces[i].map(|t| (t.pc, t.n));
+                                eprintln!("[MISSPC] {:08x} {} hot={} fail={:x?} tr={:x?} fastok={} insn={:08x}", p, n, self.jit_hot[i], self.jit_fail[i], tr, self.fast_pc_ok(*p), self.memory.read32(*p).unwrap_or(0));
+                            }
+                            h.clear();
+                        }
+                    }
                     if crate::env_flag!("METAEMU_JIT_MISS_DETAIL") && matches!(tp.enc, Enc::MovU2U | Enc::Alu | Enc::GetSet) && tp.ty == InsnType::Gp {
                         static D: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
                         let mut g = D.lock().unwrap();
@@ -1237,13 +1254,26 @@ impl MetaCpu {
     /// Run (or build, once hot) the native trace at `pc`. Returns the number
     /// of instructions executed natively, None to interpret this instruction.
     fn jit_try_native(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
+        let r = self.jit_try_native2(t, pc, ici);
+        if crate::env_flag!("METAEMU_JIT_WHY") {
+            static W: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+            let why = if r.is_some() { 0 } else { JIT_WHY.with(|w| w.get()) };
+            W[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if W.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed)).sum::<u64>() >= 500_000 {
+                eprintln!("[JITWHY] ok={} fail={} cold={} txl={} k0={} slice={}", W[0].swap(0, std::sync::atomic::Ordering::Relaxed), W[1].swap(0, std::sync::atomic::Ordering::Relaxed), W[2].swap(0, std::sync::atomic::Ordering::Relaxed), W[3].swap(0, std::sync::atomic::Ordering::Relaxed), W[4].swap(0, std::sync::atomic::Ordering::Relaxed), W[5].swap(0, std::sync::atomic::Ordering::Relaxed));
+            }
+        }
+        r
+    }
+    fn jit_try_native2(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
+        let why = |n: usize| JIT_WHY.with(|w| w.set(n));
         let gen = self.memory.code_gen[(pc >> 12) as usize];
         let epoch = self.memory.code_epoch;
         // Negative cache: no trace could be built at this pc for this page
         // generation / map epoch (retrying every hot period was pure cost).
         {
             let f = self.jit_fail[ici];
-            if f.0 == pc && f.1 == gen && f.2 == epoch { return None; }
+            if f.0 == pc && f.1 == gen && f.2 == epoch { why(1); return None; }
         }
         // Fast check by reference (a Trace is ~200 bytes).
         let hit = matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch);
@@ -1258,13 +1288,13 @@ impl MetaCpu {
             _ => {
                 let h = &mut self.jit_hot[ici];
                 *h = h.saturating_add(1);
-                if *h < self.jit_hot_min { return None; }
+                if *h < self.jit_hot_min { why(2); return None; }
                 *h = 0;
                 self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
                 if let Some(tr) = self.jit_traces[ici] {
                     self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
                 } else {
-                    self.jit_fail[ici] = (pc, gen, epoch);
+                    self.jit_fail[ici] = (pc, gen, epoch); why(1);
                 }
                 self.jit_traces[ici]?
             }
@@ -1272,7 +1302,7 @@ impl MetaCpu {
         let n = tr.n;
         // A trace may overrun the scheduler slice by up to n-1 instructions
         // (METAEMU_JIT_STRICT_SLICE=1: never).
-        if self.slice_left < n - 1 && crate::env_flag!("METAEMU_JIT_STRICT_SLICE") { return None; }
+        if self.slice_left < n - 1 && crate::env_flag!("METAEMU_JIT_STRICT_SLICE") { why(5); return None; }
         let end = pc.wrapping_add(4 * n);
         let last = end.wrapping_sub(4);
         {
@@ -1280,7 +1310,7 @@ impl MetaCpu {
             // instruction (the loop-back is applied below, as step_body does).
             let r = &self.threads[t].regs;
             let inside = |a: u32| a >= pc && a < last;
-            if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { return None; }
+            if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { why(3); return None; }
         }
         let me = self as *mut MetaCpu as *mut u8;
         #[cfg(feature = "jit")]
@@ -1295,7 +1325,7 @@ impl MetaCpu {
         }
         let redirected = self.jit_redirect.take();
         if let Some(t) = redirected { next = t; }
-        if k == 0 { return None; } // first op not executed natively
+        if k == 0 { why(4); return None; } // first op not executed natively
         // Fallthrough past the last instruction: TXL2 (inner) then TXL1 loop-back.
         if redirected.is_none() && k == n && next == end {
             let r = &mut self.threads[t].regs;
@@ -1315,7 +1345,7 @@ impl MetaCpu {
         self.slice_left = self.slice_left.saturating_sub(n - 1);
         // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
         let (a, b) = (ic0, ic0 + n as u64 - 1);
-        let crossed = |m: u64| b / m != a / m;
+        let crossed = |m: u64| if m.is_power_of_two() { (a ^ b) >= m && (a & !(m - 1)) != (b & !(m - 1)) } else { b / m != a / m };
         if crossed(0x400) { self.memory.poll_masters(); }
         if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
         if crossed(self.irq_batch) { self.tick_irq_sources(); self.deliver_irqs(); }
@@ -1334,6 +1364,11 @@ impl MetaCpu {
         let mut taken = [0u16; 33];
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
+            if crate::env_flag!("METAEMU_JIT_BUILD_DBG") && k == 0 {
+                let w = self.memory.read32(a).unwrap_or(0);
+                let tp = self.decode.get(w);
+                eprintln!("[JITB] {:08x} w={:08x} fastok={} plain={} tp={:?} dec={}", a, w, self.fast_pc_ok(a), self.memory.is_plain_mem(a), tp.map(|t| (t.name, t.enc)), tp.map_or(false, |t| crate::jit::decode(w, a, t).is_some()));
+            }
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
             let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
             let Some(tp) = self.decode.get(w) else { break };
@@ -2921,7 +2956,8 @@ impl MetaCpu {
         let dspram = (w >> 17) & 3 == 3;
         let tidx = ((w >> 9) & 0xf) as usize;
         let t = self.active_regs_ref().tmpl[tidx];
-        let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+        let units_buf = [if dual { false } else { unit1 }, true];
+        let units: &[bool] = if dual { &units_buf[..] } else { &units_buf[..1] };
         let du = |u: bool| if u { U_D1 } else { U_D0 };
         let step: u32 = if dual { 8 } else { 4 };
         let mut gp_addr = 0u32;
@@ -2941,7 +2977,7 @@ impl MetaCpu {
         }
         // Snapshot operands (parallel semantics).
         let mut s1 = [0u32; 2]; let mut s2 = [0u32; 2]; let mut xv = [0u32; 2];
-        for &u in &units {
+        for &u in units {
             s1[u as usize] = self.rd(du(u), t[1]).unwrap_or(0);
             s2[u as usize] = self.rd(du(u), t[2]).unwrap_or(0);
             xv[u as usize] = self.rd(du(u), t[3]).unwrap_or(0);
@@ -2964,7 +3000,7 @@ impl MetaCpu {
         let major = tp.opc >> 28;
         let dacc = tp.args & 0x10 != 0 && (w & 0x84) != 0;
         let acc_mode = w & 0x84;
-        for &u in &units {
+        for &u in units {
             let (a, b) = (s1[u as usize], s2[u as usize]);
             let r: u32 = match major {
                 0 => a.wrapping_add(b), 1 => a.wrapping_sub(b), 2 => a & b, 3 => a | b, 4 => a ^ b,
@@ -2985,7 +3021,7 @@ impl MetaCpu {
                 let _ = self.wr(du(u), t[0], r);
             }
         }
-        if load { for &u in &units { let _ = self.wr(du(u), t[3], memval[u as usize]); } }
+        if load { for &u in units { let _ = self.wr(du(u), t[3], memval[u as usize]); } }
         Ok(Flow::Next)
     }
 
@@ -3058,7 +3094,8 @@ impl MetaCpu {
         let unit1 = (dw >> 24) & 1 != 0;
         let load = (dw >> 13) & 1 != 0;
         let dspram = (dw >> 17) & 3 == 3;
-        let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+        let units_buf = [if dual { false } else { unit1 }, true];
+        let units: &[bool] = if dual { &units_buf[..] } else { &units_buf[..1] };
         let du = |u: bool| if u { U_D1 } else { U_D0 };
         let mut s1 = [0u32; 2]; let mut s2 = [0u32; 2]; let mut xv = [0u32; 2];
         // ACC2 source (DSP_ARGS_ACC2 + bit7 of the definition): o1 names an
@@ -3072,7 +3109,7 @@ impl MetaCpu {
         let acc2 = !dacc_def && (dtp.opc >> 28) == 5 && dw & 1 != 0;
         let acc_s2 = !dacc_def && (dtp.opc >> 28) != 5 && dtp.args & 0x02 != 0 && (dw >> 7) & 1 != 0;
         let mut acc_src = [0i64; 2];
-        for &u in &units {
+        for &u in units {
             if acc2 { acc_src[u as usize] = self.active_regs_ref().acc[u as usize][(o[1] & 3) as usize]; }
             s1[u as usize] = self.h11_read(u, o[1]);
             s2[u as usize] = if acc_s2 { self.active_regs_ref().acc[u as usize][(o[2] & 3) as usize] as u32 } else { self.h11_read(u, o[2]) };
@@ -3085,7 +3122,7 @@ impl MetaCpu {
             let step: u32 = if dual { 8 } else { 4 };
             if dspram {
                 let code = (dw >> 19) & 31;
-                if !load { store_addr = Some(u32::MAX); } else { for &u in &units {
+                if !load { store_addr = Some(u32::MAX); } else { for &u in units {
                     let a = self.dsp_ram_addr_h11(u, code, !load);
                     let ram = &mut self.active_regs().dsp_ram[u as usize];
                     let nn = ram.len();
@@ -3137,7 +3174,7 @@ impl MetaCpu {
         let frac = txmode & 4 != 0 && !env_on!("METAEMU_TMPL_NOFRAC"); // fractional product shift
         let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
         let acc_mode = dw & 0x84;
-        for &u in &units {
+        for &u in units {
             let (a, b) = (s1[u as usize], s2[u as usize]);
             if acc2 && !dacc {
                 // ACC -> data register: shift the 64-bit accumulator, saturate to 32 bit.
@@ -3189,7 +3226,7 @@ impl MetaCpu {
                 self.h11_write(u, o[0], r);
             }
         }
-        if load && !daop_only { for &u in &units { self.h11_write(u, o[3], memval[u as usize]); } }
+        if load && !daop_only { for &u in units { self.h11_write(u, o[3], memval[u as usize]); } }
         if let Some(sa) = store_addr {
             // Store forms transfer o3 after the ALU (compute, then store).
             for (k, &u) in units.iter().enumerate() {
