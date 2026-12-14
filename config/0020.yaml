@@ -76,10 +76,12 @@ skin:
       keycode: 'f5'
     - button_id: Menu
       keycode: 'm'
+      panel: "ladder:1:1"
     - button_id: Info
       keycode: 'i'
     - button_id: Back
       keycode: 'backspace'
+      panel: "ladder:1:2"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
@@ -90,8 +92,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:1:3"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:1:3"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -106,9 +110,11 @@ skin:
       keycode: 'insert'
     - button_id: mode
       keycode: ''
+      panel: "ladder:1:0"
       shape: { x: 354, y: 451, w: 56, h: 25 }
     - button_id: menu
       keycode: ''
+      panel: "ladder:1:1"
       shape: { x: 355, y: 498, w: 55, h: 20 }
     - button_id: info
       keycode: ''
@@ -118,12 +124,15 @@ skin:
       shape: { x: 816, y: 407, w: 52, h: 23 }
     - button_id: back
       keycode: ''
+      panel: "ladder:1:2"
       shape: { x: 816, y: 449, w: 53, h: 23 }
     - button_id: preset
       keycode: ''
+      panel: "ladder:2:2"
       shape: { x: 814, y: 493, w: 54, h: 24 }
     - button_id: alarm
       keycode: ''
+      panel: "ladder:2:3"
       shape: { x: 815, y: 535, w: 54, h: 25 }
   rotary_buttons:
     - label: select-snooze

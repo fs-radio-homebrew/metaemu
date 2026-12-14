@@ -72,6 +72,7 @@ skin:
     - button_id: Preset
       keycode: 'f1'
       shape: { cx: 449, cy: 372, r: 22 }
+      panel: "ladder:2:2"
     - button_id: Menu
       keycode: 'm'
       shape: { cx: 350, cy: 372, r: 22 }
@@ -116,6 +117,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_encoder: 1
     - label: scroll+select-snooze
       cx: 665
       cy: 376
@@ -124,3 +126,4 @@ skin:
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
       panel_press: 'ladder:1:1'
+      panel_encoder: 0

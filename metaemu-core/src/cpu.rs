@@ -1444,7 +1444,7 @@ impl MetaCpu {
             let op = match crate::jit::decode(w, a, tp) {
                 Some(op) => op,
                 None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
-                    && matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
+                    && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (!crate::env_flag!("METAEMU_JIT_INTERP_NARROW") && !tp.cond && matches!(tp.enc, Enc::Alu) && matches!(tp.opc >> 28, 0..=4))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
                 None => break,
             };
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;

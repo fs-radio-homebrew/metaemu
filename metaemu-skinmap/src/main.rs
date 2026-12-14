@@ -99,7 +99,7 @@ struct Prompt {
 }
 
 #[derive(PartialEq)]
-enum PromptKind { Function, Keycode, RotaryCw, RotaryCcw, RotaryPress, LedAddr }
+enum PromptKind { Function, Keycode, RotaryCw, RotaryCcw, RotaryPress, LedAddr, PanelLadder, PanelPress, PanelEncoder }
 
 struct Editor {
     image: Image,
@@ -394,6 +394,28 @@ impl App {
                     }
                 }
             }
+            Keycode::P => {
+                if let Some(i) = e.selected {
+                    let panel = e.surfaces[i].extra.get("panel").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelLadder, buf: panel });
+                }
+            }
+            Keycode::A => {
+                if let Some(i) = e.selected {
+                    if e.surfaces[i].rotary.is_some() {
+                        let panel = e.surfaces[i].extra.get("panel_press").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelPress, buf: panel });
+                    }
+                }
+            }
+            Keycode::N => {
+                if let Some(i) = e.selected {
+                    if e.surfaces[i].rotary.is_some() {
+                        let panel = e.surfaces[i].extra.get("panel_encoder").and_then(|v| v.as_u64()).map(|n| n.to_string()).unwrap_or("".to_string());
+                        self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelEncoder, buf: panel });
+                    }
+                }
+            }
             Keycode::S if mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) => {
                 if let Err(err) = e.save(&self.out, &self.png) {
                     e.status = format!("save failed: {err}");
@@ -428,6 +450,29 @@ impl App {
                     }
                     PromptKind::LedAddr => {
                         if let Some(l) = &mut s.led { l.address = text; }
+                    }
+                    PromptKind::PanelLadder => {
+                        if text.is_empty() {
+                            s.extra.remove("panel");
+                        } else {
+                            s.extra.insert("panel".into(), Value::String(text));
+                        }
+                    }
+                    PromptKind::PanelPress => {
+                        if text.is_empty() {
+                            s.extra.remove("panel_press");
+                        } else {
+                            s.extra.insert("panel_press".into(), Value::String(text));
+                        }
+                    }
+                    PromptKind::PanelEncoder => {
+                        if text.is_empty() {
+                            s.extra.remove("panel_encoder");
+                        } else {
+                            if let Ok(n) = text.parse::<u64>() {
+                                s.extra.insert("panel_encoder".into(), Value::Number(serde_json::Number::from(n)));
+                            }
+                        }
                     }
                 }
                 self.ed.dirty = true;
@@ -849,6 +894,7 @@ impl App {
         // Always-visible help block at the bottom of the panel.
         let help = [
             "O: ROTARY  L: LED  F: FUNCTION",
+            "P: PANEL/LADDER  A: PANEL PRESS  N: PANEL ENC",
             "K: KEY/LED ADDR  W/E: CW/CCW ROT",
             "T: SHAPE  DEL: DELETE",
             "DRAG:MOVE SHIFT:RESIZE WHEEL:SCROLL",
@@ -868,7 +914,15 @@ impl App {
         self.canvas.set_draw_color(Color::RGB(20, 20, 30));
         self.canvas.fill_rect(FRect::new(0.0, view_h as f32, ww as f32, STATUS_H as f32))?;
         let msg = if let Some(p) = &self.prompt {
-            format!("{}: {}", match p.kind { PromptKind::Function => "FUNC", PromptKind::LedAddr => "LED ADDR", _ => "KEY" }, p.buf)
+            let label = match p.kind {
+                PromptKind::Function => "FUNC",
+                PromptKind::LedAddr => "LED ADDR",
+                PromptKind::PanelLadder => "PANEL",
+                PromptKind::PanelPress => "PANEL PRESS",
+                PromptKind::PanelEncoder => "PANEL ENC",
+                _ => "KEY",
+            };
+            format!("{}: {}", label, p.buf)
         } else {
             self.ed.status.clone()
         };

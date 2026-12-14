@@ -67,8 +67,7 @@ impl SkinView {
         }
         for b in &sk.buttons {
             let Some(shape) = b.shape.as_ref() else { continue };
-            let ladder = b.panel.as_deref().and_then(parse_ladder)
-                .or_else(|| ladder_for_name(&b.button_id));
+            let ladder = b.panel.as_deref().and_then(parse_ladder);
             skin.controls.push(SkinControl {
                 id: b.button_id.clone(),
                 keycode: b.keycode.clone(),
@@ -80,8 +79,7 @@ impl SkinView {
         for r in &sk.rotary_buttons {
             let l = r.label.to_ascii_lowercase();
             let encoder = r.panel_encoder.or(if l.contains("volume") { Some(1) } else { Some(0) });
-            let ladder = r.panel_press.as_deref().and_then(parse_ladder)
-                .or_else(|| ladder_for_name(&r.label));
+            let ladder = r.panel_press.as_deref().and_then(parse_ladder);
             let press = r.press_keycode.clone();
             skin.controls.push(SkinControl {
                 id: r.label.clone(),
@@ -191,18 +189,6 @@ pub struct SkinControl {
     pub encoder: Option<usize>,
     /// Circle or rect in source-image pixels.
     shape: ShapeEncode,
-}
-
-/// Panel action for a known button name (0037 Roberts, verified by hand; see
-/// sdk/docs/INPUT_SEARCH.md). Unknown names return None until mapped.
-pub fn ladder_for_name(name: &str) -> Option<(usize, i32)> {
-    let n = name.to_ascii_lowercase();
-    let n = n.as_str();
-    if n.contains("mode") { return Some((1, 0)); }
-    if n.contains("menu") { return Some((1, 1)); }
-    if n.contains("select") { return Some((1, 3)); }
-    if n.contains("alarm") { return Some((2, 3)); }
-    None
 }
 
 /// Parse "ladder:<ch>:<index>".
