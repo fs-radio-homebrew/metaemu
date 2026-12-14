@@ -227,17 +227,17 @@ impl Shape {
         }
     }
 
-    fn to_json(&self) -> ShapeJson {
+    fn to_json(&self) -> ShapeDef {
         match self {
-            Shape::Rect(r) => ShapeJson::Rect { x: r.x(), y: r.y(), w: r.width() as i32, h: r.height() as i32 },
-            Shape::Circle { cx, cy, r } => ShapeJson::Circle { cx: *cx, cy: *cy, r: *r },
+            Shape::Rect(r) => ShapeDef::Rect { x: r.x(), y: r.y(), w: r.width() as i32, h: r.height() as i32 },
+            Shape::Circle { cx, cy, r } => ShapeDef::Circle { cx: *cx, cy: *cy, r: *r },
         }
     }
 
-    fn from_json(s: ShapeJson) -> Shape {
+    fn from_json(s: ShapeDef) -> Shape {
         match s {
-            ShapeJson::Rect { x, y, w, h } => Shape::Rect(Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)),
-            ShapeJson::Circle { cx, cy, r } => Shape::Circle { cx, cy, r },
+            ShapeDef::Rect { x, y, w, h } => Shape::Rect(Rect::new(x, y, w.max(1) as u32, h.max(1) as u32)),
+            ShapeDef::Circle { cx, cy, r } => Shape::Circle { cx, cy, r },
         }
     }
 }
@@ -1263,7 +1263,7 @@ struct ButtonDef {
     button_id: String,
     keycode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    shape: Option<ShapeJson>,
+    shape: Option<ShapeDef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     panel: Option<QuotedString>,
     /// Fields not managed here (e.g. "panel": "ladder:<ch>:<index>").
@@ -1274,12 +1274,12 @@ struct ButtonDef {
 /// A rectangle or circle shape serialized as inline YAML: { x: 1, y: 2, w: 3, h: 4 }
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
-enum ShapeJson {
+enum ShapeDef {
     Rect { x: i32, y: i32, w: i32, h: i32 },
     Circle { cx: i32, cy: i32, r: i32 },
 }
 
-impl Serialize for ShapeJson {
+impl Serialize for ShapeDef {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -1287,13 +1287,13 @@ impl Serialize for ShapeJson {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(4))?;
         match self {
-            ShapeJson::Rect { x, y, w, h } => {
+            ShapeDef::Rect { x, y, w, h } => {
                 map.serialize_entry("x", x)?;
                 map.serialize_entry("y", y)?;
                 map.serialize_entry("w", w)?;
                 map.serialize_entry("h", h)?;
             }
-            ShapeJson::Circle { cx, cy, r } => {
+            ShapeDef::Circle { cx, cy, r } => {
                 map.serialize_entry("cx", cx)?;
                 map.serialize_entry("cy", cy)?;
                 map.serialize_entry("r", r)?;
@@ -1398,7 +1398,7 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
     // Load GPIO LEDs from leds.
     for it in meta.leds {
         let Value::Object(o) = it else { continue };
-        let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeJson>(v.clone()).ok()) else { continue };
+        let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeDef>(v.clone()).ok()) else { continue };
         let address = match o.get("address") {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Number(n)) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
