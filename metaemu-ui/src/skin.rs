@@ -3,15 +3,18 @@
 //! rectangle is expressed as fractions of the source image so it scales with
 //! the window.
 //!
-//! A skin is loaded from its `<id>.json` metadata via `Skin::load_from_json`:
-//! the `source_file` field names the background image (resolved relative to the
-//! JSON's directory) and `display_region` gives the OLED rectangle.
+//! A skin is read from the `skin:` section of a product `config/<id>.yaml`
+//! (see `metaemu_core::hw::skin`) — it used to live in a standalone
+//! `skin/<id>.json`. `source_file` names the background image and is resolved
+//! through the skin search dirs; `display_region` gives the OLED rectangle.
 //!
 //! The display rectangle is resolved in this priority order:
 //!   1. METAEMU_SKIN_RECT=x0,y0,x1,y1 environment override
-//!   2. the `display_region` field of the `<id>.json` file
+//!   2. the `display_region` field of the config's `skin:` section
 //!   3. DEFAULT_RECT
 
+use metaemu_core::hw::skin::{Skin, SkinShape};
+use metaemu_core::hw::HwConfig;
 use sdl3::image::LoadSurface;
 use sdl3::pixels::{Color, PixelFormatEnum};
 use sdl3::rect::Rect;
@@ -23,66 +26,75 @@ const DEFAULT_RECT: (f32, f32, f32, f32) = (0.348, 0.177, 0.647, 0.389);
 
 /// Owns the decoded background as RGBA8888 so it can build a texture per frame
 /// without holding a borrow on the canvas.
-pub struct Skin {
+pub struct SkinView {
     rgba: Vec<u8>,
     tex_w: u32,
     tex_h: u32,
     /// Display rectangle in source-image pixel coordinates.
     rect: (i32, i32, i32, i32),
-    /// LEDs defined by the skin (`leds` array in the JSON).
+    /// LEDs defined by the skin (`leds` in the config's `skin:` section).
     pub leds: Vec<LedDef>,
     /// Clickable buttons and knobs.
     pub controls: Vec<SkinControl>,
 }
 
-impl Skin {
-    /// Load a skin from its JSON metadata file.
+impl SkinView {
+    /// Load a skin from a product config's `skin:` section.
     ///
-    /// The JSON is the source of truth: its `source_file` field names the
-    /// background image (resolved relative to the JSON's own directory) and its
-    /// `display_region` gives the OLED rectangle. The METAEMU_SKIN_RECT env var
-    /// still overrides `display_region` if set.
-    pub fn load_from_json(json_path: &str) -> anyhow::Result<Self> {
-        let json_dir = std::path::Path::new(json_path)
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_default();
-        let text = std::fs::read_to_string(json_path)
-            .map_err(|e| anyhow::anyhow!("cannot read skin metadata {json_path}: {e}"))?;
-        let meta: SkinMeta = serde_json::from_str(&text)
-            .map_err(|e| anyhow::anyhow!("invalid skin metadata {json_path}: {e}"))?;
+    /// The `source_file` background image is resolved through the skin search
+    /// dirs (`METAEMU_SKIN_DIR`, `<exe>/skin`, `<cwd>/skin`). METAEMU_SKIN_RECT
+    /// still overrides `display_region` if set. Returns `Ok(None)` when the
+    /// product has no `skin:` section (plain UI).
+    pub fn load_from_config(cfg: &HwConfig) -> anyhow::Result<Option<Self>> {
+        let Some(sk) = &cfg.skin else { return Ok(None) };
+        if sk.source_file.is_empty() {
+            return Ok(None);
+        }
+        let png = find_skin_file(&sk.source_file)
+            .ok_or_else(|| anyhow::anyhow!("skin background '{}' not found (skin search dirs)", sk.source_file))?;
 
-        let source_file = meta.source_file.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("skin metadata {json_path} has no \"source_file\" field")
-        })?;
-        let png_path = json_dir.join(source_file);
-        let png_str = png_path.to_string_lossy().into_owned();
+        let rect = rect_from_skin(sk);
+        let mut skin = Self::load_png(&png.to_string_lossy(), rect)?;
 
-        let rect = rect_from_meta(&meta);
-        let mut skin = Self::load_png(&png_str, rect)?;
-        skin.leds = meta.leds.iter().filter_map(|l| match LedDef::from_json(l) {
-            Ok(d) => Some(d),
-            Err(e) => { eprintln!("[skin] ignoring LED {:?}: {e}", l.id); None }
-        }).collect();
+        for l in &sk.leds {
+            match LedDef::from_core(l) {
+                Ok(d) => skin.leds.push(d),
+                Err(e) => eprintln!("[skin] ignoring LED {:?}: {e}", l.id),
+            }
+        }
         for l in &skin.leds {
             println!("[skin] LED '{}' -> addr {:#010x} mask {:#x}", l.id, l.addr, l.mask);
         }
-        for b in &meta.buttons {
-            let Some(shape) = b.shape.clone() else { continue };
-            let ladder = b.panel.as_deref().and_then(parse_ladder).or_else(|| ladder_for_name(&b.button_id));
-            skin.controls.push(SkinControl { id: b.button_id.clone(), keycode: b.keycode.clone(), ladder, encoder: None, shape });
+        for b in &sk.buttons {
+            let Some(shape) = b.shape.as_ref() else { continue };
+            let ladder = b.panel.as_deref().and_then(parse_ladder)
+                .or_else(|| ladder_for_name(&b.button_id));
+            skin.controls.push(SkinControl {
+                id: b.button_id.clone(),
+                keycode: b.keycode.clone(),
+                ladder,
+                encoder: None,
+                shape: ShapeEncode::from(shape),
+            });
         }
-        for r in &meta.rotary_buttons {
+        for r in &sk.rotary_buttons {
             let l = r.label.to_ascii_lowercase();
             let encoder = r.panel_encoder.or(if l.contains("volume") { Some(1) } else { Some(0) });
-            let ladder = r.panel_press.as_deref().and_then(parse_ladder).or_else(|| ladder_for_name(&r.label));
-            skin.controls.push(SkinControl { id: r.label.clone(), keycode: r.press_keycode.clone().unwrap_or_default(), ladder, encoder,
-                shape: LedShape::Circle { cx: r.cx, cy: r.cy, r: r.r } });
+            let ladder = r.panel_press.as_deref().and_then(parse_ladder)
+                .or_else(|| ladder_for_name(&r.label));
+            let press = r.press_keycode.clone();
+            skin.controls.push(SkinControl {
+                id: r.label.clone(),
+                keycode: press,
+                ladder,
+                encoder,
+                shape: ShapeEncode::Circle { cx: r.cx, cy: r.cy, r: r.r },
+            });
         }
         for c in &skin.controls {
             println!("[skin] control '{}' -> ladder {:?} encoder {:?}", c.id, c.ladder, c.encoder);
         }
-        Ok(skin)
+        Ok(Some(skin))
     }
 
     /// Decode `png_path` into RGBA8888 and compute the pixel-space display rect.
@@ -151,10 +163,7 @@ impl Skin {
         if bg.width() == 0 || bg.height() == 0 { return None; }
         let px = (x - bg.x() as f32) * self.tex_w as f32 / bg.width() as f32;
         let py = (y - bg.y() as f32) * self.tex_h as f32 / bg.height() as f32;
-        self.controls.iter().find(|c| match c.shape {
-            LedShape::Circle { cx, cy, r } => (px - cx).powi(2) + (py - cy).powi(2) <= r * r,
-            LedShape::Rect { x, y, w, h } => px >= x && px < x + w && py >= y && py < y + h,
-        })
+        self.controls.iter().find(|c| c.shape.contains(px, py))
     }
 
     /// Map the source-image display rectangle into the letterboxed destination.
@@ -171,60 +180,6 @@ impl Skin {
     }
 }
 
-/// Skin metadata loaded from the sibling `<id>.json` file.
-///
-/// Only the fields consumed by the UI are declared; everything else in the
-/// JSON (buttons, key_mapping, rotary_buttons, ...) is ignored for now and can
-/// be added here as the emulator starts using it.
-#[derive(Debug, serde::Deserialize)]
-struct SkinMeta {
-    /// Background image file name, resolved relative to the JSON's directory.
-    #[serde(default)]
-    source_file: Option<String>,
-    #[serde(default)]
-    display_region: Option<DisplayRegion>,
-    /// Optional LEDs driven by GPIO writes.
-    #[serde(default)]
-    leds: Vec<LedJson>,
-    /// Clickable button surfaces (`shape` in source-image pixels).
-    #[serde(default)]
-    buttons: Vec<ButtonJson>,
-    /// Rotary knobs (circle in source-image pixels).
-    #[serde(default)]
-    rotary_buttons: Vec<RotaryJson>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct ButtonJson {
-    #[serde(default)]
-    button_id: String,
-    #[serde(default)]
-    keycode: String,
-    #[serde(default)]
-    shape: Option<LedShape>,
-    /// Optional explicit panel action ("ladder:<ch>:<index>").
-    #[serde(default)]
-    panel: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RotaryJson {
-    cx: f32,
-    cy: f32,
-    r: f32,
-    #[serde(default)]
-    label: String,
-    /// Optional explicit encoder number (0 tuning, 1 volume).
-    #[serde(default)]
-    panel_encoder: Option<usize>,
-    /// Optional explicit press action ("ladder:<ch>:<index>").
-    #[serde(default)]
-    panel_press: Option<String>,
-    /// Keyboard key that presses the knob (written by metaemu-skinmap).
-    #[serde(default)]
-    press_keycode: Option<String>,
-}
-
 /// Something the user can click on the skin.
 #[derive(Debug, Clone)]
 pub struct SkinControl {
@@ -234,8 +189,8 @@ pub struct SkinControl {
     pub ladder: Option<(usize, i32)>,
     /// Encoder turned by the mouse wheel over the control.
     pub encoder: Option<usize>,
-    /// Circle (cx, cy, r) or rect (x, y, w, h) in source-image pixels.
-    shape: LedShape,
+    /// Circle or rect in source-image pixels.
+    shape: ShapeEncode,
 }
 
 /// Panel action for a known button name (0037 Roberts, verified by hand; see
@@ -256,37 +211,6 @@ fn parse_ladder(s: &str) -> Option<(usize, i32)> {
     if p.len() == 3 && p[0] == "ladder" { Some((p[1].parse().ok()?, p[2].parse().ok()?)) } else { None }
 }
 
-/// LED entry in the skin JSON:
-/// ```json
-/// "leds": [{ "id": "Status", "address": "0x02000004", "mask": 1,
-///            "active_high": true, "color": "#ff2020", "blink_hz": 2.0,
-///            "shape": { "cx": 120, "cy": 300, "r": 6 } }]
-/// ```
-/// `address`/`mask` accept numbers or "0x.." strings; `shape` uses source-image
-/// pixels (circle `{cx,cy,r}` or rect `{x,y,w,h}`, same as buttons).
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct LedJson {
-    #[serde(default)]
-    pub id: Option<String>,
-    pub address: serde_json::Value,
-    #[serde(default)]
-    pub mask: Option<serde_json::Value>,
-    #[serde(default)]
-    pub active_high: Option<bool>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub blink_hz: Option<f32>,
-    pub shape: LedShape,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-#[serde(untagged)]
-pub enum LedShape {
-    Circle { cx: f32, cy: f32, r: f32 },
-    Rect { x: f32, y: f32, w: f32, h: f32 },
-}
-
 /// Resolved LED definition.
 #[derive(Debug, Clone)]
 pub struct LedDef {
@@ -305,7 +229,7 @@ pub struct LedDef {
 }
 
 impl LedDef {
-    fn from_json(j: &LedJson) -> anyhow::Result<Self> {
+    fn from_core(j: &metaemu_core::hw::skin::SkinLed) -> anyhow::Result<Self> {
         let addr = parse_u32(&j.address).ok_or_else(|| anyhow::anyhow!("bad address {}", j.address))?;
         let mask = match &j.mask {
             Some(v) => parse_u32(v).ok_or_else(|| anyhow::anyhow!("bad mask {v}"))?,
@@ -316,8 +240,8 @@ impl LedDef {
             None => (255, 32, 32),
         };
         let (cx, cy, rx, ry) = match j.shape {
-            LedShape::Circle { cx, cy, r } => (cx, cy, r, r),
-            LedShape::Rect { x, y, w, h } => (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
+            SkinShape::Circle { cx, cy, r } => (cx, cy, r, r),
+            SkinShape::Rect { x, y, w, h } => (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
         };
         Ok(Self {
             id: j.id.clone().unwrap_or_else(|| "LED".into()),
@@ -366,14 +290,14 @@ fn fill_ellipse(canvas: &mut Canvas<Window>, cx: f32, cy: f32, rx: f32, ry: f32,
     Ok(())
 }
 
-/// Resolve the display rectangle from already-parsed metadata.
+/// Resolve the display rectangle from the config's skin section.
 ///
-/// Priority: METAEMU_SKIN_RECT env override, then `display_region`, then DEFAULT_RECT.
-fn rect_from_meta(meta: &SkinMeta) -> (f32, f32, f32, f32) {
+/// Priority: METAEMU_SKIN_RECT env override, then skin.display_region, then DEFAULT_RECT.
+fn rect_from_skin(sk: &Skin) -> (f32, f32, f32, f32) {
     if let Some(r) = rect_from_env() {
         return r;
     }
-    if let Some(r) = &meta.display_region {
+    if let Some(r) = &sk.display_region {
         return (r.x0, r.y0, r.x1, r.y1);
     }
     DEFAULT_RECT
@@ -390,53 +314,90 @@ fn rect_from_env() -> Option<(f32, f32, f32, f32)> {
     }
 }
 
-/// Display rectangle as fractions (0..1) of the skin image.
-#[derive(Debug, serde::Deserialize)]
-struct DisplayRegion {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
+/// Resolve a background image file name through the skin search dirs.
+fn find_skin_file(name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("METAEMU_SKIN_DIR") {
+        dirs.push(std::path::PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("skin"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd.join("skin"));
+    }
+    for d in &dirs {
+        let p = d.join(name);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Compact boxed shape used by the control struct.
+#[derive(Debug, Clone, Copy)]
+enum ShapeEncode {
+    Circle { cx: f32, cy: f32, r: f32 },
+    Rect { x: f32, y: f32, w: f32, h: f32 },
+}
+
+impl From<&SkinShape> for ShapeEncode {
+    fn from(s: &SkinShape) -> Self {
+        match s {
+            SkinShape::Rect { x, y, w, h } => ShapeEncode::Rect { x: *x, y: *y, w: *w, h: *h },
+            SkinShape::Circle { cx, cy, r } => ShapeEncode::Circle { cx: *cx, cy: *cy, r: *r },
+        }
+    }
+}
+
+impl ShapeEncode {
+    fn contains(&self, px: f32, py: f32) -> bool {
+        match self {
+            ShapeEncode::Circle { cx, cy, r } => (px - cx).powi(2) + (py - cy).powi(2) <= r * r,
+            ShapeEncode::Rect { x, y, w, h } => px >= *x && px < x + w && py >= *y && py < y + h,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn skin_from(yaml_skin: &str) -> Skin {
+        serde_yaml_ng::from_str(yaml_skin).expect("skin parses")
+    }
+
     #[test]
-    fn parses_source_file_and_display_region_from_json() {
-        let json = r#"{
-            "id": "0286",
-            "source_file": "DV049_ppic_0000+4977_010100_001_800x514.webp",
-            "buttons": [{"button_id": "Power", "keycode": "escape"}],
-            "display_region": { "x0": 0.348, "y0": 0.177, "x1": 0.647, "y1": 0.389 }
-        }"#;
-        let meta: SkinMeta = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            meta.source_file.as_deref(),
-            Some("DV049_ppic_0000+4977_010100_001_800x514.webp")
+    fn parses_source_file_and_display_region_from_config_skin() {
+        let sk = skin_from(
+            "source_file: 0037.png\ndisplay_region: { x0: 0.405, y0: 0.52, x1: 0.61, y1: 0.70 }\n",
         );
-        let r = meta.display_region.as_ref().expect("display_region present");
-        assert_eq!((r.x0, r.y0, r.x1, r.y1), (0.348, 0.177, 0.647, 0.389));
+        assert_eq!(sk.source_file, "0037.png");
+        let r = sk.display_region.expect("display_region present");
+        assert_eq!((r.x0, r.y0, r.x1, r.y1), (0.405, 0.52, 0.61, 0.70));
     }
 
     #[test]
     fn parses_leds() {
-        let json = r##"{"id":"x","leds":[
-            {"id":"Panic","address":"0x02000004","color":"#00ff00","shape":{"cx":10,"cy":20,"r":3}},
-            {"address":33554436,"mask":"0x2","active_high":false,"shape":{"x":0,"y":0,"w":4,"h":2}}]}"##;
-        let meta: SkinMeta = serde_json::from_str(json).unwrap();
-        let a = LedDef::from_json(&meta.leds[0]).unwrap();
+        let sk = skin_from(
+            r##"leds:
+  - id: Panic
+    address: "0x02000004"
+    color: "#00ff00"
+    shape: { cx: 10, cy: 20, r: 3 }
+  - address: 33554436
+    mask: "0x2"
+    active_high: false
+    shape: { x: 0, y: 0, w: 4, h: 2 }"##,
+        );
+        assert_eq!(sk.leds.len(), 2);
+        let a = LedDef::from_core(&sk.leds[0]).unwrap();
         assert_eq!((a.addr, a.mask, a.color, a.active_high), (0x0200_0004, 1, (0, 255, 0), true));
         assert_eq!((a.cx, a.cy, a.rx), (10.0, 20.0, 3.0));
-        let b = LedDef::from_json(&meta.leds[1]).unwrap();
+        let b = LedDef::from_core(&sk.leds[1]).unwrap();
         assert_eq!((b.addr, b.mask, b.active_high, b.cx, b.ry), (0x0200_0004, 2, false, 2.0, 1.0));
-    }
-
-    #[test]
-    fn missing_optional_fields_are_none() {
-        let meta: SkinMeta = serde_json::from_str(r#"{"id":"x"}"#).unwrap();
-        assert!(meta.source_file.is_none());
-        assert!(meta.display_region.is_none());
     }
 }

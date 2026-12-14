@@ -17,7 +17,7 @@ mod audio;
 use oled::{OledDisplay, SharedOled, OLED_WIDTH, OLED_HEIGHT};
 use input::{InputHandler, SharedInput};
 use debug::DebugOverlay;
-use skin::Skin;
+use skin::SkinView;
 
 /// Boot mode
 #[derive(Debug, Clone, PartialEq)]
@@ -140,7 +140,7 @@ pub struct EmulatorApp {
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
     start: Instant,
     /// Optional skin: reference photo background with the OLED overlaid.
-    skin: Option<Skin>,
+    skin: Option<SkinView>,
     /// Per-skin-LED runtime state (parallel to `skin.leds`).
     leds: Vec<LedState>,
     /// Host sound output (None if no audio device / --no-audio).
@@ -173,8 +173,9 @@ impl EmulatorApp {
         let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid map path"))?;
         let (path, cfg) = metaemu_core::hw::select(hw.as_deref(), id.as_deref())?;
         println!("  Machine: {} ({})", cfg.id, path.display());
+        let skin = skin::SkinView::load_from_config(&cfg)?;
         let cpu = create_cpu_from_ram_image(map_str, &cfg, None)?;
-        Self::new_internal(cpu, scale)
+        Self::new_internal_skin(cpu, scale, skin)
     }
 
     /// Create from raw flash dump (AT45DB)
@@ -188,19 +189,19 @@ impl EmulatorApp {
     }
 
     /// Create from raw flash dump (AT45DB) with a skin background.
-    pub fn new_flash_skin(flash_path: PathBuf, scale: u32, skin_path: String) -> anyhow::Result<Self> {
+    pub fn new_flash_skin(flash_path: PathBuf, scale: u32, skin: SkinView) -> anyhow::Result<Self> {
         let flash_str = flash_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid flash path"))?;
         let usb_dir = std::env::var("METAEMU_USB_DIR").ok().map(PathBuf::from);
         let mut cpu = create_cpu_from_flash_lle(flash_str, usb_dir)?;
         cpu.trace_enabled = std::env::var_os("METAEMU_TRACE_RING").is_some();
-        Self::new_internal_skin(cpu, scale, Some(skin_path))
+        Self::new_internal_skin(cpu, scale, Some(skin))
     }
 
     fn new_internal(cpu: MetaCpu, scale: u32) -> anyhow::Result<Self> {
         Self::new_internal_skin(cpu, scale, None)
     }
 
-    fn new_internal_skin(mut cpu: MetaCpu, scale: u32, skin_path: Option<String>) -> anyhow::Result<Self> {
+    fn new_internal_skin(mut cpu: MetaCpu, scale: u32, skin: Option<SkinView>) -> anyhow::Result<Self> {
         // Initialize SDL
         let sdl = sdl3::init()?;
         let video = sdl.video()?;
@@ -232,12 +233,9 @@ impl EmulatorApp {
             }
         };
 
-        // Load the skin after the canvas exists. `skin_path` is the `<id>.json`
-        // metadata file; the background image comes from its `source_file`.
-        let skin = match skin_path {
-            Some(p) => Some(Skin::load_from_json(&p)?),
-            None => None,
-        };
+        // The skin is already loaded from the product config (`skin:` section);
+        // the background image comes from its `source_file`.
+        let skin = skin;
 
         // Bind skin LEDs to GPIO write watchers on the memory bus.
         let leds = skin.as_ref().map(|s| s.leds.iter().map(|l| LedState {
@@ -425,7 +423,7 @@ impl EmulatorApp {
                         self.mouse_ladder = Some(ch);
                         println!("panel: '{}' pressed (ladder ch{} index {})", c.id, ch, idx);
                     }
-                    None => println!("panel: '{}' not mapped yet (add \"panel\": \"ladder:<ch>:<index>\" in the skin JSON)", c.id),
+                    None => println!("panel: '{}' not mapped yet (add \"panel\": \"ladder:<ch>:<index>\" in the config's skin section)", c.id),
                 }
             }
             MouseButtonUp { mouse_btn: sdl3::mouse::MouseButton::Left, .. } if self.mouse_ladder.is_some() => {
@@ -612,9 +610,9 @@ fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
 
-    // Optional skin via --skin <id> (e.g. --skin 0286). The emulator looks for
-    // the metadata file <id>.json inside the skin directory; the background
-    // image is taken from the JSON's `source_file` field. Search order:
+    // Optional skin via --skin <id> (e.g. --skin 0286). The skin metadata now
+    // lives in the `skin:` section of config/<id>.yaml, with the background
+    // image `source_file` resolved through the skin search dirs:
     //   1. METAEMU_SKIN_DIR, if set
     //   2. <exe_dir>/skin/   (next to the executable)
     //   3. <cwd>/skin/       (current working directory)
@@ -716,8 +714,8 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
-    let skin_path = resolve_skin(skin_id, skin_explicit);
-    let skin_path = if no_skin { None } else { skin_path };
+    let skin = resolve_skin(skin_id, skin_explicit);
+    let skin = if no_skin { None } else { skin };
 
     println!("metaemu-ui starting...");
     println!("  Mode: {:?}", boot_mode);
@@ -777,8 +775,8 @@ fn main() -> anyhow::Result<()> {
             if std::env::var_os("METAEMU_NO_HWDETECT").is_none() {
                 if let Ok(raw) = std::fs::read(&path) { metaemu_core::hwdetect::report_flash(&raw); }
             }
-            match skin_path {
-                Some(skin) => EmulatorApp::new_flash_skin(path, scale, skin)?,
+            match skin {
+                Some(sk) => EmulatorApp::new_flash_skin(path, scale, sk)?,
                 None => EmulatorApp::new_flash(path, scale)?,
             }
         }
@@ -879,43 +877,48 @@ fn detect_skin_id(flash: &std::path::Path) -> Option<String> {
 /// Resolve a skin id to its <id>.json metadata path. An explicitly requested
 /// skin that is missing is fatal; an auto-detected one just falls back to the
 /// plain UI.
-fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<String> {
-    // Resolve the skin id to its <id>.json metadata path.
+/// Resolve a skin id to a loaded [`SkinView`], read from the product's
+/// `config/<id>.yaml` `skin:` section (it used to be a standalone `<id>.json`).
+/// An explicitly requested skin that is missing is fatal; an auto-detected one
+/// just falls back to the plain UI.
+fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<SkinView> {
+    // Resolve the skin id to its product config (the skin lives in its `skin:`
+    // section now). `hw::resolve_id` honours METAEMU_HW_CONFIG / METAEMU_HW_DIR
+    // and the usual config/<id>.yaml search order.
     match skin_id {
         None => None,
         Some(id) => {
             let id = id.trim().replace('\\', "").replace('/', "");
-            // Candidate skin directories, in priority order.
-            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-            if let Ok(dir) = std::env::var("METAEMU_SKIN_DIR") {
-                dirs.push(std::path::PathBuf::from(dir));
-            }
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    dirs.push(parent.join("skin"));
+            let (path, cfg) = match metaemu_core::hw::resolve_id(&id) {
+                Some(c) => c,
+                None => {
+                    if explicit {
+                        eprintln!("Skin '{id}': no product config for it (config/{id}.yaml not found)");
+                        std::process::exit(1);
+                    }
+                    println!("  No skin for '{id}' (no config/{id}.yaml); plain UI");
+                    return None;
+                }
+            };
+            match skin::SkinView::load_from_config(&cfg) {
+                Ok(Some(sk)) => Some(sk),
+                Ok(None) => {
+                    if explicit {
+                        eprintln!("Skin '{id}' not found. {} has no `skin:` section", path.display());
+                        std::process::exit(1);
+                    }
+                    println!("  No skin for '{id}' ({} has no `skin:` section); plain UI", path.display());
+                    None
+                }
+                Err(e) => {
+                    if explicit {
+                        eprintln!("Skin '{id}': {e}");
+                        std::process::exit(1);
+                    }
+                    println!("  For skin '{id}': {e}; plain UI");
+                    None
                 }
             }
-            if let Ok(cwd) = std::env::current_dir() {
-                dirs.push(cwd.join("skin"));
-            }
-
-            let mut found: Option<String> = None;
-            for dir in &dirs {
-                let json = dir.join(format!("{id}.json"));
-                if json.exists() {
-                    found = Some(json.to_string_lossy().into_owned());
-                    break;
-                }
-            }
-            if found.is_none() {
-                let searched = dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
-                if explicit {
-                    eprintln!("Skin '{id}' not found. Searched for {id}.json in: {searched}");
-                    std::process::exit(1);
-                }
-                println!("  No skin for '{id}' ({id}.json not in: {searched}); plain UI");
-            }
-            found
         }
     }
 }
@@ -936,10 +939,11 @@ OPTIONS
                 from the firmware name at flash 0x10800). Same as METAEMU_HW_CONFIG.
                 Without a flash image (RAM image mode) --hw or --id is required.
   --id <id>     product customisation id: the machine is config/<id>.yaml
-  --skin <id>   force skin <id>.json (searched in $METAEMU_SKIN_DIR, <exe>/skin, ./skin)
+  --skin <id>   force the product's skin (the `skin:` section of config/<id>.yaml;
+                the background image is sought in $METAEMU_SKIN_DIR, <exe>/skin, ./skin)
   --no-skin     plain UI (no product photo)
                 Default: skin auto-detected from the firmware name at flash 0x10800
-                (ir-mmi-FS2026-0500-<id>_V...bin -> <id>.json), plain UI if missing.
+                (ir-mmi-FS2026-0500-<id>_V...bin -> config/<id>.yaml `skin:` section), plain UI if missing.
   --dfu         power on holding the USB-DFU key combination (as on the real radio).
                 imageB reads the key ladder on AUX ADC ch1/ch2; when ch1 falls in
                 the board's window (ch2 219..257) it stores boot mode 0x10,
@@ -987,7 +991,7 @@ KEYBOARD -> FRONT PANEL
   uses its own ladder position instead of the default above.
   Skin: click a button / turn the wheel over a knob. Known names (mode, menu,
   select, alarm) map automatically; others via "panel": "ladder:<ch>:<index>"
-  in the skin JSON (knobs: "panel_encoder": 0|1, "panel_press": "ladder:..");
+  in the product config's `skin:` section (knobs: "panel_encoder": 0|1, "panel_press": "ladder:..");
   a button's "keycode" binds a keyboard key to it.
 
 ENVIRONMENT VARIABLES
@@ -1007,7 +1011,7 @@ ENVIRONMENT VARIABLES
  UI / host
   METAEMU_SPEED=<f>            speed factor vs real time (1.0 default, 0 = unthrottled)
   METAEMU_NO_AUDIO=1           disable host audio output
-  METAEMU_SKIN_DIR=<dir>       extra skin directory (searched first)
+  METAEMU_SKIN_DIR=<dir>       extra skin dir for the background image (searched first)
   METAEMU_SKIN_RECT=x0,y0,x1,y1  override the display rectangle (fractions 0..1)
  Tracing / debugging (stderr)
   METAEMU_DEBUG_UART=1         debug UART at 0x3F8 (ROM/firmware console)

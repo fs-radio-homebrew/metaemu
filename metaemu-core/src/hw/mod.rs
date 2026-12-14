@@ -30,6 +30,7 @@
 pub mod autodetect;
 pub mod fs1230;
 pub mod fs2026_5;
+pub mod skin;
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,10 @@ pub struct HwConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub product: String,
     pub soc: Soc,
+    /// Trailing `skin:` section: front-panel photo/surfaces (formerly a
+    /// separate `skin/<id>.json`). Optional; products without a skin have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<skin::Skin>,
     /// This product's own delta: the board and OEM devices on top of the die
     /// and module layers. Entries whose `base` matches a layer device amend it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

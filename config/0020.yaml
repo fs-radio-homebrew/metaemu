@@ -1,0 +1,146 @@
+# config/0020.yaml — Renkforce IR-1600 (customisation 0020)
+#
+# Copied from config/0037.yaml (Roberts iStream2) as the starting machine
+# description; hardware is expected to be refined once a firmware dump exists.
+# The `skin:` section below is this product's own.
+#
+# Only the delta of this product:
+#
+#   soc.model  → config/fs1230.yaml          the die
+#   soc.module → config/fs2026-5-WB.yaml     Wi-Fi + DAB + FM (no Ethernet socket)
+
+id: "0020"
+product: "Renkforce IR-1600"
+
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+
+# Audible path: the iStream2 plays through the die's serial audio port (I2S ->
+# DAC/amplifier outside the emulator). The PCM captured at the MDC DMA goes
+# straight to the host sink (SDL), so `audser` is the whole path. The PT2314 /
+# STA333 pair is present on the bus (legacy profile, unconfirmed board) but is
+# not declared here, so it stays a pure register model and never touches the
+# audio stream. Explicit even though it is the default value.
+audio:
+  output: audser
+
+# Boot straps: the key-ladder voltages (AUX ADC counts) that select image A
+# (USB DFU) at power-on. This board's ch1 window is 219..257, the same as the
+# ch2 reference window, so the combination sits at the centre of both.
+boot:
+  dfu_keys: { ch1: 238, ch2: 238 }
+
+devices:
+  # --- front panel: bit-bang/SPI LCD --------------------------------------
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: adc,         base: 0x02047000, name: adc }   # key ladders (ch1/ch2)
+
+  # --- amendments of die devices (I2C devices on this board) --------------
+  - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 }, { addr: 0x38, dev: sta333 } ] }
+  - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0xB0, dev: aw9523b } ] }
+
+  # Not used by this product, therefore absent:
+  #
+  #   front_panel  0x02040000 — the iStream2 panel is the bit-bang LCD above.
+  #   fpmcu        0x02043100 — UART0 (class-12) is a die component provided
+  #                             by fs1230.yaml; the iStream2 has no CD
+  #                             mechanism, so the CD-MCU parser stays dormant.
+  #   fsb_port     0x02017000 / 0x02019000 — no external audio DSP/CD ports wired.
+  #
+  # Module 'E' (Ethernet) is absent on purpose: the iStream2 has no network
+  # socket. hwdetect still reports ETHERNET because the SDK net layer ships
+  # `saveEthConfig`/`eth0` in every build; the hardware-level probe
+  # ETH_KSZ8851 (the KSZ8851SNL driver strings) is negative here.
+
+declared:
+  - "DAB/DAB+ and FM/RDS tuner front-end behind the FSB (no model yet)"
+  - "audio DSP / MCP path (no model yet)"
+  - "I2C codecs PT2314/STA333/AW9523 carried over from the legacy profile, not yet confirmed on the iStream2 board"
+
+skin:
+  source_file: 0020.png
+  display_region: { x0: 0.40583333, y0: 0.5278481, x1: 0.6166667, y1: 0.70886075 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Preset1
+      keycode: 'f1'
+    - button_id: Preset2
+      keycode: 'f2'
+    - button_id: Preset3
+      keycode: 'f3'
+    - button_id: Preset4
+      keycode: 'f4'
+    - button_id: Preset5
+      keycode: 'f5'
+    - button_id: Menu
+      keycode: 'm'
+    - button_id: Info
+      keycode: 'i'
+    - button_id: Back
+      keycode: 'backspace'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: mode
+      keycode: ''
+      shape: { x: 354, y: 451, w: 56, h: 25 }
+    - button_id: menu
+      keycode: ''
+      shape: { x: 355, y: 498, w: 55, h: 20 }
+    - button_id: info
+      keycode: ''
+      shape: { x: 355, y: 540, w: 56, h: 22 }
+    - button_id: forward
+      keycode: ''
+      shape: { x: 816, y: 407, w: 52, h: 23 }
+    - button_id: back
+      keycode: ''
+      shape: { x: 816, y: 449, w: 53, h: 23 }
+    - button_id: preset
+      keycode: ''
+      shape: { x: 814, y: 493, w: 54, h: 24 }
+    - button_id: alarm
+      keycode: ''
+      shape: { x: 815, y: 535, w: 54, h: 25 }
+  rotary_buttons:
+    - label: select-snooze
+      cx: 952
+      cy: 502
+      r: 50
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'
+    - label: volume-standby
+      cx: 267
+      cy: 500
+      r: 46
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'
+  leds:
+    - id: 'LED'
+      address: '0x02000004'
+      shape: { cx: 309, cy: 559, r: 6 }

@@ -131,6 +131,7 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
         // key ladder is left for the product file to declare.
         boot: None,
         dir: None,
+        skin: None,
     };
     resolve_conflicts(&mut cfg);
     cfg

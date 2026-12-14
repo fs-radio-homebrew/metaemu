@@ -33,9 +33,9 @@ const LIST_Y: i32 = 142;
 
 fn main() -> Result<()> {
     // Usage:
-    //   metaemu-skinmap <image.png> [map.json]      (positional, map.json = load+save)
-    //   metaemu-skinmap <image.png> --map map.json   (explicit preexisting map)
-    //   metaemu-skinmap <image.png>                  (defaults to <image>.json)
+    //   metaemu-skinmap <image.png> [config/<id>.yaml]   (2nd positional = the product config to load+save)
+    //   metaemu-skinmap <image.png> --map config/<id>.yaml  (explicit config)
+    //   metaemu-skinmap <image.png>                     (defaults to config/<id>.yaml from the image name)
     let mut args = std::env::args().skip(1).peekable();
     let mut map: Option<PathBuf> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -47,10 +47,12 @@ fn main() -> Result<()> {
         }
     }
     let png = positional.first().cloned();
-    let png = png.context("usage: metaemu-skinmap <image.png> [--map map.json]")?;
+    let png = png.context("usage: metaemu-skinmap <image.png> [--map config/<id>.yaml]")?;
+    // The skin now lives as the trailing `skin:` section of the product config.
+    let stem = Path::new(&png).file_stem().and_then(|s| s.to_str()).unwrap_or("out");
     let out = map
         .or_else(|| positional.get(1).map(PathBuf::from))
-        .unwrap_or_else(|| Path::new(&png).with_extension("json"));
+        .unwrap_or_else(|| Path::new("config").join(format!("{stem}.yaml")));
     App::open(&png, &out)?.run()
 }
 
@@ -109,8 +111,9 @@ struct Editor {
     orig_display: Option<DisplayRegion>,
     /// True once the user draws a new display surface.
     display_dirty: bool,
-    /// Original unknown top-level JSON fields, preserved verbatim on save.
-    orig_extra: serde_json::Map<String, serde_json::Value>,
+    /// The original config file text (comments and all), so saving splices the
+    /// `skin:` block without touching the rest.
+    orig_config: String,
     selected: Option<usize>,
     tool: Tool,
     anchor: Option<(i32, i32)>,
@@ -254,13 +257,13 @@ impl App {
         let cursor_arrow = Cursor::from_system(SystemCursor::Arrow).ok();
         let cursor_move = Cursor::from_system(SystemCursor::SizeAll).ok();
         let cursor_resize = Cursor::from_system(SystemCursor::SizeNWSE).ok();
-        let (source_file, surfaces, display, preserved, orig_display, orig_extra) = load_existing(out, image.width, image.height);
+        let (source_file, surfaces, display, preserved, orig_display, orig_config) = load_existing(out, image.width, image.height);
         let _source_file = source_file.unwrap_or_else(|| Path::new(png).file_name().unwrap_or_default().to_string_lossy().into_owned());
         let status = format!("loaded {} ({} surfaces, {} preserved)", out.display(), surfaces.len(), preserved.len());
         Ok(Self {
             sdl,
             canvas,
-            ed: Editor { image, display, surfaces, preserved, orig_display, display_dirty: false, orig_extra, selected: None, tool: Tool::Select, anchor: None, scroll: 0, status, dirty: false },
+            ed: Editor { image, display, surfaces, preserved, orig_display, display_dirty: false, orig_config, selected: None, tool: Tool::Select, anchor: None, scroll: 0, status, dirty: false },
             png: PathBuf::from(png),
             out: out.to_path_buf(),
             mouse: (0.0, 0.0),
@@ -1023,8 +1026,7 @@ impl Editor {
 
     fn save(&mut self, out: &Path, png: &Path) -> Result<()> {
         let (w, h) = (self.image.width as f32, self.image.height as f32);
-        let mut extra = self.orig_extra.clone();
-        // Split surfaces into plain buttons and rotary encoders.
+        // Split surfaces into plain buttons, rotary encoders and LEDs.
         let mut buttons: Vec<ButtonDef> = self.preserved.iter().cloned().collect();
         let mut rotaries: Vec<RotaryJson> = Vec::new();
         let mut leds: Vec<Value> = Vec::new();
@@ -1058,14 +1060,7 @@ impl Editor {
                 }),
             }
         }
-        extra.insert("rotary_buttons".into(), serde_json::to_value(&rotaries)?);
-        if leds.is_empty() {
-            extra.remove("leds");
-        } else {
-            extra.insert("leds".into(), Value::Array(leds));
-        }
-        let meta = SkinMeta {
-            id: out.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        let skin = SkinYaml {
             source_file: png.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             display_region: if self.display_dirty {
                 self.display.map(|r| DisplayRegion {
@@ -1078,27 +1073,42 @@ impl Editor {
                 self.orig_display.clone()
             },
             buttons,
-            extra,
+            rotary_buttons: rotaries,
+            leds,
         };
-        std::fs::write(out, serde_json::to_string_pretty(&meta)?)
+        let new_block = serde_yaml_ng::to_string(&SkinWrap { skin })
+            .context("cannot serialise skin YAML")?;
+        let text = splice_skin(&self.orig_config, &new_block);
+        std::fs::write(out, text)
             .with_context(|| format!("cannot write {}", out.display()))?;
+        self.orig_config = std::fs::read_to_string(out).unwrap_or_default();
         self.dirty = false;
-        self.status = format!("saved {}", out.display());
+        self.status = format!("saved {} (skin: section)", out.display());
         Ok(())
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct SkinMeta {
-    id: String,
+/// The editor-level model of a skin, mirroring the shared config `skin:`
+/// schema (`metaemu_core::hw::skin::Skin`). It carries the fields the UI
+/// consumes and nothing else (the old JSON's legacy keys are dropped).
+#[derive(Serialize, Deserialize, Clone)]
+struct SkinYaml {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     source_file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_region: Option<DisplayRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     buttons: Vec<ButtonDef>,
-    /// Any other top-level fields (key_mapping, rotary_buttons, ...) kept verbatim.
-    #[serde(flatten)]
-    extra: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rotary_buttons: Vec<RotaryJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    leds: Vec<Value>,
 }
+
+/// Serializes as exactly `skin:\n  source_file: ...` so the editor's output
+/// slots into the trailing `skin:` block of a product config.
+#[derive(Serialize)]
+struct SkinWrap { skin: SkinYaml }
 
 #[derive(Serialize, Deserialize, Clone)]
 struct DisplayRegion { x0: f32, y0: f32, x1: f32, y1: f32 }
@@ -1121,7 +1131,7 @@ enum ShapeJson {
     Circle { cx: i32, cy: i32, r: i32 },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct RotaryJson {
     cx: i32,
     cy: i32,
@@ -1139,13 +1149,19 @@ struct RotaryJson {
     extra: serde_json::Map<String, Value>,
 }
 
-/// Load an existing `<id>.json` if present.
-/// Returns (source_file, surfaces, display, preserved_shape_less_buttons).
-fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<SurfaceDef>, Option<Rect>, Vec<ButtonDef>, Option<DisplayRegion>, serde_json::Map<String, serde_json::Value>) {
-    let Ok(text) = std::fs::read_to_string(out) else { return (None, Vec::new(), None, Vec::new(), None, serde_json::Map::new()) };
-    let Ok(meta) = serde_json::from_str::<SkinMeta>(&text) else { return (None, Vec::new(), None, Vec::new(), None, serde_json::Map::new()) };
+/// Load an existing product config's `skin:` section if present.
+/// Returns (source_file, surfaces, display, preserved_shape_less_buttons,
+/// orig_display, orig_config_text).
+fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<SurfaceDef>, Option<Rect>, Vec<ButtonDef>, Option<DisplayRegion>, String) {
+    let Ok(text) = std::fs::read_to_string(out) else {
+        return (None, Vec::new(), None, Vec::new(), None, String::new());
+    };
+    // Parse the whole config; only the `skin:` key matters to the editor.
+    let meta = serde_yaml_ng::from_str::<SkinWrapDe>(&text).unwrap_or(SkinWrapDe { skin: SkinYaml {
+        source_file: String::new(), display_region: None, buttons: Vec::new(), rotary_buttons: Vec::new(), leds: Vec::new(),
+    }});
+    let meta = meta.skin;
     let orig_display = meta.display_region.clone();
-    let orig_extra = meta.extra.clone();
     let display = meta.display_region.map(|r| {
         Rect::new(
             (r.x0 * img_w as f32) as i32,
@@ -1166,51 +1182,96 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
                 led: None,
                 extra: b.extra,
             }),
-            None => preserved.push(b),
+            None => preserved.push(ButtonDef {
+                button_id: b.button_id,
+                keycode: b.keycode,
+                shape: None,
+                extra: b.extra,
+            }),
         }
     }
-    // Load rotary encoders from rotary_buttons (if present).
-    if let Some(Value::Array(items)) = orig_extra.get("rotary_buttons") {
-        for it in items {
-            if let Ok(r) = serde_json::from_value::<RotaryJson>(it.clone()) {
-                surfaces.push(SurfaceDef {
-                    shape: Shape::Circle { cx: r.cx, cy: r.cy, r: r.r },
-                    function: r.label.unwrap_or_else(|| "Rotary".into()),
-                    keycode: None,
-                    rotary: Some(RotaryKeys {
-                        cw: r.cw_keycode.unwrap_or_else(|| "pageup".into()),
-                        ccw: r.ccw_keycode.unwrap_or_else(|| "pagedown".into()),
-                        press: r.press_keycode.unwrap_or_else(|| "insert".into()),
-                    }),
-                    led: None,
-                    extra: r.extra,
-                });
+    // Load rotary encoders from rotary_buttons.
+    for r in meta.rotary_buttons {
+        surfaces.push(SurfaceDef {
+            shape: Shape::Circle { cx: r.cx, cy: r.cy, r: r.r },
+            function: r.label.unwrap_or_else(|| "Rotary".into()),
+            keycode: None,
+            rotary: Some(RotaryKeys {
+                cw: r.cw_keycode.unwrap_or_else(|| "pageup".into()),
+                ccw: r.ccw_keycode.unwrap_or_else(|| "pagedown".into()),
+                press: r.press_keycode.unwrap_or_else(|| "insert".into()),
+            }),
+            led: None,
+            extra: r.extra,
+        });
+    }
+    // Load GPIO LEDs from leds.
+    for it in meta.leds {
+        let Value::Object(o) = it else { continue };
+        let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeJson>(v.clone()).ok()) else { continue };
+        let address = match o.get("address") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
+            _ => "0x02000004".into(),
+        };
+        let mut extra = o.clone();
+        for k in ["id", "address", "shape"] { extra.remove(k); }
+        surfaces.push(SurfaceDef {
+            shape: Shape::from_json(shape),
+            function: o.get("id").and_then(|v| v.as_str()).unwrap_or("LED").to_string(),
+            keycode: None,
+            rotary: None,
+            led: Some(LedProps { address, extra }),
+            extra: Default::default(),
+        });
+    }
+    (Some(meta.source_file), surfaces, display, preserved, orig_display, text)
+}
+
+/// Deserializable outer wrapper for the config's `skin:` key.
+#[derive(Deserialize)]
+struct SkinWrapDe { skin: SkinYaml }
+
+/// Splice a freshly-serialised `skin:` block into a product config, replacing
+/// any existing top-level `skin:` section verbatim (so the rest of the file and
+/// its comments are preserved) or appending it when there is none.
+fn splice_skin(orig: &str, new_block: &str) -> String {
+    let mut out = String::new();
+    let mut in_skin = false;
+    let mut written = false;
+    for line in orig.split("\n") {
+        if !in_skin {
+            // A top-level `skin:` key starts the block we replace.
+            if line == "skin:" || line.starts_with("skin:") && !line.starts_with(' ') {
+                in_skin = true;
+                out.push_str(new_block);
+                written = true;
+                continue;
             }
+            out.push_str(line);
+            out.push('\n');
+        } else {
+            // Skip the rest of the (old) skin block; it ends at EOF.
+            if line.starts_with(' ') || line.is_empty() {
+                continue;
+            }
+            // A new non-indented key after the block (defensive): stop skipping.
+            in_skin = false;
+            out.push_str(line);
+            out.push('\n');
         }
     }
-    // Load GPIO LEDs from leds (if present).
-    if let Some(Value::Array(items)) = orig_extra.get("leds") {
-        for it in items {
-            let Value::Object(o) = it else { continue };
-            let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeJson>(v.clone()).ok()) else { continue };
-            let address = match o.get("address") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
-                _ => "0x02000004".into(),
-            };
-            let mut extra = o.clone();
-            for k in ["id", "address", "shape"] { extra.remove(k); }
-            surfaces.push(SurfaceDef {
-                shape: Shape::from_json(shape),
-                function: o.get("id").and_then(|v| v.as_str()).unwrap_or("LED").to_string(),
-                keycode: None,
-                rotary: None,
-                led: Some(LedProps { address, extra }),
-                extra: Default::default(),
-            });
+    if !written {
+        if !orig.ends_with('\n') {
+            out.push('\n');
         }
+        out.push_str(new_block);
     }
-    (Some(meta.source_file), surfaces, display, preserved, orig_display, orig_extra)
+    // Ensure the block ends with a newline.
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 // ---------------------------------------------------------------------------
 // Minimal 5x7 bitmap font + icon drawing (no external font dependency).
@@ -1383,5 +1444,44 @@ mod tests {
         assert_eq!(v["panel_encoder"], 0);
         let b: ButtonDef = serde_json::from_str(r#"{"button_id":"Menu","keycode":"m","panel":"ladder:1:2"}"#).unwrap();
         assert_eq!(serde_json::to_value(&b).unwrap()["panel"], "ladder:1:2");
+    }
+
+    #[test]
+    fn skin_yaml_roundtrip_and_splice() {
+        // Serializing a lone `skin:` value and splicing it into a config with
+        // comments must keep the non-skin part (and its comments) verbatim.
+        let skin = SkinYaml {
+            source_file: "0037.png".into(),
+            display_region: None,
+            buttons: Vec::new(),
+            rotary_buttons: Vec::new(),
+            leds: Vec::new(),
+        };
+        let block = serde_yaml_ng::to_string(&SkinWrap { skin }).unwrap();
+        assert!(block.starts_with("skin:\n"), "block starts with skin: key: {block}");
+
+        let orig = "# header comment\nid: \"0037\"\nproduct: Roberts\n# a comment\n";
+        let out = splice_skin(orig, &block);
+        assert!(out.contains("# header comment"));
+        assert!(out.contains("# a comment"));
+        assert!(out.contains("product: Roberts"));
+        assert!(out.contains("skin:\n  source_file: 0037.png"));
+
+        // Parsing the result yields the skin section and the top-level keys.
+        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out).unwrap();
+        assert_eq!(root["product"], "Roberts");
+        assert_eq!(root["skin"]["source_file"], "0037.png");
+    }
+
+    #[test]
+    fn splice_replaces_existing_skin() {
+        let block = serde_yaml_ng::to_string(&SkinWrap { skin: SkinYaml {
+            source_file: "new.png".into(), display_region: None, buttons: Vec::new(), rotary_buttons: Vec::new(), leds: Vec::new(),
+        }}).unwrap();
+        let orig = "id: \"0037\"\n# keep me\n\nskin:\n  source_file: old.png\n";
+        let out = splice_skin(orig, &block);
+        assert!(out.contains("# keep me"));
+        assert!(out.contains("source_file: new.png"));
+        assert!(!out.contains("source_file: old.png"));
     }
 }
