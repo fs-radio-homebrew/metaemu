@@ -192,20 +192,21 @@ impl I2cSlave for Sta333 {
         if data.len() < 2 { return Ok(()); }
         let reg = data[0]; let val = data[1];
         if (reg as usize) < self.regs.len() { self.regs[reg as usize] = val; }
-        // Coefficient block write via reg 0x16
+        // Coefficient block write via reg 0x16: selector byte first,
+        // then the 17 payload bytes (one 18-byte I2C write, or split).
         if reg == 0x16 {
             self.pending_coef_idx = Some((val as usize) & 7);
             self.pending_coef_data.clear();
         } else if let Some(idx) = self.pending_coef_idx {
-            if self.pending_coef_data.len() < 17 {
-                self.pending_coef_data.push(val);
-                if self.pending_coef_data.len() == 17 {
-                    let mut block = [0u8; 18];
-                    block[0] = 0x16; block[1] = val;
-                    block[2..].copy_from_slice(&self.pending_coef_data);
-                    self.coef_blocks[idx] = block;
-                    self.pending_coef_idx = None;
-                }
+            self.pending_coef_data.extend_from_slice(&data[1..]);
+            if self.pending_coef_data.len() >= 17 {
+                let mut block = [0u8; 18];
+                block[0] = 0x16; block[1] = self.pending_coef_data[0];
+                let n = 16.min(self.pending_coef_data.len() - 1);
+                block[2..2 + n].copy_from_slice(&self.pending_coef_data[1..1 + n]);
+                self.coef_blocks[idx] = block;
+                self.pending_coef_idx = None;
+                self.pending_coef_data.clear();
             }
         }
         Ok(())
