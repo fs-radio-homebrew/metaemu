@@ -280,6 +280,8 @@ pub struct MetaCpu {
     /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
     keys_on: bool,
     pub jit_stats: (u64, u64, u64, u64),
+    /// Core cycles charged per hardware thread (per-thread load).
+    pub thread_cycles: [u64; NUM_HW_THREADS],
     jit_chain_stop: bool,
     pub jit_chain_links: u64,
     /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
@@ -586,6 +588,7 @@ impl MetaCpu {
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
             jit_stats: (0, 0, 0, 0),
+            thread_cycles: [0; NUM_HW_THREADS],
             jit_chain_stop: false,
             jit_chain_links: 0,
             jit_native: std::env::var_os("METAEMU_NO_JIT_NATIVE").is_none(),
@@ -1270,7 +1273,7 @@ impl MetaCpu {
                 }
             }
             self.instruction_count += 1;
-            self.cycle_count += self.pending_cycles as u64;
+            self.cycle_count += self.pending_cycles as u64; self.thread_cycles[self.active_thread as usize & 3] += self.pending_cycles as u64;
             self.jit_stats.0 += 1;
         }
         Ok(StopReason::None)
@@ -1401,6 +1404,7 @@ impl MetaCpu {
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
         self.cycle_count += cyc as u64;
+        self.thread_cycles[t & 3] += cyc as u64;
         self.pending_cycles = cyc;
         if crate::env_flag!("METAEMU_CYC_STATS") { cyc_note("<native>", n as u64, cyc as u64, self.instruction_count); }
         self.slice_left = self.slice_left.saturating_sub(n - 1);
@@ -1943,7 +1947,7 @@ impl MetaCpu {
             }
         }
         self.instruction_count += 1;
-        self.cycle_count += self.pending_cycles as u64;
+        self.cycle_count += self.pending_cycles as u64; self.thread_cycles[self.active_thread as usize & 3] += self.pending_cycles as u64;
 
         // NOTE: removed HLE workarounds (AT45 bit-bang force-exit @ 0xE0000264,
         // memcpy force-exit @ 0xE00010F4). These truncated real firmware loops
@@ -3823,6 +3827,13 @@ impl MetaCpu {
     /// Emulated time spent executing (not skipped as idle), in µs. With
     /// `idle_us` it gives the load of the emulated core over an interval:
     /// load = Δbusy / (Δbusy + Δidle).
+    /// Per-thread emulated busy time in µs (sums to ~busy_us()).
+    pub fn thread_busy_us(&self) -> [u64; NUM_HW_THREADS] {
+        let m = self.cpu_mhz.max(1) as u64;
+        let mut r = [0; NUM_HW_THREADS];
+        for i in 0..NUM_HW_THREADS { r[i] = self.thread_cycles[i] / m; }
+        r
+    }
     pub fn busy_us(&self) -> u64 { self.cycle_count / self.cpu_mhz.max(1) as u64 }
 
     pub fn emulated_us(&self) -> u64 {

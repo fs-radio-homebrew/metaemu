@@ -154,13 +154,24 @@ fn status_line(cpu: &MetaCpu, executed: u64) {
     if dt < std::time::Duration::from_millis(250) { return; }
     let speed = sim.saturating_sub(*s0) as f64 / 1e6 / dt.as_secs_f64();
     *t0 = now; *s0 = sim;
-    let line = format!(" insn {:>7.1} M | tempo emulato {:>8.2} s | CPU emulata {:3.0}% | velocita {:.2}x ",
-        executed as f64 / 1e6, sim as f64 / 1e6, load_pct(cpu), speed);
+    let line = format!(" insn {:>7.1} M | tempo emulato {:>8.2} s | CPU emulata {:3.0}% ({}) | velocita {:.2}x ",
+        executed as f64 / 1e6, sim as f64 / 1e6, load_pct(cpu), thread_loads(cpu), speed);
     let _ = write!(out, "\x1b7\x1b[1;1H\x1b[2K\x1b[7m{}\x1b[0m\x1b8", line);
     let _ = out.flush();
 }
 
 /// Restore the full scroll region (status line) before the final report.
+/// Per-thread share of emulated time since the previous call: "T0 nn T1 nn ...".
+fn thread_loads(cpu: &MetaCpu) -> String {
+    static PREV: std::sync::Mutex<Option<([u64; 4], u64)>> = std::sync::Mutex::new(None);
+    let mut p = PREV.lock().unwrap();
+    let (tb, now) = (cpu.thread_busy_us(), cpu.emulated_us());
+    let (pb, pn) = p.unwrap_or(([0; 4], 0));
+    *p = Some((tb, now));
+    let dt = now.saturating_sub(pn).max(1) as f64;
+    (0..4).map(|i| format!("T{} {:3.0}", i, tb[i].saturating_sub(pb[i]) as f64 * 100.0 / dt)).collect::<Vec<_>>().join(" ")
+}
+
 fn status_end() {
     use std::io::{IsTerminal, Write};
     if std::io::stdout().is_terminal() && std::env::var_os("METAEMU_NO_STATUSLINE").is_none() {

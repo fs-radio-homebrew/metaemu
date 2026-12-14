@@ -438,6 +438,7 @@ impl MetaCpu {
         self.pending_cycles = out.cycles;
         self.instruction_count += 1;
         self.cycle_count += out.cycles as u64;
+        self.thread_cycles[self.active_thread as usize & 3] += out.cycles as u64;
         if crate::env_flag!("METAEMU_CYC_STATS") { crate::cpu::cyc_note(match kind { Kind::UModDi3 => "h:UModDi3", Kind::MulDi3 => "h:MulDi3", Kind::Udelay => "h:Udelay", Kind::DspGain => "h:DspGain", Kind::DivSi3 | Kind::UDivSi3 | Kind::ModSi3 | Kind::UModSi3 => "h:div32", Kind::DspSkip => "h:DspSkip", _ => "h:Bn" }, 1, out.cycles as u64, self.instruction_count); }
         Some(StopReason::None)
     }

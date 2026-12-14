@@ -237,8 +237,13 @@ impl Memory {
         let tx: Vec<u8> = (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect();
         if periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
         let _ = p.lock().unwrap().dma_list_exchange(periph, true, &tx, len);
-        static RATE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let rate = *RATE.get_or_init(|| std::env::var("METAEMU_SPDIF_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(44100));
+        // Pace at the output stream's own rate (the audio bus format, the rate
+        // the host plays it at): pacing at 44.1 kHz a 48 kHz stream made the
+        // firmware produce 8% fewer frames than SDL consumes (periodic
+        // underruns / skips). METAEMU_SPDIF_RATE overrides.
+        static RATE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        let rate = RATE.get_or_init(|| std::env::var("METAEMU_SPDIF_RATE").ok().and_then(|v| v.parse().ok()))
+            .unwrap_or(self.audio.format().sample_rate as u64);
         let us = (len as u64 / 8 * 1_000_000 / rate.max(1)).max(1);
         if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-LIVE] ch{} start node {:#x} {} B -> {} us (now {})", ch, node, len, us, self.now_us); }
         self.live_desc.push((self.now_us + us, p.clone(), ch, node));

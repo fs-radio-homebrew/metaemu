@@ -138,6 +138,8 @@ pub struct EmulatorApp {
     last_frame: Instant,
     /// (busy_us, idle_us, wall) at the last CPU-load sample (window title).
     load_prev: Option<(u64, u64, Instant)>,
+    /// Per-thread busy µs at the last sample.
+    thread_prev: [u64; 4],
     /// Text of the CPU-load badge drawn in the top-right corner.
     load_text: String,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
@@ -283,6 +285,7 @@ impl EmulatorApp {
             frame_time,
             last_frame: Instant::now(),
             load_prev: None,
+            thread_prev: [0; 4],
             load_text: String::new(),
             canvas,
             skin,
@@ -361,7 +364,10 @@ impl EmulatorApp {
                     let sim = (db + di) as f64;
                     let load = if sim > 0.0 { db as f64 * 100.0 / sim } else { 0.0 };
                     let speed = sim / 1e6 / now.duration_since(w0).as_secs_f64();
-                    self.load_text = format!("CPU {:3.0}%  {:.2}x", load, speed);
+                    let tb = cpu.thread_busy_us();
+                    let per: Vec<String> = (0..4).map(|i| format!("T{} {:3.0}%", i, tb[i].saturating_sub(self.thread_prev[i]) as f64 * 100.0 / sim.max(1.0))).collect();
+                    self.thread_prev = tb;
+                    self.load_text = format!("CPU {:3.0}%  {:.2}x\n{}", load, speed, per.join("  "));
                     self.load_prev = Some((busy, idle, now));
                 }
                 None => self.load_prev = Some((busy, idle, now)),
@@ -565,13 +571,16 @@ impl EmulatorApp {
     fn draw_load_badge(&mut self) {
         if self.load_text.is_empty() { return; }
         let Ok((w, _)) = self.canvas.output_size() else { return };
-        let tw = 8.0 * self.load_text.len() as f32;
+        let lines: Vec<&str> = self.load_text.lines().collect();
+        let tw = 8.0 * lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32;
         let (x, y) = (w as f32 - tw - 12.0, 6.0);
         self.canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
-        let _ = self.canvas.fill_rect(sdl3::render::FRect::new(x - 6.0, y - 4.0, tw + 12.0, 16.0));
+        let _ = self.canvas.fill_rect(sdl3::render::FRect::new(x - 6.0, y - 4.0, tw + 12.0, 12.0 * lines.len() as f32 + 6.0));
         self.canvas.set_draw_color(Color::RGB(120, 255, 120));
-        if let Ok(s) = std::ffi::CString::new(self.load_text.as_str()) {
-            unsafe { sdl3::sys::render::SDL_RenderDebugText(self.canvas.raw(), x, y, s.as_ptr()); }
+        for (k, l) in lines.iter().enumerate() {
+            if let Ok(s) = std::ffi::CString::new(*l) {
+                unsafe { sdl3::sys::render::SDL_RenderDebugText(self.canvas.raw(), x, y + 12.0 * k as f32, s.as_ptr()); }
+            }
         }
     }
 

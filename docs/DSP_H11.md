@@ -841,3 +841,12 @@ Nuovi strumenti: `METAEMU_TIMELINE`, `METAEMU_CYC_STATS`, `METAEMU_TRACE_UDELAY`
   `METAEMU_TIMELINE` riporta anche `load=`.
 - Uso: il keygen RSA del boot tiene il carico al 100% fino a ~525 M insn (~16 s
   emulati); a riposo/riproduzione normale il carico scende (~24% durante l'MP3).
+
+## Ritmo del DMA d'uscita = frequenza del flusso (2026-12-14)
+- Il DMA live d'uscita era cadenzato a 44,1 kHz fissi, mentre il flusso (MP3 a 48 kHz,
+  formato del bus audio 48 kHz) viene suonato da SDL a 48 kHz: il firmware produceva
+  l'8% di campioni in meno di quanti SDL ne consuma → underrun periodici. Ora il ritmo
+  segue il formato del bus audio (`METAEMU_SPDIF_RATE` lo forza ancora).
+- Fase C (dopo il keygen, 1 G insn): audio/tempo emulato da ~0,90 a ~0,99.
+- Carico per thread: `MetaCpu::thread_cycles` / `thread_busy_us()`; riga di stato CLI
+  `(T0 nn T1 nn T2 nn T3 nn)`, seconda riga nel riquadro della UI.
