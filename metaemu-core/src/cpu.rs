@@ -243,6 +243,11 @@ pub struct MetaCpu {
     jit_comp: Option<crate::jit::Compiler>,
     jit_traces: Vec<Option<crate::jit::Trace>>,
     jit_hot: Vec<u16>,
+    /// Set by `jit_exec` when an interpreted instruction inside a trace
+    /// redirected the PC (target) or failed (error message).
+    jit_redirect: Option<u32>,
+    jit_err: Option<String>,
+    jit_pending_err: Option<String>,
     /// Instruction words of each compiled trace (revalidation after a page
     /// write: same words = still valid, no recompile).
     jit_words: Vec<Vec<u32>>,
@@ -374,6 +379,20 @@ extern "C" fn jit_ld(cpu: *mut MetaCpu, dlo: *mut u32, dhi: *mut u32, a: u32, si
     };
     unsafe { *dlo = lo; if size == 8 { *dhi = hi; } }
     1
+}
+
+/// Interpreter call-out from a native trace: execute one instruction exactly
+/// as `step_body` would (`exec`). 1 = flow continues, 2 = PC redirected
+/// (target in `jit_redirect`; counted as executed), 0 = error (`jit_err`).
+extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    let tp: &'static Template = unsafe { &*tp };
+    match cpu.exec(w, pc, tp) {
+        Ok(Flow::Next) => 1,
+        Ok(Flow::Jump(t)) => { cpu.jit_redirect = Some(t); 2 }
+        Ok(Flow::Stop(e)) => { cpu.jit_err = Some(e); 0 }
+        Err(e) => { cpu.jit_err = Some(e.to_string()); 0 }
+    }
 }
 
 /// Native-trace check for MGET/MSET blocks: the whole range is plain RAM
@@ -548,6 +567,9 @@ impl MetaCpu {
             jit_comp: None,
             jit_traces: vec![None; 1 << 16],
             jit_hot: vec![0; 1 << 16],
+            jit_redirect: None,
+            jit_err: None,
+            jit_pending_err: None,
             jit_words: vec![Vec::new(); 1 << 16],
             jit_hot_min: std::env::var("METAEMU_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or(1000),
             keys_until: std::env::var("METAEMU_KEYS").ok().and_then(|v| v.split(',').filter_map(|e| e.split(':').next()?.parse::<u64>().ok()).max()).unwrap_or(0),
@@ -1247,11 +1269,18 @@ impl MetaCpu {
         let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me) };
         #[cfg(not(feature = "jit"))]
         return None;
-        let (k, next) = ((ret >> 32) as u32, ret as u32);
-        if k == 0 { return None; } // first op was a non-plain memory access
+        let (k, mut next) = ((ret >> 32) as u32, ret as u32);
+        if let Some(e) = self.jit_err.take() {
+            // The interpreter would have stopped on this instruction: run it
+            // again through the normal path (after the k ops done natively).
+            self.jit_pending_err = Some(e);
+        }
+        let redirected = self.jit_redirect.take();
+        if let Some(t) = redirected { next = t; }
+        if k == 0 { return None; } // first op not executed natively
         self.threads[t].regs.pc = next;
         let fall = pc.wrapping_add(4 * k);
-        let cyc = if next != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
+        let cyc = if redirected.is_some() { tr.prefix[(k as usize).min(32)] as u32 } else if next != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
         let n = k;
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
@@ -1282,7 +1311,12 @@ impl MetaCpu {
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
             let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
             let Some(tp) = self.decode.get(w) else { break };
-            let Some(op) = crate::jit::decode(w, a, tp) else { break };
+            let op = match crate::jit::decode(w, a, tp) {
+                Some(op) => op,
+                None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
+                    && matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
+                None => break,
+            };
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
             let c = self.insn_cycles(tp, w, false);
@@ -1312,7 +1346,7 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
             return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
@@ -3042,7 +3076,7 @@ impl MetaCpu {
                     // default -> access Ab then Ab += Ao (post-modify by register).
                     let off_no = (dw >> 14) & 0xf;
                     let off = self.rd(au, off_no).unwrap_or(0);
-                    if std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false) { // legacy
+                    if { static PRE: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *PRE.get_or_init(|| std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false)) } { // legacy
                         (base.wrapping_add(off), Some((off_no, step as i32)))
                     } else {
                         if trace_tmpl() && off > 0x1000 && off < 0xffff_f000 { eprintln!("[H11] big post-modify A{}.{}={:08x} base A.{}={:08x}", au, off_no, off, base_no, base); }

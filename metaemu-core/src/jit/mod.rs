@@ -39,6 +39,9 @@ pub enum Op {
     /// MGETx/MSETx: registers `regs` of unit `ru` (+pair if 64-bit),
     /// consecutive from [base]; base advances past the block.
     Multi { get: bool, is64: bool, ru: u32, regs: [u32; 8], count: u32, base: (u32, u32) },
+    /// Instruction run by the interpreter (`MetaCpu::exec`) from inside the
+    /// trace: template/DSP/bitop forms with no native translation.
+    Interp { w: u32, pc: u32, tp: usize },
     /// MOV between plain registers (`Enc::MovU2U`), executed if condition
     /// code `cc` holds (0 = always).
     Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
@@ -314,7 +317,7 @@ mod native {
 
     impl Compiler {
         /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
-        pub fn new(ld: *const u8, st: *const u8, range: *const u8) -> Option<Self> {
+        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
@@ -322,6 +325,7 @@ mod native {
             jb.symbol("jit_ld", ld);
             jb.symbol("jit_st", st);
             jb.symbol("jit_range", range);
+            jb.symbol("jit_exec", ex);
             let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
@@ -349,6 +353,11 @@ mod native {
             for t in [ptr, types::I32, types::I32, types::I32] { srg.params.push(AbiParam::new(t)); }
             srg.returns.push(AbiParam::new(types::I32));
             let frg = self.module.declare_function("jit_range", Linkage::Import, &srg).ok()?;
+            // jit_exec(cpu, w, pc, tp) -> 1 next / 2 redirected / 0 error
+            let mut sex = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32, ptr] { sex.params.push(AbiParam::new(t)); }
+            sex.returns.push(AbiParam::new(types::I32));
+            let fex = self.module.declare_function("jit_exec", Linkage::Import, &sex).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -364,6 +373,7 @@ mod native {
                 let rld = self.module.declare_func_in_func(fld, b.func);
                 let rst = self.module.declare_func_in_func(fst, b.func);
                 let rrg = self.module.declare_func_in_func(frg, b.func);
+                let rex = self.module.declare_func_in_func(fex, b.func);
                 // (executed << 32) | pc
                 let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
                     let p = b.ins().uextend(types::I64, pcv);
@@ -488,6 +498,29 @@ mod native {
                                 b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::Interp { w, pc: ipc, tp } => {
+                            let wv = b.ins().iconst(types::I32, w as i32 as i64);
+                            let pv = b.ins().iconst(types::I32, ipc as i32 as i64);
+                            let tv = b.ins().iconst(ptr, tp as i64);
+                            let call = b.ins().call(rex, &[cpu, wv, pv, tv]);
+                            let rv = b.inst_results(call)[0];
+                            let isok = b.ins().icmp_imm(IntCC::Equal, rv, 1);
+                            let exit = b.create_block();
+                            let cont = b.create_block();
+                            b.ins().brif(isok, cont, &[], exit, &[]);
+                            b.switch_to_block(exit);
+                            b.seal_block(exit);
+                            // 2 = executed and redirected (caller takes the PC from the
+                            // cpu); 0 = error before/while executing (not counted).
+                            let atv = b.ins().iconst(types::I32, at as i32 as i64);
+                            let r_red = pack(&mut b, k as u32 + 1, atv);
+                            let r_err = pack(&mut b, k as u32, atv);
+                            let is2 = b.ins().icmp_imm(IntCC::Equal, rv, 2);
+                            let r = b.ins().select(is2, r_red, r_err);
+                            b.ins().return_(&[r]);
+                            b.switch_to_block(cont);
+                            b.seal_block(cont);
                         }
                         Op::Call { target, link, ret: r4 } => {
                             let v = b.ins().iconst(types::I32, r4 as i32 as i64);

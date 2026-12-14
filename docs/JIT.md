@@ -148,3 +148,16 @@ tempo simulato e l'elenco `[HLE]`.
    per parole, che evitano altrettante ricompilazioni. 300 M alternati: nativo
    32,6 s contro 36,2 s senza (il nativo parte dopo l'ultimo
    `METAEMU_KEYS`, 126 M).
+   **DSP e chiamate all'interprete (14/12)**: ALU/shift DSP semplici in
+   codice nativo (H11, D0–15, forme duali; WAV identico al 100% campione per
+   campione). Le istruzioni template/DSP/bitop non tradotte entrano nella
+   trace come `Op::Interp`, chiamata a `jit_exec` che esegue esattamente
+   `exec()`; un redirect o un errore esce dalla trace con lo stato corretto
+   (`METAEMU_JIT_NO_INTERP=1` le esclude). WAV identico al 100%; in velocità è
+   neutro (il costo è dentro `exec` per i DSP).
+   Profilo in riproduzione con il JIT attivo: `fast_run` 20%, `step_prologue`
+   12%, `exec` e funzioni DSP circa 25%, `hle_scan` 3,8%, codice generato
+   trascurabile. Tolta una `std::env::var("METAEMU_TMPL_IDX")` letta a ogni
+   template: 300 M in 31,25 s (prima 33,2).
+   Nota operativa: sulla VM `/tmp` è un tmpfs da 1,7 GB; le build di prova in
+   `/tmp/t*` lo riempiono (build fallita per "spazio esaurito").
