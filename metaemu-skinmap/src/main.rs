@@ -32,28 +32,63 @@ const ASSIGN_H: i32 = 28;
 const LIST_Y: i32 = 142;
 
 fn main() -> Result<()> {
-    // Usage:
-    //   metaemu-skinmap <image.png> [config/<id>.yaml]   (2nd positional = the product config to load+save)
-    //   metaemu-skinmap <image.png> --map config/<id>.yaml  (explicit config)
-    //   metaemu-skinmap <image.png>                     (defaults to config/<id>.yaml from the image name)
-    let mut args = std::env::args().skip(1).peekable();
-    let mut map: Option<PathBuf> = None;
-    let mut positional: Vec<String> = Vec::new();
-    while let Some(a) = args.next() {
-        if a == "--map" || a == "-m" {
-            map = Some(PathBuf::from(args.next().context("--map requires a path")?));
-        } else {
-            positional.push(a);
-        }
+    let args: Vec<String> = std::env::args().collect();
+
+    // Show help if no args or -h/--help
+    if args.len() <= 1 || args.iter().any(|a| a == "-h" || a == "--help") {
+        print_help();
+        return Ok(());
     }
-    let png = positional.first().cloned();
-    let png = png.context("usage: metaemu-skinmap <image.png> [--map config/<id>.yaml]")?;
-    // The skin now lives as the trailing `skin:` section of the product config.
-    let stem = Path::new(&png).file_stem().and_then(|s| s.to_str()).unwrap_or("out");
-    let out = map
-        .or_else(|| positional.get(1).map(PathBuf::from))
-        .unwrap_or_else(|| Path::new("config").join(format!("{stem}.yaml")));
-    App::open(&png, &out)?.run()
+
+    // Single positional: the product id (e.g., "0286")
+    let id = &args[1];
+    let id = id.trim().replace('\\', "").replace('/', "");
+    let png = Path::new("skin").join(format!("{id}.png"));
+    let out = Path::new("config").join(format!("{id}.yaml"));
+
+    if !png.exists() {
+        eprintln!("skin image not found: {}", png.display());
+        std::process::exit(1);
+    }
+    if !out.exists() {
+        eprintln!("config not found: {}", out.display());
+        std::process::exit(1);
+    }
+
+    App::open(png.to_str().unwrap(), &out)?.run()
+}
+
+fn print_help() {
+    eprintln!(r#"metaemu-skinmap - map front-panel buttons to product photo
+
+USAGE
+  metaemu-skinmap <id>
+
+  <id>    product customisation id (e.g., 0286)
+          loads skin/<id>.png and config/<id>.yaml
+
+CONTROLS
+  Palette (click)   Select / Rectangle / Circle / Display / Rotary / LED
+  V/R/C/D/O/L       Same tools via keyboard
+  Left click        Select surface (image or list)
+  Right click       Delete surface
+  Del/Backspace     Delete selected surface
+  F / Assign btn    Assign function name (Enter confirms)
+  K                 Edit keycode
+  P                 Edit panel: ladder:<ch>:<idx> (buttons)
+  A                 Edit panel_press (rotary press action)
+  N                 Edit panel_encoder (0=tuning, 1=volume)
+  W/E               Rotary CW/CCW keycode
+  T                 Toggle shape (rect <-> circle)
+  Drag              Move surface (Shift+drag = resize)
+  Mouse wheel       Scroll list
+  Ctrl+S            Save config/<id>.yaml (preserves comments)
+  Esc               Quit
+
+EXAMPLES
+  metaemu-skinmap 0286    # TechniSat DigitRadio 580
+  metaemu-skinmap 0037    # Roberts iStream2
+"#);
 }
 
 struct App {
