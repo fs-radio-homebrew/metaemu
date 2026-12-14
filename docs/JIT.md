@@ -196,3 +196,22 @@ tempo simulato e l'elenco `[HLE]`.
 - Dopo una trace nativa, `jit_chain` esegue direttamente le trace successive dello stesso thread senza prologo, entro la finestra di 64 istruzioni. Lo slice è consumato come farebbe il prologo, i cicli dell'intera catena vanno in `pending_cycles` (il TXTIMER li vede al prologo successivo). La catena si ferma su redirect/errore, trigger pendente su qualsiasi thread, lock hardware, soft reset, PC che richiede il percorso completo o PC senza trace valida. `METAEMU_JIT_NO_CHAIN=1` la disattiva.
 - 1 G: 80 M trace concatenate su ~98 M; 79 → 77 s. 300 M: 26,3 → 26,2 s. WAV identico al 100%.
 - Il guadagno è piccolo perché ogni anello paga ancora i controlli di `jit_try_native`; il resto del tempo è nel percorso interpretato (243 M istruzioni, di cui 119 M nel boot con KEYS).
+
+## 2026-12-15 — Interp generico nelle trace (opt-in)
+- `METAEMU_JIT_INTERP_WIDE=1`: le istruzioni non coperte di tipo Shift, Cmp, GetSet,
+  GetSetExt e ALU (non condizionate, major != 8) entrano nella trace come chiamata a
+  `exec()` invece di spezzarla. Contenuto del WAV identico (1 G insn).
+- Escluse: le forme condizionate (la condizione è valutata in `step_body`, non in
+  `exec`: eseguirle in trace le rende incondizionate) e le ADD/SUB dellunità
+
+## 2026-12-15 — Interp generico nelle trace (opt-in)
+- `METAEMU_JIT_INTERP_WIDE=1`: le istruzioni non coperte di tipo Shift, Cmp, GetSet,
+  GetSetExt e ALU (non condizionate, major != 8) entrano nella trace come chiamata a
+  `exec()` invece di spezzarla. Contenuto del WAV identico (1 G insn).
+- Escluse: le forme condizionate (la condizione è valutata in `step_body`, non in
+  `exec`: in trace diventerebbero incondizionate) e le ADD/SUB dell'unità indirizzi
+  (major 8): con queste il PCM diverge da 0,33 s, causa ancora da capire.
+- Velocità non misurabile (VM condivisa con un'altra compilazione): resta opt-in.
+- Riproduzione dopo il keygen: interpretato ~13%; PC caldi non compilabili nel decoder
+  (`0xB008F8E8`, `0xB03B2DF8`) e collisione dell'indice diretto a 16 bit della cache
+  trace tra `0xB008F848` e `0xB040F848`.
