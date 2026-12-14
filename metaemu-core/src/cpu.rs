@@ -387,6 +387,24 @@ extern "C" fn jit_st(cpu: *mut MetaCpu, a: u32, size: u32, lo: u32, hi: u32) -> 
     ok as u32
 }
 
+/// METAEMU_JIT_MISS_STATS: instructions the block runner still interprets
+/// (by encoding/type and name), top 30 printed every 50M instructions.
+fn jit_miss_note(tp: &'static Template, ic: u64) {
+    static H: std::sync::Mutex<Option<(HashMap<(Enc, InsnType, &'static str), u64>, u64)>> = std::sync::Mutex::new(None);
+    let mut g = H.lock().unwrap();
+    let (h, next) = g.get_or_insert_with(|| (HashMap::new(), 50_000_000));
+    *h.entry((tp.enc, tp.ty, tp.name)).or_insert(0) += 1;
+    if ic >= *next {
+        *next = ic + 50_000_000;
+        let tot: u64 = h.values().sum();
+        let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, *k)).collect();
+        v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        eprintln!("[JITMISS] insn {} interpreted-in-blocks {}", ic, tot);
+        for (n, k) in v.iter().take(30) { eprintln!("[JITMISS]   {:10} {:?}/{:?} {:.2}%", k.2, k.0, k.1, *n as f64 * 100.0 / tot as f64); }
+        h.clear();
+    }
+}
+
 /// Internal result of executing one instruction.
 enum Flow { Next, Jump(u32), Stop(String) }
 
@@ -1109,6 +1127,29 @@ impl MetaCpu {
                     continue;
                 }
             }
+            if crate::env_flag!("METAEMU_JIT_MISS_STATS") {
+                if let Some(tp) = tpl {
+                    jit_miss_note(tp, self.instruction_count);
+                    if crate::env_flag!("METAEMU_JIT_MISS_DETAIL") && matches!(tp.enc, Enc::MovU2U | Enc::Alu | Enc::GetSet) && tp.ty == InsnType::Gp {
+                        static D: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
+                        let mut g = D.lock().unwrap();
+                        let h = g.get_or_insert_with(HashMap::new);
+                        let covered = crate::jit::decode(insn, pc, tp).is_some();
+                        let key = match tp.enc {
+                            Enc::MovU2U => format!("MovU2U du={} dn={} su={} sn={} cond={} cov={}", (insn >> 5) & 0xf, (insn >> 14) & 31, (insn >> 10) & 0xf, (insn >> 19) & 31, tp.cond, covered),
+                            Enc::Alu => format!("Alu {} major={} imm={} cond={} setf={} o2r={} tcond={} cov={}", tp.name, tp.opc >> 28, (insn >> 25) & 1, (insn >> 26) & 1, (insn >> 27) & 1, insn & 1, tp.cond, covered),
+                            _ => format!("GetSet {} ru={} rn={} bu={} bn={} cov={}", tp.name, (insn >> 1) & 0xf, (insn >> 19) & 31, (insn >> 5) & 3, (insn >> 14) & 31, covered),
+                        };
+                        *h.entry(key).or_insert(0) += 1;
+                        if self.instruction_count % 50_000_000 < 64 {
+                            let mut v: Vec<_> = h.iter().collect();
+                            v.sort_unstable_by(|a, b| b.1.cmp(a.1));
+                            for (k, n) in v.iter().take(25) { eprintln!("[MISSD] {} {}", n, k); }
+                            h.clear();
+                        }
+                    }
+                }
+            }
             let flow = match tpl {
                 None => Flow::Stop("no matching opcode template".into()),
                 Some(tp) => self.exec(insn, pc, tp)?,
@@ -1178,7 +1219,8 @@ impl MetaCpu {
         let (k, next) = ((ret >> 32) as u32, ret as u32);
         if k == 0 { return None; } // first op was a non-plain memory access
         self.threads[t].regs.pc = next;
-        let cyc = if k < n { tr.prefix[k as usize] as u32 } else if next != end { tr.cycles_t } else { tr.cycles };
+        let fall = pc.wrapping_add(4 * k);
+        let cyc = if next != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
         let n = k;
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
@@ -1203,6 +1245,7 @@ impl MetaCpu {
         let mut ops = Vec::new();
         let (mut cycles, mut cycles_t) = (0u32, 0u32);
         let mut prefix = [0u16; 33];
+        let mut taken = [0u16; 33];
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
@@ -1212,10 +1255,13 @@ impl MetaCpu {
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
             let c = self.insn_cycles(tp, w, false);
-            if matches!(op, crate::jit::Op::Branch { .. }) {
+            if let crate::jit::Op::Branch { cc, rpt, .. } = op {
                 cycles_t = cycles + self.insn_cycles(tp, w, true);
+                taken[ops.len()] = cycles_t.min(u16::MAX as u32) as u16;
                 cycles += c;
-                break;
+                // Unconditional: ends the trace; conditional: side exit.
+                if cc == 0 && !rpt { break; }
+                continue;
             }
             cycles += c;
             cycles_t = cycles;
@@ -1226,7 +1272,7 @@ impl MetaCpu {
             if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
-            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, gen, epoch, f });
+            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
         }
         #[cfg(not(feature = "jit"))]
         None

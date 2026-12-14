@@ -29,6 +29,9 @@ pub enum Op {
     /// GETx/SETx through the memory helpers (plain RAM only, else the trace
     /// exits before this instruction). `ua`: base update, `pp`: post.
     Mem { get: bool, size: u32, reg: (u32, u32), base: (u32, u32), off: Src, ua: bool, pp: bool },
+    /// MOV between plain registers (`Enc::MovU2U`), executed if condition
+    /// code `cc` holds (0 = always).
+    Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
 }
 
 const U_RD: u32 = 6;
@@ -75,6 +78,33 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
         Enc::Alu => {
             if tp.cond || tp.args & 1 != 0 || cond { return None; }
             let major = tp.opc >> 28;
+            if major == 8 {
+                // Address-unit ADD/SUB (incl. MOV/MOVT): exec_alu applies the
+                // modulo wrap only when !o1z && (imm || s1n == dn); not covered.
+                let o1z = (w >> 2) & 1 != 0;
+                let abase = if (w >> 24) & 1 != 0 { U_A1 } else { U_A0 };
+                let sub = (w >> 27) & 1 != 0;
+                if !o1z && (imm || s1n == dn) { return None; }
+                let (mut d, a, b);
+                if imm {
+                    let mut v = (w >> 3) & 0xffff;
+                    if (w >> 1) & 1 != 0 { v = sext16(v); }
+                    if w & 1 != 0 { v <<= 16; }
+                    d = dn;
+                    if dn & !0xf != 0 { d = dn & 0xf; a = Src::Imm(pc); } else { a = Src::Zero; } // o1z here
+                    b = Src::Imm(v);
+                } else {
+                    d = dn;
+                    a = if o1z { Src::Zero } else { Src::Reg(abase, s1n) };
+                    b = if w & 1 != 0 {
+                        let u = match ((abase, s2n >> 3)) { (U_A0, 0) => U_A1, (U_A0, 1) => U_D0, (U_A0, 3) => U_D1, (U_A1, 0) => U_D1, (U_A1, 1) => U_D0, (U_A1, 3) => U_A0, _ => return None };
+                        Src::Reg(u, s2n & 7)
+                    } else { Src::Reg(abase, s2n) };
+                }
+                if !plain_reg(abase, d) { return None; }
+                for x in [a, b] { if let Src::Reg(u, n) = x { if !plain_reg(u, n) { return None; } } }
+                return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (abase, d), a, b, setf: false });
+            }
             if major > 4 { return None; }
             let setf = (w >> 27) & 1 != 0;
             let o1z = matches!(major, 0 | 1) && (w >> 2) & 1 != 0;
@@ -121,6 +151,16 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             };
             if (is_get && crate::env_flag!("METAEMU_JIT_NO_GET")) || (!is_get && crate::env_flag!("METAEMU_JIT_NO_SET")) { return None; }
             Some(Op::Mem { get: is_get, size, reg: (ru, rn), base: (bu, bn), off, ua: (w >> 7) & 1 != 0, pp: w & 1 != 0 })
+        }
+        Enc::MovU2U => {
+            if matches!(w, 0x0138_0804 | 0x0120_0e04 | 0xa320_8880 | 0xa340_04a0) { return None; }
+            let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
+            let is_kick = (w & 1) != 0 && (w >> 9) & 1 == 0;
+            if is_kick { return None; }
+            let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
+            let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
+            if !plain_reg(du, dn) || !plain_reg(su, sn) { return None; }
+            Some(Op::Mov { dst: (du, dn), src: (su, sn), cc })
         }
         Enc::Branch => {
             let target = pc.wrapping_add(sext19((w >> 5) & 0x7ffff).wrapping_mul(4));
@@ -234,6 +274,25 @@ mod native {
                     let nv = b.ins().bor(m, acc);
                     b.ins().store(fl, nv, regs, ct_off(2));
                 };
+                // Condition code `cc` on the current flags -> i32 0/1 (exec's cond()).
+                let cond_val = |b: &mut FunctionBuilder, cc: u32| -> Value {
+                    let f = b.ins().load(types::I32, fl, regs, ct_off(2));
+                    let bit = |b: &mut FunctionBuilder, k: i64| { let t = b.ins().ushr_imm(f, k); b.ins().band_imm(t, 1) };
+                    let (c, v, n, z) = (bit(b, 0), bit(b, 1), bit(b, 2), bit(b, 3));
+                    let one = b.ins().iconst(types::I32, 1);
+                    let not = |b: &mut FunctionBuilder, x: Value| b.ins().bxor(x, one);
+                    match cc {
+                        0 => one,
+                        1 => z, 2 => not(b, z), 3 => c, 4 => not(b, c), 5 => n, 6 => not(b, n), 7 => v, 8 => not(b, v),
+                        9 => { let nc = not(b, c); let nz = not(b, z); b.ins().band(nc, nz) }
+                        10 => b.ins().bor(c, z),
+                        11 => { let e = b.ins().bxor(n, v); not(b, e) }
+                        12 => b.ins().bxor(n, v),
+                        13 => { let e = b.ins().bxor(n, v); let ne = not(b, e); let nz = not(b, z); b.ins().band(nz, ne) }
+                        14 => { let e = b.ins().bxor(n, v); b.ins().bor(z, e) }
+                        _ => b.ins().iconst(types::I32, 0),
+                    }
+                };
                 let mut ret: Option<Value> = None;
                 let mut end = pc.wrapping_add(4 * ops.len() as u32);
                 for (k, op) in ops.iter().enumerate() {
@@ -295,6 +354,15 @@ mod native {
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
+                        Op::Mov { dst, src: sr, cc } => {
+                            let v = src(&mut b, Src::Reg(sr.0, sr.1));
+                            let v = if cc == 0 { v } else {
+                                let t = cond_val(&mut b, cc);
+                                let old = b.ins().load(types::I32, fl, regs, reg_off(dst.0, dst.1));
+                                b.ins().select(t, v, old)
+                            };
+                            b.ins().store(fl, v, regs, reg_off(dst.0, dst.1));
+                        }
                         Op::Mem { get, size, reg, base, off, ua, pp } => {
                             let basev = src(&mut b, Src::Reg(base.0, base.1));
                             let offv = src(&mut b, off);
@@ -328,8 +396,9 @@ mod native {
                             if !get { if let Some(nb) = nb { b.ins().store(fl, nb, regs, reg_off(base.0, base.1)); } }
                         }
                         Op::Branch { target, cc, rpt } => {
-                            // Must be last. Condition on the current flags.
-                            end = at.wrapping_add(4);
+                            // Condition on the current flags. Last op: select;
+                            // interior op (superblock): side exit when taken.
+                            if k + 1 == ops.len() { end = at.wrapping_add(4); }
                             let f = b.ins().load(types::I32, fl, regs, ct_off(2));
                             let bit = |b: &mut FunctionBuilder, k: i64| { let t = b.ins().ushr_imm(f, k); b.ins().band_imm(t, 1) };
                             let (c, v, n, z) = (bit(&mut b, 0), bit(&mut b, 1), bit(&mut b, 2), bit(&mut b, 3));
@@ -357,9 +426,22 @@ mod native {
                                 t
                             } else { take };
                             let tgt = b.ins().iconst(types::I32, target as i32 as i64);
-                            let nxt = b.ins().iconst(types::I32, end as i32 as i64);
-                            let sel = b.ins().select(take, tgt, nxt);
-                            ret = Some(pack(&mut b, ops.len() as u32, sel));
+                            if k + 1 == ops.len() {
+                                let nxt = b.ins().iconst(types::I32, end as i32 as i64);
+                                let sel = b.ins().select(take, tgt, nxt);
+                                ret = Some(pack(&mut b, ops.len() as u32, sel));
+                            } else {
+                                // Superblock: taken = side exit after k+1 ops.
+                                let exit = b.create_block();
+                                let cont = b.create_block();
+                                b.ins().brif(take, exit, &[], cont, &[]);
+                                b.switch_to_block(exit);
+                                b.seal_block(exit);
+                                let r = pack(&mut b, k as u32 + 1, tgt);
+                                b.ins().return_(&[r]);
+                                b.switch_to_block(cont);
+                                b.seal_block(cont);
+                            }
                         }
                     }
                 }
@@ -389,6 +471,8 @@ pub struct Trace {
     pub cycles_t: u32,
     /// Cycles of the first k instructions (early exit before a memory op).
     pub prefix: [u16; 33],
+    /// Cycles when the k-th instruction is a branch taken (side exit after k).
+    pub taken: [u16; 33],
     pub gen: u32,
     pub epoch: u32,
     #[cfg(feature = "jit")]
