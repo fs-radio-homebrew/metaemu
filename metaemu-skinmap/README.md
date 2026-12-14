@@ -7,14 +7,8 @@ product photo and save the `skin:` section into a product's `config/<id>.yaml`.
 
 ```bash
 cd metaemu
-# existing config, load skin from its skin: section, edit, save back
-cargo run -p metaemu-skinmap -- skin/0286.png --map config/0286.yaml
-
-# positional: image + config file (overrides default config/<stem>.yaml)
-cargo run -p metaemu-skinmap -- skin/0037.png config/0037.yaml
-
-# defaults to config/<id>.yaml from the image stem
-cargo run -p metaemu-skinmap -- skin/0286.png
+cargo run -p metaemu-skinmap -- 0286    # loads skin/0286.png + config/0286.yaml
+cargo run -p metaemu-skinmap -- -h      # show help
 ```
 
 The tool loads the `skin:` section from the config YAML (if present), lets you
@@ -33,11 +27,13 @@ preserving all other content and comments.
 | Del / Backspace | Delete selected surface |
 | Assign button / F | Assign function name to selected surface (Enter confirms) |
 | K | Edit keycode name of selected surface (Enter confirms) |
+| **P** | Edit `panel: "ladder:<ch>:<idx>"` (buttons) |
+| **A** | Edit `panel_press` (rotary press action) |
+| **N** | Edit `panel_encoder` 0/1 (rotary) |
+| W / E | Rotary CW/CCW keycode |
 | Press selected + drag | Move the selected surface (cursor changes to move) |
 | Shift + drag | Resize the selected surface (rect corner / circle radius) |
 | T | Toggle selected surface shape (rectangle ↔ circle) |
-| O | Rotary tool: drag a knob (adds a `rotary_buttons` entry) |
-| K / W / E (rotary) | Edit press (standby) / CW / CCW keycode |
 | Mouse wheel | Scroll the surface list (vertical scrollbar) |
 | Ctrl+S | Save `config/<id>.yaml` (splices skin: section, preserves rest) |
 | Esc | Quit |
@@ -48,8 +44,7 @@ button, and a clickable surface list. **Hovering** a palette button shows a
 tooltip describing the tool. Text is rendered with a built-in 5x7 bitmap font
 (no font library). The tool loads an existing `skin:` section on start so
 mapping can be refined incrementally. A **help block** at the bottom of the
-panel always shows the key bindings
-(F = function, K = keycode, Del = delete, Ctrl+S = save, press+drag = resize).
+panel always shows the key bindings.
 
 ## Config schema
 
