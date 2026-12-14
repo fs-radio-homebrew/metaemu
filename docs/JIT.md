@@ -112,3 +112,22 @@ tempo simulato e l'elenco `[HLE]`.
    di traduzione, e non tocca la riproduzione.
 4. GetSet/GetSetExt via helper di memoria; Branch/Callr come uscita del blocco.
 5. Attivazione di default dopo la validazione sul WAV; poi DSP se serve.
+
+   **Superblocchi e copertura (14/12 mattina)**: salti condizionati interni come
+   uscite laterali (tabella `Trace::taken` per i cicli); `MOV` tra unità
+   semplici con codice condizione (`select`); ALU sulle unità indirizzi
+   (ADD/SUB/MOV/MOVT, incluso CPC) fuori dal caso con modulo di
+   `exec_alu`; `GetSetExt` (base n 0/1, offset a 12 bit scalato, senza
+   aggiornamento della base) su `Op::Mem`. `METAEMU_JIT_MISS_STATS=1` mostra
+   cosa resta interpretato nei blocchi.
+   **Costo di compilazione**: con soglia 50 la riproduzione compilava 20.669
+   trace in 300 M istruzioni, e il nativo era *più lento* (41 contro 36 s).
+   Soglia portata a 1000 (`METAEMU_JIT_HOT`): 3.665 trace, 33–34 s contro
+   36–37 s. Aggiunta la rivalidazione per parole dopo una scrittura nella
+   pagina (0 casi osservati, costo nullo).
+   Risultato su 1 G istruzioni di riproduzione: 48% nativo, 9.290 trace,
+   **113 s** (solo block runner 141–143 s), WAV 25,52 s continui.
+   Misure: la VM varia del 10–15%; confrontare acceso e spento alternati
+   (`/tmp/pb.sh`, 300 M) e usare il minimo.
+   Interpretato restante in riproduzione (prima di `GetSetExt`): template DSP
+   ~17%, DSP ALU ~8%, CALLR/JUMP/MSETL/SWAP ~8%.
