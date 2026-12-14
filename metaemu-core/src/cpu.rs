@@ -376,6 +376,21 @@ extern "C" fn jit_ld(cpu: *mut MetaCpu, dlo: *mut u32, dhi: *mut u32, a: u32, si
     1
 }
 
+/// Native-trace check for MGET/MSET blocks: the whole range is plain RAM
+/// (and, for stores, no write diagnostics), so the element accesses cannot
+/// fail half-way.
+extern "C" fn jit_range(cpu: *mut MetaCpu, a: u32, len: u32, store: u32) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    if a < 0x8000_0000 || a & 3 != 0 || len == 0 { return 0; }
+    if store != 0 && (!cpu.watch.is_empty() || cpu.pc_write_log.is_some() || env_on!("METAEMU_TRACE_STRINGS")) { return 0; }
+    let last = a.wrapping_add(len - 4);
+    if last < a { return 0; }
+    let m = &cpu.memory;
+    let mut p = a & !0xFFF;
+    while p <= last { if !m.is_plain_mem(p.max(a)) { return 0; } p = match p.checked_add(0x1000) { Some(v) => v, None => break }; }
+    m.is_plain_mem(last) as u32
+}
+
 /// Native-trace store helper: plain RAM only, no write diagnostics active.
 extern "C" fn jit_st(cpu: *mut MetaCpu, a: u32, size: u32, lo: u32, hi: u32) -> u32 {
     let cpu = unsafe { &mut *cpu };
@@ -1271,6 +1286,18 @@ impl MetaCpu {
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
             let c = self.insn_cycles(tp, w, false);
+            // Calls, register jumps and SWAP with the PC always redirect: end.
+            let ends = match op {
+                crate::jit::Op::Call { .. } | crate::jit::Op::Jump { .. } => true,
+                crate::jit::Op::Swap { a, b, .. } => a.is_none() || b.is_none(),
+                _ => false,
+            };
+            if ends {
+                cycles_t = cycles + self.insn_cycles(tp, w, true);
+                taken[ops.len()] = cycles_t.min(u16::MAX as u32) as u16;
+                cycles += c;
+                break;
+            }
             if let crate::jit::Op::Branch { cc, rpt, .. } = op {
                 cycles_t = cycles + self.insn_cycles(tp, w, true);
                 taken[ops.len()] = cycles_t.min(u16::MAX as u32) as u16;
@@ -1285,7 +1312,7 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
             return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });

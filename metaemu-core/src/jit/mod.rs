@@ -29,6 +29,16 @@ pub enum Op {
     /// GETx/SETx through the memory helpers (plain RAM only, else the trace
     /// exits before this instruction). `ua`: base update, `pp`: post.
     Mem { get: bool, size: u32, reg: (u32, u32), base: (u32, u32), off: Src, ua: bool, pp: bool },
+    /// CALLR: link register = pc + 4, jump to `target` (ends the trace).
+    Call { target: u32, link: (u32, u32), ret: u32 },
+    /// JUMP/CALL: target = base + off; CALL also links base = pc + 4.
+    Jump { base: (u32, u32), off: u32, call: bool, ret: u32 },
+    /// SWAP: `a`/`b` = Some(reg) or None (= PC). With the PC it is a
+    /// call/return and ends the trace; `pc` = this instruction.
+    Swap { a: Option<(u32, u32)>, b: Option<(u32, u32)>, pc: u32 },
+    /// MGETx/MSETx: registers `regs` of unit `ru` (+pair if 64-bit),
+    /// consecutive from [base]; base advances past the block.
+    Multi { get: bool, is64: bool, ru: u32, regs: [u32; 8], count: u32, base: (u32, u32) },
     /// MOV between plain registers (`Enc::MovU2U`), executed if condition
     /// code `cc` holds (0 = always).
     Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
@@ -166,6 +176,48 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             let off = ((((w >> 7) & 0xfff) << 20) as i32 >> 20).wrapping_mul(size as i32) as u32;
             Some(Op::Mem { get: is_get, size, reg: (ru, rn), base: (bu, bn), off: Src::Imm(off), ua: false, pp: false })
         }
+        Enc::Callr => {
+            if tp.cond { return None; }
+            let link = (short_unit(w >> 3), w & 7);
+            if !plain_reg(link.0, link.1) { return None; }
+            Some(Op::Call { target: pc.wrapping_add(sext19((w >> 5) & 0x7ffff).wrapping_mul(4)), link, ret: pc.wrapping_add(4) })
+        }
+        Enc::Jump => {
+            if tp.cond { return None; }
+            let base = (short_unit(w), (w >> 19) & 31);
+            if !plain_reg(base.0, base.1) { return None; }
+            Some(Op::Jump { base, off: (w >> 3) & 0xffff, call: tp.name == "CALL", ret: pc.wrapping_add(4) })
+        }
+        Enc::Swap => {
+            if tp.cond { return None; }
+            let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
+            let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
+            let a = if su == 0xA { None } else if plain_reg(su, sn) { Some((su, sn)) } else { return None };
+            let b = if du == 0xA { None } else if plain_reg(du, dn) { Some((du, dn)) } else { return None };
+            if a.is_none() && b.is_none() { return None; }
+            Some(Op::Swap { a, b, pc })
+        }
+        Enc::MgetMset => {
+            let minor = (tp.opc >> 24) & 0xf;
+            if minor & 6 == 6 || tp.cond { return None; }
+            let get = tp.opc >> 28 == 0xC;
+            let is64 = minor & 1 != 0;
+            let ru = short_unit(w >> 3);
+            let rn = (w >> 19) & 31;
+            let mut rmask = (w >> 7) & 0x7f;
+            let base = (short_unit(w >> 5), (w >> 14) & 31);
+            if !plain_reg(base.0, base.1) { return None; }
+            let mut regs = [0u32; 8];
+            let mut count = 0usize;
+            regs[0] = rn; count += 1;
+            for i in 1..8 { if rmask & 1 != 0 { regs[count] = rn + i; count += 1; } rmask >>= 1; }
+            for &r in &regs[..count] {
+                if !plain_reg(ru, r) || (is64 && !plain_reg(pair_unit(ru), r)) { return None; }
+                if get && ((ru, r) == base || (is64 && (pair_unit(ru), r) == base)) { return None; }
+            }
+            if (get && crate::env_flag!("METAEMU_JIT_NO_GET")) || (!get && crate::env_flag!("METAEMU_JIT_NO_SET")) { return None; }
+            Some(Op::Multi { get, is64, ru, regs, count: count as u32, base })
+        }
         Enc::MovU2U => {
             if matches!(w, 0x0138_0804 | 0x0120_0e04 | 0xa320_8880 | 0xa340_04a0) { return None; }
             let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
@@ -214,13 +266,14 @@ mod native {
 
     impl Compiler {
         /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
-        pub fn new(ld: *const u8, st: *const u8) -> Option<Self> {
+        pub fn new(ld: *const u8, st: *const u8, range: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
             let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
             jb.symbol("jit_ld", ld);
             jb.symbol("jit_st", st);
+            jb.symbol("jit_range", range);
             let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
@@ -243,6 +296,11 @@ mod native {
             sst.returns.push(AbiParam::new(types::I32));
             let fld = self.module.declare_function("jit_ld", Linkage::Import, &sld).ok()?;
             let fst = self.module.declare_function("jit_st", Linkage::Import, &sst).ok()?;
+            // jit_range(cpu, addr, len, store) -> ok
+            let mut srg = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32, types::I32] { srg.params.push(AbiParam::new(t)); }
+            srg.returns.push(AbiParam::new(types::I32));
+            let frg = self.module.declare_function("jit_range", Linkage::Import, &srg).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -257,6 +315,7 @@ mod native {
                 let fl = MemFlagsData::trusted();
                 let rld = self.module.declare_func_in_func(fld, b.func);
                 let rst = self.module.declare_func_in_func(fst, b.func);
+                let rrg = self.module.declare_func_in_func(frg, b.func);
                 // (executed << 32) | pc
                 let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
                     let p = b.ins().uextend(types::I64, pcv);
@@ -367,6 +426,61 @@ mod native {
                                 set_flags(&mut b, r, c, None);
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::Call { target, link, ret: r4 } => {
+                            let v = b.ins().iconst(types::I32, r4 as i32 as i64);
+                            b.ins().store(fl, v, regs, reg_off(link.0, link.1));
+                            let t = b.ins().iconst(types::I32, target as i32 as i64);
+                            ret = Some(pack(&mut b, k as u32 + 1, t));
+                        }
+                        Op::Jump { base, off, call, ret: r4 } => {
+                            let bv = src(&mut b, Src::Reg(base.0, base.1));
+                            let t = b.ins().iadd_imm(bv, off as i64);
+                            if call { let v = b.ins().iconst(types::I32, r4 as i32 as i64); b.ins().store(fl, v, regs, reg_off(base.0, base.1)); }
+                            ret = Some(pack(&mut b, k as u32 + 1, t));
+                        }
+                        Op::Swap { a, b: bb, pc: at_pc } => {
+                            // exec Swap: a = PC or [su]; b = PC+4 (if du is PC) or [du];
+                            // su <- b, du <- a.
+                            let av = match a { None => b.ins().iconst(types::I32, at_pc as i32 as i64), Some(r) => src(&mut b, Src::Reg(r.0, r.1)) };
+                            let bv = match bb { None => b.ins().iconst(types::I32, at_pc.wrapping_add(4) as i32 as i64), Some(r) => src(&mut b, Src::Reg(r.0, r.1)) };
+                            let mut newpc = None;
+                            match a { None => newpc = Some(bv), Some(r) => { b.ins().store(fl, bv, regs, reg_off(r.0, r.1)); } }
+                            match bb { None => newpc = Some(av), Some(r) => { b.ins().store(fl, av, regs, reg_off(r.0, r.1)); } }
+                            if let Some(p) = newpc { ret = Some(pack(&mut b, k as u32 + 1, p)); }
+                        }
+                        Op::Multi { get, is64, ru, regs: rl, count, base } => {
+                            let step: u32 = if is64 { 8 } else { 4 };
+                            let addr = src(&mut b, Src::Reg(base.0, base.1));
+                            let len = b.ins().iconst(types::I32, (count * step) as i64);
+                            let stf = b.ins().iconst(types::I32, (!get) as i64);
+                            let call = b.ins().call(rrg, &[cpu, addr, len, stf]);
+                            let okv = b.inst_results(call)[0];
+                            let bail = b.create_block();
+                            let cont = b.create_block();
+                            b.ins().brif(okv, cont, &[], bail, &[]);
+                            b.switch_to_block(bail);
+                            b.seal_block(bail);
+                            let atv = b.ins().iconst(types::I32, at as i32 as i64);
+                            let r = pack(&mut b, k as u32, atv);
+                            b.ins().return_(&[r]);
+                            b.switch_to_block(cont);
+                            b.seal_block(cont);
+                            let sz = b.ins().iconst(types::I32, step as i64);
+                            for (i, &rn) in rl[..count as usize].iter().enumerate() {
+                                let a = b.ins().iadd_imm(addr, (i as u32 * step) as i64);
+                                if get {
+                                    let dlo = b.ins().iadd_imm(regs, reg_off(ru, rn) as i64);
+                                    let dhi = b.ins().iadd_imm(regs, reg_off(pair_unit(ru), rn) as i64);
+                                    b.ins().call(rld, &[cpu, dlo, dhi, a, sz]);
+                                } else {
+                                    let lo = src(&mut b, Src::Reg(ru, rn));
+                                    let hi = if is64 { src(&mut b, Src::Reg(pair_unit(ru), rn)) } else { b.ins().iconst(types::I32, 0) };
+                                    b.ins().call(rst, &[cpu, a, sz, lo, hi]);
+                                }
+                            }
+                            let nb = b.ins().iadd_imm(addr, (count * step) as i64);
+                            b.ins().store(fl, nb, regs, reg_off(base.0, base.1));
                         }
                         Op::Mov { dst, src: sr, cc } => {
                             let v = src(&mut b, Src::Reg(sr.0, sr.1));

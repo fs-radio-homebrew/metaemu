@@ -131,3 +131,20 @@ tempo simulato e l'elenco `[HLE]`.
    (`/tmp/pb.sh`, 300 M) e usare il minimo.
    Interpretato restante in riproduzione (prima di `GetSetExt`): template DSP
    ~17%, DSP ALU ~8%, CALLR/JUMP/MSETL/SWAP ~8%.
+   **Chiamate e blocchi multipli (14/12)**: `Call` (CALLR), `Jump`
+   (JUMP/CALL a registro), `Swap` (tra registri dentro la trace; con il PC è
+   chiamata o ritorno e chiude la trace con il PC calcolato come in `exec`),
+   `Multi` (MGETx/MSETx: `jit_range` verifica prima che tutto il blocco sia RAM
+   semplice, quindi niente esecuzioni parziali; escluso MGET che sovrascrive
+   la base). Riproduzione 1 G: **109 s**, 50,5% nativo, 69.000 rivalidazioni
+   per parole, che evitano altrettante ricompilazioni. 300 M alternati: nativo
+   32,6 s contro 36,2 s senza (il nativo parte dopo lultimo
+   **Chiamate e blocchi multipli (14/12)**: `Call` (CALLR), `Jump`
+   (JUMP/CALL a registro), `Swap` (tra registri dentro la trace; con il PC è
+   chiamata o ritorno e chiude la trace con il PC calcolato come in `exec`),
+   `Multi` (MGETx/MSETx: `jit_range` verifica prima che tutto il blocco sia RAM
+   semplice, quindi niente esecuzioni parziali; escluso MGET che sovrascrive
+   la base). Riproduzione 1 G: **109 s**, 50,5% nativo, 69.000 rivalidazioni
+   per parole, che evitano altrettante ricompilazioni. 300 M alternati: nativo
+   32,6 s contro 36,2 s senza (il nativo parte dopo l'ultimo
+   `METAEMU_KEYS`, 126 M).
