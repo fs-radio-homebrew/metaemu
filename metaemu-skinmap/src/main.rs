@@ -332,8 +332,10 @@ impl App {
                         self.shift = false;
                     }
                     Event::TextInput { text, .. } => {
-                        // Text input is not started; characters come from KeyDown.
-                        let _ = text;
+                        if let Some(p) = &mut self.prompt {
+                            p.buf.push_str(&text);
+                            self.ed.dirty = true;
+                        }
                     }
                     Event::MouseMotion { x, y, .. } => {
                         self.mouse = (x, y);
@@ -401,6 +403,7 @@ impl App {
             Keycode::F => {
                 if let Some(i) = e.selected {
                     self.prompt = Some(Prompt { target: i, kind: PromptKind::Function, buf: e.surfaces[i].function.clone() });
+                    self.sdl.video().unwrap().text_input().start(self.canvas.window());
                 }
             }
             Keycode::K => {
@@ -413,12 +416,14 @@ impl App {
                         (PromptKind::Keycode, e.surfaces[i].keycode.clone().unwrap_or_default())
                     };
                     self.prompt = Some(Prompt { target: i, kind, buf });
+                    self.sdl.video().unwrap().text_input().start(self.canvas.window());
                 }
             }
             Keycode::W => {
                 if let Some(i) = e.selected {
                     if let Some(rk) = &e.surfaces[i].rotary {
                         self.prompt = Some(Prompt { target: i, kind: PromptKind::RotaryCw, buf: rk.cw.clone() });
+                        self.sdl.video().unwrap().text_input().start(self.canvas.window());
                     }
                 }
             }
@@ -426,6 +431,7 @@ impl App {
                 if let Some(i) = e.selected {
                     if let Some(rk) = &e.surfaces[i].rotary {
                         self.prompt = Some(Prompt { target: i, kind: PromptKind::RotaryCcw, buf: rk.ccw.clone() });
+                        self.sdl.video().unwrap().text_input().start(self.canvas.window());
                     }
                 }
             }
@@ -433,6 +439,7 @@ impl App {
                 if let Some(i) = e.selected {
                     let panel = e.surfaces[i].extra.get("panel").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelLadder, buf: panel });
+                    self.sdl.video().unwrap().text_input().start(self.canvas.window());
                 }
             }
             Keycode::A => {
@@ -440,6 +447,7 @@ impl App {
                     if e.surfaces[i].rotary.is_some() {
                         let panel = e.surfaces[i].extra.get("panel_press").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelPress, buf: panel });
+                        self.sdl.video().unwrap().text_input().start(self.canvas.window());
                     }
                 }
             }
@@ -448,6 +456,7 @@ impl App {
                     if e.surfaces[i].rotary.is_some() {
                         let panel = e.surfaces[i].extra.get("panel_encoder").and_then(|v| v.as_u64()).map(|n| n.to_string()).unwrap_or("".to_string());
                         self.prompt = Some(Prompt { target: i, kind: PromptKind::PanelEncoder, buf: panel });
+                        self.sdl.video().unwrap().text_input().start(self.canvas.window());
                     }
                 }
             }
@@ -466,6 +475,7 @@ impl App {
             Keycode::Escape => {
                 self.prompt = None;
                 self.ed.status = "canceled".into();
+                self.sdl.video().unwrap().text_input().stop(self.canvas.window());
             }
             Keycode::Return | Keycode::KpEnter => {
                 let p = self.prompt.take().unwrap();
@@ -512,20 +522,14 @@ impl App {
                 }
                 self.ed.dirty = true;
                 self.ed.status = format!("surface {} updated; Ctrl+S = save", p.target);
+                self.sdl.video().unwrap().text_input().stop(self.canvas.window());
             }
             Keycode::Backspace => {
                 if let Some(p) = &mut self.prompt {
                     p.buf.pop();
                 }
             }
-            _ => {
-                // Type characters directly from KeyDown (text input is not started).
-                if let Some(ch) = keycode_char(key) {
-                    if let Some(p) = &mut self.prompt {
-                        p.buf.push(ch);
-                    }
-                }
-            }
+            _ => {}
         }
         false
     }

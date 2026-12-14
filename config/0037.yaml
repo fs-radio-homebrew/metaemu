@@ -138,6 +138,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:1:3"
     - label: volume-standby
       cx: 267
       cy: 500
