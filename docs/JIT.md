@@ -185,3 +185,8 @@ tempo simulato e l'elenco `[HLE]`.
 - Il boot (fino all'ultimo evento KEYS, ~126 M) resta tutto interpretato per via di `keys_until` (119 M insn). Senza KEYS (UI) il boot usa il JIT.
 - Dopo il boot è interpretato solo ~14% (83 M su 573 M); i miss residui sono codice freddo e il codice ROM di context switch 0x80022778.. (RTH/RTI, MOV di registri di controllo).
 - **Limite non di CPU**: su 1 G istruzioni il tempo simulato è 56,6 s, di cui 50,5 s saltati in idle, ma il WAV contiene solo 25,7 s di musica (11 s a 620 M). Il firmware produce audio a ~45% del tempo reale *anche con CPU host infinita*: passa la maggior parte del tempo simulato in idle in attesa di qualcosa (lettura USB / ritmo DMA / MDC). Nella UI, dove l'idle è tempo reale, questo da solo basta a causare gli skip.
+
+## 2026-12-14 — divisione a 64 bit nel prologo
+- `step_prologue` eseguiva `instruction_count % irq_batch` (divisione u64 a runtime) a ogni istruzione: 41% del tempo del prologo. Con `irq_batch` potenza di due (default 8) ora è una maschera.
+- 300 M: 27,6 → 26,3–26,9 s. 1 G: 79 s. WAV identico al 100%.
+- `DspSkip`: gli ingressi HLE sono registrati solo se lo skip può scattare (non con H11, default).

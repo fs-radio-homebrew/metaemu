@@ -1069,7 +1069,7 @@ impl MetaCpu {
             // METAEMU_IRQ_BATCH=1 = every instruction as before): the
             // controller lock dominated this path, and a few instructions of
             // latency is far below the hardware's own IRQ entry time.
-            if self.instruction_count % self.irq_batch == 0 {
+            if (if self.irq_batch.is_power_of_two() { self.instruction_count & (self.irq_batch - 1) } else { self.instruction_count % self.irq_batch }) == 0 {
                 self.tick_irq_sources();
                 self.deliver_irqs();
             }
