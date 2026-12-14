@@ -319,13 +319,17 @@ impl MetaCpu {
                         found.push((base + 4 * i as u32, kind, sig));
                     }
                 }
-                if w0 == DSP_TXMODE_ENTRY[0]
+                // DspSkip entries only when the skip can fire (not with the
+                // default H11 template model): otherwise they only cost scan
+                // time and keep the kernel entries off the JIT/fast path.
+                let dsp_skip_on = !env_on!("METAEMU_NO_DSP_SKIP") && !(crate::cpu::tmpl_h11() && !env_on!("METAEMU_DSP_SKIP"));
+                if dsp_skip_on && w0 == DSP_TXMODE_ENTRY[0]
                     && (0..128).take_while(|&k| k == 0 || rd(i + k - 1) != 0xA320_08A0)
                         .any(|k| is_unexecutable_dsp(rd(i + k)))
                 {
                     found.push((base + 4 * i as u32, Kind::DspSkip, DSP_TXMODE_ENTRY));
                 }
-                if w0 == DSP_PROLOGUE[0] && rd(i + 1) == DSP_PROLOGUE[1] && rd(i + 2) == DSP_PROLOGUE[2]
+                if dsp_skip_on && w0 == DSP_PROLOGUE[0] && rd(i + 1) == DSP_PROLOGUE[1] && rd(i + 2) == DSP_PROLOGUE[2]
                     && ((3..20).any(|k| is_dsp_insn(rd(i + k)))
                         // Stop at the epilogue (MOV PC,D1RtP): the window must
                         // not spill into the next function (the DSP library
