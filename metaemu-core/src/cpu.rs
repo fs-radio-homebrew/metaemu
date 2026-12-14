@@ -242,12 +242,17 @@ pub struct MetaCpu {
     #[cfg(feature = "jit")]
     jit_comp: Option<crate::jit::Compiler>,
     jit_traces: Vec<Option<crate::jit::Trace>>,
-    jit_hot: Vec<u8>,
+    jit_hot: Vec<u16>,
+    /// Instruction words of each compiled trace (revalidation after a page
+    /// write: same words = still valid, no recompile).
+    jit_words: Vec<Vec<u32>>,
+    /// Hits before a PC's trace is compiled (METAEMU_JIT_HOT, default 1000).
+    jit_hot_min: u16,
     /// Instruction count of the last METAEMU_KEYS event (no native code before).
     keys_until: u64,
     /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
     keys_on: bool,
-    pub jit_stats: (u64, u64, u64),
+    pub jit_stats: (u64, u64, u64, u64),
     /// Decoded-instruction cache: (pc, insn, template, page gen, epoch),
     /// direct-mapped on pc. Valid while the page's write generation and the
     /// memory map epoch are unchanged (METAEMU_NO_ICACHE disables).
@@ -522,12 +527,14 @@ impl MetaCpu {
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
-            jit_stats: (0, 0, 0),
+            jit_stats: (0, 0, 0, 0),
             jit_native: std::env::var_os("METAEMU_NO_JIT_NATIVE").is_none(),
             #[cfg(feature = "jit")]
             jit_comp: None,
             jit_traces: vec![None; 1 << 16],
             jit_hot: vec![0; 1 << 16],
+            jit_words: vec![Vec::new(); 1 << 16],
+            jit_hot_min: std::env::var("METAEMU_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or(1000),
             keys_until: std::env::var("METAEMU_KEYS").ok().and_then(|v| v.split(',').filter_map(|e| e.split(':').next()?.parse::<u64>().ok()).max()).unwrap_or(0),
             keys_on: std::env::var_os("METAEMU_KEYS").is_some(),
             icache: vec![(1, 0, None, 0, 0); 1 << 16],
@@ -1194,12 +1201,21 @@ impl MetaCpu {
         let epoch = self.memory.code_epoch;
         let tr = match self.jit_traces[ici] {
             Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch => tr,
+            Some(mut tr) if tr.pc == pc && tr.epoch == epoch && {
+                // Page written since compile: still valid if the code words
+                // are unchanged (data next to code).
+                let ws = &self.jit_words[ici];
+                ws.iter().enumerate().all(|(k, &w)| self.memory.read32(pc.wrapping_add(4 * k as u32)).ok() == Some(w))
+            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_stats.3 += 1; tr }
             _ => {
                 let h = &mut self.jit_hot[ici];
                 *h = h.saturating_add(1);
-                if *h < 50 { return None; }
+                if *h < self.jit_hot_min { return None; }
                 *h = 0;
                 self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
+                if let Some(tr) = self.jit_traces[ici] {
+                    self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
+                }
                 self.jit_traces[ici]?
             }
         };

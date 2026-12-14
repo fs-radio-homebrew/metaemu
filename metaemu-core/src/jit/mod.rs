@@ -152,6 +152,20 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             if (is_get && crate::env_flag!("METAEMU_JIT_NO_GET")) || (!is_get && crate::env_flag!("METAEMU_JIT_NO_SET")) { return None; }
             Some(Op::Mem { get: is_get, size, reg: (ru, rn), base: (bu, bn), off, ua: (w >> 7) & 1 != 0, pp: w & 1 != 0 })
         }
+        Enc::GetSetExt => {
+            // exec_get_set_ext: base unit/number from bits 5/0, 12-bit scaled
+            // immediate offset, no base update; minor 6 (MOV to RD) excluded.
+            let minor = (tp.opc >> 24) & 0xf;
+            if minor == 6 { return None; }
+            let is_get = minor == 7;
+            let size = match (w >> 1) & 3 { 3 => 8, 2 => 4, 1 => 2, _ => 1 };
+            let (ru, rn) = (short_unit(w >> 3), (w >> 19) & 31);
+            let (bu, bn) = (short_unit(w >> 5), w & 1);
+            if !plain_reg(ru, rn) || (size == 8 && !plain_reg(pair_unit(ru), rn)) || !plain_reg(bu, bn) { return None; }
+            if (is_get && crate::env_flag!("METAEMU_JIT_NO_GET")) || (!is_get && crate::env_flag!("METAEMU_JIT_NO_SET")) { return None; }
+            let off = ((((w >> 7) & 0xfff) << 20) as i32 >> 20).wrapping_mul(size as i32) as u32;
+            Some(Op::Mem { get: is_get, size, reg: (ru, rn), base: (bu, bn), off: Src::Imm(off), ua: false, pp: false })
+        }
         Enc::MovU2U => {
             if matches!(w, 0x0138_0804 | 0x0120_0e04 | 0xa320_8880 | 0xa340_04a0) { return None; }
             let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
