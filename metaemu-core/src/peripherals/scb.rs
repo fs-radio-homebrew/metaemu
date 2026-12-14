@@ -529,14 +529,14 @@ impl Peripheral for Scb {
                 None => self.regs.get(o as usize / 4).copied().unwrap_or(0),
             },
         };
-        if self.trace { eprintln!("[SCB] R +{:#04x} -> {:#x}", off, v); }
+        if self.trace { eprintln!("[SCB@{:#010x}] R +{:#04x} -> {:#x}", self.base, off, v); }
         if off != 0x2C { self.update_irq(); }
         Ok(v)
     }
 
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let off = addr - self.base;
-        if self.trace { eprintln!("[SCB] W +{:#04x} <- {:#x}", off, val); }
+        if self.trace { eprintln!("[SCB@{:#010x}] W +{:#04x} <- {:#x}", self.base, off, val); }
         let old = self.regs.get(off as usize / 4).copied().unwrap_or(0);
         if let Some(r) = self.regs.get_mut(off as usize / 4) { *r = val; }
         match off {
