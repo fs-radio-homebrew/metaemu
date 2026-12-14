@@ -161,3 +161,15 @@ tempo simulato e l'elenco `[HLE]`.
    template: 300 M in 31,25 s (prima 33,2).
    Nota operativa: sulla VM `/tmp` è un tmpfs da 1,7 GB; le build di prova in
    `/tmp/t*` lo riempiono (build fallita per "spazio esaurito").
+
+## 2026-12-14 — cache negativa + loop hardware TXL nelle trace
+- `jit_fail`: cache negativa dei PC non compilabili (guadagno non misurabile da sola).
+- Le trace possono ora chiudersi sulla fine di un loop TXL1/TXL2: il loop-back (decremento
+  contatore, salto a inizio) è applicato in `jit_try_native` come in `step_body`.
+  La build taglia la trace allistruzione di fine loop.
+
+## 2026-12-14 — cache negativa + loop hardware TXL nelle trace
+- `jit_fail`: cache negativa dei PC non compilabili (da sola non dà un guadagno misurabile).
+- Le trace possono chiudersi sulla fine di un loop TXL1/TXL2. Il loop-back (decremento del contatore e salto all'inizio) è applicato in `jit_try_native` come in `step_body`; la build taglia la trace sull'istruzione di fine loop.
+- Lo slice dello scheduler può essere superato di n-1 istruzioni (`METAEMU_JIT_STRICT_SLICE=1` lo vieta).
+- 300 M: 31,25 s → 28,7–29,8 s. 1 G: 95 s (prima ~109–114 s). WAV identico al 100% (25,59 s, nessun buco).

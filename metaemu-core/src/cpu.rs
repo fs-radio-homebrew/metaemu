@@ -243,6 +243,8 @@ pub struct MetaCpu {
     jit_comp: Option<crate::jit::Compiler>,
     jit_traces: Vec<Option<crate::jit::Trace>>,
     jit_hot: Vec<u16>,
+    /// (pc, page gen, epoch) where building a trace failed: skip until changed.
+    jit_fail: Vec<(u32, u32, u32)>,
     /// Set by `jit_exec` when an interpreted instruction inside a trace
     /// redirected the PC (target) or failed (error message).
     jit_redirect: Option<u32>,
@@ -567,6 +569,7 @@ impl MetaCpu {
             jit_comp: None,
             jit_traces: vec![None; 1 << 16],
             jit_hot: vec![0; 1 << 16],
+            jit_fail: vec![(1, 0, 0); 1 << 16],
             jit_redirect: None,
             jit_err: None,
             jit_pending_err: None,
@@ -1236,8 +1239,16 @@ impl MetaCpu {
     fn jit_try_native(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
         let gen = self.memory.code_gen[(pc >> 12) as usize];
         let epoch = self.memory.code_epoch;
-        let tr = match self.jit_traces[ici] {
-            Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch => tr,
+        // Negative cache: no trace could be built at this pc for this page
+        // generation / map epoch (retrying every hot period was pure cost).
+        {
+            let f = self.jit_fail[ici];
+            if f.0 == pc && f.1 == gen && f.2 == epoch { return None; }
+        }
+        // Fast check by reference (a Trace is ~200 bytes).
+        let hit = matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch);
+        let tr = match if hit { self.jit_traces[ici] } else { self.jit_traces[ici] } {
+            Some(tr) if hit => tr,
             Some(mut tr) if tr.pc == pc && tr.epoch == epoch && {
                 // Page written since compile: still valid if the code words
                 // are unchanged (data next to code).
@@ -1252,16 +1263,23 @@ impl MetaCpu {
                 self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
                 if let Some(tr) = self.jit_traces[ici] {
                     self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
+                } else {
+                    self.jit_fail[ici] = (pc, gen, epoch);
                 }
                 self.jit_traces[ici]?
             }
         };
         let n = tr.n;
-        if self.slice_left < n - 1 { return None; }
+        // A trace may overrun the scheduler slice by up to n-1 instructions
+        // (METAEMU_JIT_STRICT_SLICE=1: never).
+        if self.slice_left < n - 1 && crate::env_flag!("METAEMU_JIT_STRICT_SLICE") { return None; }
         let end = pc.wrapping_add(4 * n);
+        let last = end.wrapping_sub(4);
         {
+            // TXL hardware loops: allowed only when the loop end is the last
+            // instruction (the loop-back is applied below, as step_body does).
             let r = &self.threads[t].regs;
-            let inside = |a: u32| a >= pc && a < end;
+            let inside = |a: u32| a >= pc && a < last;
             if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { return None; }
         }
         let me = self as *mut MetaCpu as *mut u8;
@@ -1278,15 +1296,23 @@ impl MetaCpu {
         let redirected = self.jit_redirect.take();
         if let Some(t) = redirected { next = t; }
         if k == 0 { return None; } // first op not executed natively
+        // Fallthrough past the last instruction: TXL2 (inner) then TXL1 loop-back.
+        if redirected.is_none() && k == n && next == end {
+            let r = &mut self.threads[t].regs;
+            if r.ct[8] != 0 && last == r.ct[9] && r.ct[10] != 0 { r.ct[10] -= 1; next = r.ct[8]; }
+            else if r.ct[5] != 0 && last == r.ct[6] && r.ct[7] != 0 { r.ct[7] -= 1; next = r.ct[5]; }
+        }
         self.threads[t].regs.pc = next;
         let fall = pc.wrapping_add(4 * k);
-        let cyc = if redirected.is_some() { tr.prefix[(k as usize).min(32)] as u32 } else if next != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
+        let next_for_cycles = if redirected.is_none() && k == n && (next == self.threads[t].regs.ct[8] || next == self.threads[t].regs.ct[5]) && next != end { end } else { next };
+        let next = next;
+        let cyc = if redirected.is_some() { tr.prefix[(k as usize).min(32)] as u32 } else if next_for_cycles != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
         let n = k;
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
         self.cycle_count += cyc as u64;
         self.pending_cycles = cyc;
-        self.slice_left -= n - 1;
+        self.slice_left = self.slice_left.saturating_sub(n - 1);
         // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
         let (a, b) = (ic0, ic0 + n as u64 - 1);
         let crossed = |m: u64| b / m != a / m;
@@ -1311,6 +1337,10 @@ impl MetaCpu {
             if a >> 12 != pc >> 12 || !self.fast_pc_ok(a) || !self.memory.is_plain_mem(a) { break; }
             let w = match self.memory.read32(a) { Ok(w) => w, Err(_) => break };
             let Some(tp) = self.decode.get(w) else { break };
+            let loop_end = {
+                let r = &self.threads[self.active_thread as usize].regs;
+                (r.ct[5] != 0 && a == r.ct[6]) || (r.ct[8] != 0 && a == r.ct[9])
+            };
             let op = match crate::jit::decode(w, a, tp) {
                 Some(op) => op,
                 None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
@@ -1342,6 +1372,7 @@ impl MetaCpu {
             }
             cycles += c;
             cycles_t = cycles;
+            if loop_end { break; } // TXL loop end: last instruction of the trace
         }
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
