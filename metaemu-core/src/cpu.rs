@@ -188,11 +188,13 @@ pub struct RegisterFile {
     /// Per template slot: the definition matches the MAC fast path (see
     /// `MetaCpu::tmpl_mac_fast`).
     pub tdef_mac: [bool; 16],
+    /// Definition word per slot (raw copy of tdef for the JIT guard).
+    pub tdef_w: [u32; 16],
 }
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]], tdef_mac: [false; 16] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]], tdef_mac: [false; 16], tdef_w: [0; 16] }
     }
 }
 
@@ -456,6 +458,24 @@ extern "C" fn jit_mod(cpu: *mut MetaCpu, unit: u32, old: u32, new: u32) -> u32 {
     let cpu = unsafe { &*cpu };
     if env_on!("METAEMU_NO_MODULO_ADD") { return new; }
     cpu.modwrap(unit, old, new)
+}
+
+/// JIT helpers for the native MAC template: DSP-RAM operand read / write
+/// (pointer update included) and the memory side (read pipeline + post-modify).
+extern "C" fn jit_drd(cpu: *mut MetaCpu, unit1: u32, code: u32) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    cpu.h11_read(unit1 != 0, code)
+}
+extern "C" fn jit_dwr(cpu: *mut MetaCpu, unit1: u32, code: u32, v: u32) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    cpu.h11_write(unit1 != 0, code, v); 1
+}
+extern "C" fn jit_tmem(cpu: *mut MetaCpu, dw: u32, out: *mut u64) -> u32 {
+    let cpu = unsafe { &mut *cpu };
+    match cpu.tmpl_mac_mem(dw) {
+        Ok(v) => { unsafe { *out = v; } 1 }
+        Err(e) => { cpu.jit_err = Some(e.to_string()); 0 }
+    }
 }
 
 extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
@@ -1564,6 +1584,13 @@ impl MetaCpu {
             let op = match crate::jit::decode(w, a, tp) {
                 Some(op) => op,
                 None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
+                    && tp.enc == Enc::Dtemplate && tmpl_h11() && (w >> 24) & 0xf != 3 && !crate::env_flag!("METAEMU_JIT_NO_TMAC")
+                    && self.active_regs_ref().tdef_mac[((tp.opc & 0xf) as usize)] => {
+                        let n = (tp.opc & 0xf) as u32;
+                        let dw = self.active_regs_ref().tdef_w[n as usize];
+                        crate::jit::Op::TmplMac { n, o: [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31], dw, w, pc: a, tp: tp as *const Template as usize }
+                    }
+                None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
                     && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
                 None => break,
             };
@@ -1597,7 +1624,7 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8, jit_drd as *const u8, jit_dwr as *const u8, jit_tmem as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
             return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
@@ -3023,6 +3050,7 @@ impl MetaCpu {
             let n = ((w >> 9) & 0xf) as usize;
             self.active_regs().tdef[n] = Some((w, tp));
             self.active_regs().tdef_mac[n] = tmpl_mac_shape(w, tp);
+            self.active_regs().tdef_w[n] = w;
             return Ok(Flow::Next);
         }
         if tp.args & 0x08 != 0 && (w >> 6) & 5 == 5 { bail!("XACC template form not implemented"); }
@@ -3277,6 +3305,18 @@ impl MetaCpu {
         let units: &[bool] = if dual { &units_buf[..] } else { &units_buf[..1] };
         let (mut s1, mut s2) = ([0u32; 2], [0u32; 2]);
         for &u in units { s1[u as usize] = self.h11_read(u, o[1]); s2[u as usize] = self.h11_read(u, o[2]); }
+        let mv = self.tmpl_mac_mem(dw)?;
+        let memval = if dual { [mv as u32, (mv >> 32) as u32] } else { let mut m = [0u32; 2]; m[units[0] as usize] = mv as u32; m };
+        self.tmpl_mac_finish(dw, o, &s1, &s2, &memval);
+        Ok(Flow::Next)
+    }
+
+    /// Memory side of the MAC template: pop the read pipeline (swapped for a
+    /// descending dual access), push the new read, post-modify the base.
+    /// Returns lo | hi << 32 (lo = first unit).
+    fn tmpl_mac_mem(&mut self, dw: u32) -> Result<u64> {
+        let dual = dw & 0x10 != 0;
+        let unit1 = (dw >> 24) & 1 != 0;
         let step: u32 = if dual { 8 } else { 4 };
         let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
         let base_no = (dw >> 19) & 0xf;
@@ -3293,11 +3333,11 @@ impl MetaCpu {
             let off = if au == U_A1 { r.a1[off_no as usize] } else { r.a0[off_no as usize] };
             (base, Some((base_no, off as i32)))
         };
-        let mut memval = [0u32; 2];
+        let out;
         {
             let (mut lo, mut hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
             if desc { std::mem::swap(&mut lo, &mut hi); }
-            if dual { memval[0] = lo; memval[1] = hi; } else { memval[units[0] as usize] = lo; }
+            out = lo as u64 | (hi as u64) << 32;
             let lo2 = self.ld32(addr).map_err(anyhow::Error::msg)?;
             let hi2 = if dual { self.ld32(addr.wrapping_add(4)).map_err(anyhow::Error::msg)? } else { 0 };
             self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
@@ -3307,6 +3347,14 @@ impl MetaCpu {
             let nv = if no == base_no { self.modwrap(au, v, v.wrapping_add(d as u32)) } else { v.wrapping_add(d as u32) };
             let _ = self.wr(au, no, nv);
         }
+        Ok(out)
+    }
+
+    fn tmpl_mac_finish(&mut self, dw: u32, o: [u32; 4], s1: &[u32; 2], s2: &[u32; 2], memval: &[u32; 2]) {
+        let dual = dw & 0x10 != 0;
+        let unit1 = (dw >> 24) & 1 != 0;
+        let units_buf = [if dual { false } else { unit1 }, true];
+        let units: &[bool] = if dual { &units_buf[..] } else { &units_buf[..1] };
         let txmode = self.active_regs_ref().ct[1];
         let hi32 = txmode & 3 == 2;
         let frac = txmode & 4 != 0;
@@ -3319,7 +3367,6 @@ impl MetaCpu {
             *acc = match acc_mode { 0x04 => p, 0x80 => acc.wrapping_add(p), _ => acc.wrapping_sub(p) };
         }
         for &u in units { self.h11_write(u, o[3], memval[u as usize]); }
-        Ok(Flow::Next)
     }
 
     fn exec_tmpl_h11(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {

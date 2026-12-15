@@ -45,6 +45,10 @@ pub enum Op {
     /// Address-unit ADD/SUB An = An +/- x with the TXMODE modulo wrap
     /// applied by the `jit_mod` helper (exec_alu's modwrap case).
     AddrMod { sub: bool, dst: (u32, u32), a: Src, b: Src },
+    /// H11 MAC template (shape of `tmpl_mac_fast`) compiled for the definition
+    /// `dw` current at build time; guarded at run time (tdef_w/tdef_mac), else
+    /// it runs through jit_exec like Interp.
+    TmplMac { n: u32, o: [u32; 4], dw: u32, w: u32, pc: u32, tp: usize },
     /// MOV between plain registers (`Enc::MovU2U`), executed if condition
     /// code `cc` holds (0 = always).
     Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
@@ -364,7 +368,7 @@ mod native {
 
     impl Compiler {
         /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
-        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8) -> Option<Self> {
+        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8, drd: *const u8, dwr: *const u8, tmem: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
@@ -374,6 +378,9 @@ mod native {
             jb.symbol("jit_range", range);
             jb.symbol("jit_exec", ex);
             jb.symbol("jit_mod", md);
+            jb.symbol("jit_drd", drd);
+            jb.symbol("jit_dwr", dwr);
+            jb.symbol("jit_tmem", tmem);
             let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
@@ -411,6 +418,20 @@ mod native {
             for t in [ptr, types::I32, types::I32, types::I32] { smd.params.push(AbiParam::new(t)); }
             smd.returns.push(AbiParam::new(types::I32));
             let fmd = self.module.declare_function("jit_mod", Linkage::Import, &smd).ok()?;
+            // jit_drd(cpu, unit1, code) -> u32 ; jit_dwr(cpu, unit1, code, val) -> u32
+            let mut sdr = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32] { sdr.params.push(AbiParam::new(t)); }
+            sdr.returns.push(AbiParam::new(types::I32));
+            let fdr = self.module.declare_function("jit_drd", Linkage::Import, &sdr).ok()?;
+            let mut sdw = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32, types::I32] { sdw.params.push(AbiParam::new(t)); }
+            sdw.returns.push(AbiParam::new(types::I32));
+            let fdw = self.module.declare_function("jit_dwr", Linkage::Import, &sdw).ok()?;
+            // jit_tmem(cpu, dw, out*) -> ok (out = lo | hi << 32)
+            let mut stm = self.module.make_signature();
+            for t in [ptr, types::I32, ptr] { stm.params.push(AbiParam::new(t)); }
+            stm.returns.push(AbiParam::new(types::I32));
+            let ftm = self.module.declare_function("jit_tmem", Linkage::Import, &stm).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -428,6 +449,10 @@ mod native {
                 let rrg = self.module.declare_func_in_func(frg, b.func);
                 let rex = self.module.declare_func_in_func(fex, b.func);
                 let rmd = self.module.declare_func_in_func(fmd, b.func);
+                let rdr = self.module.declare_func_in_func(fdr, b.func);
+                let rdw = self.module.declare_func_in_func(fdw, b.func);
+                let rtm = self.module.declare_func_in_func(ftm, b.func);
+                let slot = b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8, 3));
                 // (executed << 32) | pc
                 let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
                     let p = b.ins().uextend(types::I64, pcv);
@@ -557,6 +582,101 @@ mod native {
                                 b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
                             }
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::TmplMac { n, o, dw, w, pc: ipc, tp } => {
+                            let fast = b.create_block();
+                            let slow = b.create_block();
+                            let done = b.create_block();
+                            let exit = b.create_block();
+                            // guard: same definition still in the slot
+                            let gw = b.ins().load(types::I32, fl, regs, (std::mem::offset_of!(RegisterFile, tdef_w) + 4 * n as usize) as i32);
+                            let gm = b.ins().uload8(types::I32, fl, regs, (std::mem::offset_of!(RegisterFile, tdef_mac) + n as usize) as i32);
+                            let e1 = b.ins().icmp_imm(IntCC::Equal, gw, dw as i32 as i64);
+                            let e2 = b.ins().icmp_imm(IntCC::NotEqual, gm, 0);
+                            let ok = b.ins().band(e1, e2);
+                            b.ins().brif(ok, fast, &[], slow, &[]);
+                            // slow: through jit_exec (generic path)
+                            b.switch_to_block(slow);
+                            b.seal_block(slow);
+                            let wv = b.ins().iconst(types::I32, w as i32 as i64);
+                            let pv = b.ins().iconst(types::I32, ipc as i32 as i64);
+                            let tv = b.ins().iconst(ptr, tp as i64);
+                            let call = b.ins().call(rex, &[cpu, wv, pv, tv]);
+                            let rv = b.inst_results(call)[0];
+                            let isok = b.ins().icmp_imm(IntCC::Equal, rv, 1);
+                            b.ins().brif(isok, done, &[], exit, &[]);
+                            // fast: native MAC
+                            b.switch_to_block(fast);
+                            b.seal_block(fast);
+                            for (i, &v) in o.iter().enumerate() {
+                                let c = b.ins().iconst(types::I32, v as i64);
+                                b.ins().store(fl, c, regs, (std::mem::offset_of!(RegisterFile, tmpl) + 16 * n as usize + 4 * i) as i32);
+                            }
+                            let dual = dw & 0x10 != 0;
+                            let unit1 = (dw >> 24) & 1 != 0;
+                            let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+                            let mut rd = |b: &mut FunctionBuilder, u: bool, code: u32| -> Value {
+                                if code < 16 { b.ins().load(types::I32, fl, regs, reg_off(if u { U_D1 } else { U_D0 }, code)) }
+                                else {
+                                    let uv = b.ins().iconst(types::I32, u as i64);
+                                    let cv = b.ins().iconst(types::I32, code as i64);
+                                    let call = b.ins().call(rdr, &[cpu, uv, cv]);
+                                    b.inst_results(call)[0]
+                                }
+                            };
+                            let mut s = Vec::new();
+                            for &u in &units { let a = rd(&mut b, u, o[1]); let c = rd(&mut b, u, o[2]); s.push((u, a, c)); }
+                            let dwv = b.ins().iconst(types::I32, dw as i32 as i64);
+                            let sp = b.ins().stack_addr(ptr, slot, 0);
+                            let call = b.ins().call(rtm, &[cpu, dwv, sp]);
+                            let mok = b.inst_results(call)[0];
+                            let cont = b.create_block();
+                            b.ins().brif(mok, cont, &[], exit, &[]);
+                            b.switch_to_block(cont);
+                            b.seal_block(cont);
+                            let mv = b.ins().stack_load(ptr, types::I64, slot, 0);
+                            let lo = b.ins().ireduce(types::I32, mv);
+                            let hi64 = b.ins().ushr_imm(mv, 32);
+                            let hi = b.ins().ireduce(types::I32, hi64);
+                            let txm = b.ins().load(types::I32, fl, regs, ct_off(1));
+                            let fr = b.ins().band_imm(txm, 4);
+                            let h3 = b.ins().band_imm(txm, 3);
+                            let ishi = b.ins().icmp_imm(IntCC::Equal, h3, 2);
+                            let acc_mode = dw & 0x84;
+                            for &(u, a, c) in &s {
+                                let a6 = b.ins().sextend(types::I64, a);
+                                let c6 = b.ins().sextend(types::I64, c);
+                                let p = b.ins().imul(a6, c6);
+                                let p2 = b.ins().ishl_imm(p, 1);
+                                let p = b.ins().select(fr, p2, p);
+                                let p3 = b.ins().sshr_imm(p, 32);
+                                let p = b.ins().select(ishi, p3, p);
+                                let ao = (std::mem::offset_of!(RegisterFile, acc) + 8 * (4 * u as usize + (o[0] & 3) as usize)) as i32;
+                                let r = match acc_mode {
+                                    0x04 => p,
+                                    0x80 => { let old = b.ins().load(types::I64, fl, regs, ao); b.ins().iadd(old, p) }
+                                    _ => { let old = b.ins().load(types::I64, fl, regs, ao); b.ins().isub(old, p) }
+                                };
+                                b.ins().store(fl, r, regs, ao);
+                            }
+                            // pipeline write-back to o3: lo -> first unit, hi -> D1 when dual
+                            for &u in &units {
+                                let v = if dual { if u { hi } else { lo } } else { lo };
+                                if o[3] < 16 { b.ins().store(fl, v, regs, reg_off(if u { U_D1 } else { U_D0 }, o[3])); }
+                                else {
+                                    let uv = b.ins().iconst(types::I32, u as i64);
+                                    let cv = b.ins().iconst(types::I32, o[3] as i64);
+                                    b.ins().call(rdw, &[cpu, uv, cv, v]);
+                                }
+                            }
+                            b.ins().jump(done, &[]);
+                            b.switch_to_block(exit);
+                            b.seal_block(exit);
+                            let atv = b.ins().iconst(types::I32, at as i32 as i64);
+                            let r_err = pack(&mut b, k as u32, atv);
+                            b.ins().return_(&[r_err]);
+                            b.switch_to_block(done);
+                            b.seal_block(done);
                         }
                         Op::AddrMod { sub, dst, a, b: bb } => {
                             let x = src(&mut b, a);

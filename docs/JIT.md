@@ -309,3 +309,15 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   generico; `METAEMU_TMPL_NO_FAST=1` lo disattiva. PCM identico; 0,60× → 0,62×.
 - Misura standard ora: `/tmp/r6.sh METAEMU_HLE=1 METAEMU_TIMELINE=1 ...` e finestra
   790–990 M insn (`/tmp/win.py log 79 99`), riproduzione a regime dopo il keygen.
+
+## 2026-12-15 — template MAC compilato in Cranelift (`Op::TmplMac`)
+- In `jit_build`, un template `Tn` la cui definizione corrente ha la forma MAC
+  (`tdef_mac`) diventa `Op::TmplMac`, specializzato sulla definizione `dw` vista alla
+  compilazione. Guardia a runtime: `tdef_w[n] == dw && tdef_mac[n]`, altrimenti
+  passa da `jit_exec` (percorso generico).
+- Nel codice nativo: scrittura di `tmpl[n]`, letture degli operandi (registri D in
+  linea; DSP RAM con `jit_drd`), lato memoria con `jit_tmem` (pipeline RD +
+  post-modifica, `tmpl_mac_mem`), moltiplicazione 32×32→64 con frac/32H letti da
+  TXMODE, accumulo nell'accumulatore, scrittura del dato letto in `o3` (in linea o
+  `jit_dwr`). `METAEMU_JIT_NO_TMAC=1` lo disattiva.
+- PCM identico; riproduzione a regime 0,62× → 0,65×.
