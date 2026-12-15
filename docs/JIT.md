@@ -357,3 +357,15 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
 - PCM identico; riproduzione a regime 0,71× → 0,75×.
 
 - SWAP: compilate anche le forme con template condizionato e cc=0 (sempre), es. `SWAP PC,D1RtP` e tra registri D. Restano interpretate quelle con TXMASKI (unità TR, sezioni critiche). Velocità invariata (0,75×), PCM identico. `METAEMU_JIT_NO_SWAPAL=1` le esclude.
+
+## 2026-12-15 — tentativi senza guadagno (da non ripetere)
+- `SWAP` con TXMASKI eseguita via `jit_exec` come ultima operazione della trace: 0,75× → 0,76×.
+  Lo stesso per `MOV` da/verso l'unità TR cambia il PCM (lettura dei timer a metà
+  trace): escluso.
+- Chiavi compatte delle trace (`jit_keys`), finestra di concatenamento più ampia
+  (`METAEMU_JIT_CHAIN_WIN` 256/1024), build con `-C target-cpu=native`: nessuna variazione
+  misurabile (0,75–0,76×).
+- Profilo attuale (riproduzione): codice JIT 13%, `jit_try_native` 13%, `fast_run` 10%,
+  interprete (`exec*`, `rd`/`wr`, prologo) ~20%, accessi memoria ~10%, template ~7%.
+  Il prossimo salto richiede il collegamento diretto tra trace nel codice nativo
+  (block chaining alla QEMU), per non tornare in Rust a ogni trace.
