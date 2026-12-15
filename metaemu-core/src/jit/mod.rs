@@ -615,14 +615,80 @@ mod native {
                             let dual = dw & 0x10 != 0;
                             let unit1 = (dw >> 24) & 1 != 0;
                             let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+                            let nodrmod = crate::env_flag!("METAEMU_NO_DRMOD") || crate::env_flag!("METAEMU_JIT_NO_DRAM");
                             let mut rd = |b: &mut FunctionBuilder, u: bool, code: u32| -> Value {
-                                if code < 16 { b.ins().load(types::I32, fl, regs, reg_off(if u { U_D1 } else { U_D0 }, code)) }
-                                else {
+                                if code < 16 { return b.ins().load(types::I32, fl, regs, reg_off(if u { U_D1 } else { U_D0 }, code)); }
+                                if nodrmod {
                                     let uv = b.ins().iconst(types::I32, u as i64);
                                     let cv = b.ins().iconst(types::I32, code as i64);
                                     let call = b.ins().call(rdr, &[cpu, uv, cv]);
-                                    b.inst_results(call)[0]
+                                    return b.inst_results(call)[0];
                                 }
+                                // Inline dsp_ram_addr_h11 (read side) + word load from the
+                                // inline DSP RAM. Wrap past the end of the RAM -> helper read.
+                                let (bk, p, m) = ((code >> 3) & 1, (code >> 2) & 1, code & 3);
+                                let ptr_i = (bk * 4 + p) as usize;
+                                let inc_i = (8 + bk * 4) as usize;
+                                let ro = std::mem::offset_of!(RegisterFile, dsp_ram_regs) + 64 * u as usize;
+                                let a = b.ins().load(types::I32, fl, regs, (ro + 4 * ptr_i) as i32);
+                                if m != 0 {
+                                    let d = if m == 1 { b.ins().iconst(types::I32, 1) } else { b.ins().load(types::I32, fl, regs, (ro + 4 * (inc_i + (m == 3) as usize)) as i32) };
+                                    let n0 = b.ins().iadd(a, d);
+                                    let drs = b.ins().load(types::I32, fl, regs, ct_off(15));
+                                    let ms = if bk == 1 { let t = b.ins().ushr_imm(drs, 16); b.ins().band_imm(t, 0xfff) } else { b.ins().band_imm(drs, 0xfff) };
+                                    let wrap = b.create_block();
+                                    let join = b.create_block();
+                                    b.append_block_param(join, types::I32);
+                                    let big = b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, ms, 2);
+                                    b.ins().brif(big, wrap, &[], join, &[n0.into()]);
+                                    b.switch_to_block(wrap);
+                                    b.seal_block(wrap);
+                                    // p2 = next_power_of_two(ms) = 1 << (32 - clz(ms - 1))
+                                    let m1 = b.ins().iadd_imm(ms, -1);
+                                    let lz = b.ins().clz(m1);
+                                    let c32 = b.ins().iconst(types::I32, 32);
+                                    let sh = b.ins().isub(c32, lz);
+                                    let one = b.ins().iconst(types::I32, 1);
+                                    let p2 = b.ins().ishl(one, sh);
+                                    let p2m = b.ins().iadd_imm(p2, -1);
+                                    let np = b.ins().bnot(p2m);
+                                    let start = b.ins().band(a, np);
+                                    let x = b.ins().isub(n0, start);
+                                    let r0 = b.ins().srem(x, ms);
+                                    let neg = b.ins().icmp_imm(IntCC::SignedLessThan, r0, 0);
+                                    let r1 = b.ins().iadd(r0, ms);
+                                    let r = b.ins().select(neg, r1, r0);
+                                    let n1 = b.ins().iadd(start, r);
+                                    b.ins().jump(join, &[n1.into()]);
+                                    b.switch_to_block(join);
+                                    b.seal_block(join);
+                                    let nv = b.block_params(join)[0];
+                                    b.ins().store(fl, nv, regs, (ro + 4 * ptr_i) as i32);
+                                }
+                                let ad = b.ins().ishl_imm(a, 2);
+                                let ad = b.ins().band_imm(ad, 0xFFFF);
+                                let inl = b.create_block();
+                                let hlp = b.create_block();
+                                let jn = b.create_block();
+                                b.append_block_param(jn, types::I32);
+                                let fits = b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, ad, 0xFFFC);
+                                b.ins().brif(fits, inl, &[], hlp, &[]);
+                                b.switch_to_block(inl);
+                                b.seal_block(inl);
+                                let ad64 = b.ins().uextend(ptr, ad);
+                                let base = b.ins().iadd_imm(regs, (std::mem::offset_of!(RegisterFile, dsp_ram) + 0x1_0000 * u as usize) as i64);
+                                let at_ = b.ins().iadd(base, ad64);
+                                let v = b.ins().load(types::I32, fl, at_, 0);
+                                b.ins().jump(jn, &[v.into()]);
+                                b.switch_to_block(hlp);
+                                b.seal_block(hlp);
+                                let uv = b.ins().iconst(types::I32, u as i64);
+                                let call = b.ins().call(rdr, &[cpu, uv, ad]);
+                                let v2 = b.inst_results(call)[0];
+                                b.ins().jump(jn, &[v2.into()]);
+                                b.switch_to_block(jn);
+                                b.seal_block(jn);
+                                b.block_params(jn)[0]
                             };
                             let mut s = Vec::new();
                             for &u in &units { let a = rd(&mut b, u, o[1]); let c = rd(&mut b, u, o[2]); s.push((u, a, c)); }

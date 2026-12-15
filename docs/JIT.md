@@ -321,3 +321,14 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   TXMODE, accumulo nell'accumulatore, scrittura del dato letto in `o3` (in linea o
   `jit_dwr`). `METAEMU_JIT_NO_TMAC=1` lo disattiva.
 - PCM identico; riproduzione a regime 0,62× → 0,65×.
+
+## 2026-12-15 — DSP RAM in linea nel RegisterFile
+- `RegisterFile::dsp_ram` da `[Vec<u8>; 2]` a `[[u8; 0x1_0000]; 2]`: la RAM sta a un
+  offset fisso dal puntatore ai registri che il codice JIT riceve già.
+- `Op::TmplMac`: la lettura degli operandi in DSP RAM (codici >= 16) è ora in linea:
+  aggiornamento del puntatore (`dsp_ram_regs`, incremento 1 / ARI / BRI, modulo con
+  TXDRSIZE e regione allineata alla potenza di due) e lettura della parola; solo la
+  lettura che scavalca la fine della RAM passa da `jit_drd`. `METAEMU_JIT_NO_DRAM=1`
+  torna all'helper.
+- PCM identico; riproduzione a regime 0,65× → 0,68×.
+- Nota: ogni RegisterFile pesa ora ~128 KB in più (4 thread → ~512 KB nella MetaCpu).

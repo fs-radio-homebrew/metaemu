@@ -184,7 +184,9 @@ pub struct RegisterFile {
     pub acc: [[i64; 4]; 2],
     /// DSP local RAM windows per data unit (separate from GP memory;
     /// addressed by the DSPRAM buffer operands AW/AR/BW/BR + index).
-    pub dsp_ram: [Vec<u8>; 2],
+    /// DSP RAM, 64 KB per unit, inline in the register file so JIT code can
+    /// address it at a fixed offset from the RegisterFile pointer.
+    pub dsp_ram: [[u8; 0x1_0000]; 2],
     /// Per template slot: the definition matches the MAC fast path (see
     /// `MetaCpu::tmpl_mac_fast`).
     pub tdef_mac: [bool; 16],
@@ -194,7 +196,7 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]], tdef_mac: [false; 16], tdef_w: [0; 16] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [[0; 0x1_0000]; 2], tdef_mac: [false; 16], tdef_w: [0; 16] }
     }
 }
 
@@ -464,7 +466,8 @@ extern "C" fn jit_mod(cpu: *mut MetaCpu, unit: u32, old: u32, new: u32) -> u32 {
 /// (pointer update included) and the memory side (read pipeline + post-modify).
 extern "C" fn jit_drd(cpu: *mut MetaCpu, unit1: u32, code: u32) -> u32 {
     let cpu = unsafe { &mut *cpu };
-    cpu.h11_read(unit1 != 0, code)
+    if code < 32 { cpu.h11_read(unit1 != 0, code) }
+    else { dram_rd(&cpu.active_regs_ref().dsp_ram[(unit1 & 1) as usize], code) } // wrapped byte address (>= 0xFFFD)
 }
 extern "C" fn jit_dwr(cpu: *mut MetaCpu, unit1: u32, code: u32, v: u32) -> u32 {
     let cpu = unsafe { &mut *cpu };
