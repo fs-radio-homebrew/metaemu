@@ -138,9 +138,9 @@ skin:
       cx: 267
       cy: 500
       r: 46
-      cw_keycode: 'pageup'
-      ccw_keycode: 'pagedown'
-      press_keycode: 'insert'
+      cw_keycode: '+'
+      ccw_keycode: '-'
+      press_keycode: 'escape'
   leds:
     - id: 'LED'
       address: '0x02000004'

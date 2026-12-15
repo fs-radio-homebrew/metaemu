@@ -916,13 +916,25 @@ impl App {
                     parts.push(format!("LED {}", l.address.to_uppercase()));
                 } else if s.rotary.is_some() {
                     parts.push("ROT".to_string());
+                    // Also show rotary keycodes if present
+                    if let Some(rk) = &s.rotary {
+                        if !rk.cw.is_empty() {
+                            parts.push(format!("CW={}", rk.cw.to_uppercase()));
+                        }
+                        if !rk.ccw.is_empty() {
+                            parts.push(format!("CCW={}", rk.ccw.to_uppercase()));
+                        }
+                        if !rk.press.is_empty() {
+                            parts.push(format!("PRESS={}", rk.press.to_uppercase()));
+                        }
+                    }
                 }
                 if let Some(k) = &s.keycode {
                     parts.push(k.to_uppercase());
                 }
                 if !parts.is_empty() {
                     let info = parts.join(" | ");
-                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &info, Color::RGB(200, 255, 200), 1)?;
+                    draw_text(&mut self.canvas, x + rr.x() + 175, rr.y() + 4, &info, Color::RGB(200, 255, 200), 1)?;
                 }
             }
             row += LINE_H;
