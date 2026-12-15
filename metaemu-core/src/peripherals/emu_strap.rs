@@ -166,6 +166,20 @@ pub fn panel_encoder(enc: usize, steps: i32) {
 fn phase_ab(p: i32) -> (bool, bool) { match p & 3 { 0 => (false, false), 1 => (true, false), 2 => (true, true), _ => (false, true) } }
 /// Advance the encoders by one phase toward their pending steps (one detent
 /// = 4 phases). Called by the CPU every ENC_PHASE_INSNS instructions.
+/// Time-based encoder clock: one quadrature phase every METAEMU_ENC_PHASE_US
+/// µs of emulated time (default 10 ms, i.e. 40 ms per detent). It used to be
+/// every ENC_PHASE_INSNS instructions, which stalled the encoder while the
+/// emulated CPU idled (few instructions per second): keys and detents then
+/// arrived out of order (a select before the scroll).
+pub fn panel_tick_at(now_us: u64) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PERIOD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let p = *PERIOD.get_or_init(|| std::env::var("METAEMU_ENC_PHASE_US").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000));
+    let n = NEXT.load(Ordering::Relaxed);
+    if now_us < n { return; }
+    NEXT.store(now_us + p, Ordering::Relaxed);
+    panel_tick();
+}
 pub fn panel_tick() {
     for e in 0..2 {
         let pend = ENC_PENDING[e].load(Ordering::Relaxed);

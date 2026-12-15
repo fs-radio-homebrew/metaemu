@@ -268,3 +268,20 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   - senza `UModDi3/MulDi3`: a 8 s emulati ancora al 100%, nessun audio.
 - Quindi per ora restano attivi DspGain, Bn*, UModDi3/MulDi3: toglierli richiede di
   trovare gli errori di emulazione che l'HLE nasconde.
+
+## 2026-12-15 — HLE: verifica e vero motivo dei fallimenti
+- Correzione: il filtro `METAEMU_HLE_KINDS` escludeva anche gli slot ROM di divisione;
+  i fallimenti "senza DspGain" erano dovuti a quello. `DspGain` non viene mai chiamato
+  nella riproduzione 0037 (0 chiamate a 400 M insn).
+- `METAEMU_HLE_VERIFY=1 METAEMU_HLE_VERIFY_KINDS=Bn,UModDi3,MulDi3` (nuovo filtro):
+  il codice reale dà **gli stessi risultati** dell'HLE (0 differenze su ~690 k chiamate
+  verificate in 150 M insn). L'emulazione del bignum e dell'aritmetica a 64 bit è corretta.
+- Senza HLE il firmware si comporta diversamente per **tempistica**, non per errori:
+  - l'encoder avanzava di una fase ogni 1 M istruzioni: con la CPU emulata in idle una
+    rotazione impiegava secondi emulati e la "select" arrivava prima dello scorrimento
+    (menu sbagliato: "Network settings"). Ora l'encoder è a tempo emulato
+    (`panel_tick_at`, `METAEMU_ENC_PHASE_US`, default 10 ms/fase). È anche la causa dei
+    tasti che "non rispondono" nella UI quando la CPU è scarica.
+  - senza HLE, dopo "USB playback" la lista dei file compare dopo ~37 s emulati
+    (stesso ordine di grandezza dello stallo di ~38 s già visto): da capire.
+- Default invariato (HLE attivo tranne udelay) finché il ritardo non è chiarito.

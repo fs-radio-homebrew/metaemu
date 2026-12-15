@@ -413,7 +413,7 @@ impl MetaCpu {
             if !sig.iter().enumerate().all(|(i, &w)| self.memory.read32(pc + 4 * i as u32).ok() == Some(w)) { return None; }
             k
         };
-        if let Some(ks) = std::env::var("METAEMU_HLE_KINDS").ok() { let nm = format!("{:?}", kind); if !ks.split(',').any(|k| nm.starts_with(k)) { return None; } }
+        if let (None, Some(ks)) = (rom, std::env::var("METAEMU_HLE_KINDS").ok()) { let nm = format!("{:?}", kind); if !ks.split(',').any(|k| nm.starts_with(k)) { return None; } }
         let r = &self.threads[t].regs;
         // ABI: D1Ar1 = D1.3, D0Ar2 = D0.3, D1Ar3 = D1.2, D0Ar4 = D0.2.
         let args = [r.d1[3], r.d0[3], r.d1[2], r.d0[2]];
@@ -429,7 +429,7 @@ impl MetaCpu {
         }
         let (ret, sp) = (r.d1[4], r.a0[0]);
         let out = self.hle_eval(kind, args)?;
-        if verify {
+        if verify && std::env::var("METAEMU_HLE_VERIFY_KINDS").map_or(true, |ks| { let nm = format!("{:?}", kind); ks.split(',').any(|k| nm.starts_with(k)) }) {
             self.hle.checks.push(Check { kind, thread: t as u8, ret, sp, d0: out.d0, d1: out.d1, writes: out.writes, args });
             return None;
         }

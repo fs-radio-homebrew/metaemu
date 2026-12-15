@@ -1119,7 +1119,7 @@ impl MetaCpu {
     fn step_prologue(&mut self) {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
         if self.instruction_count & 0x3FF == 0 { self.memory.poll_masters(); }
-        if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
+        if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); }
         if let Some(p) = self.pinned {
             self.active_thread = p;
         } else {
@@ -1245,7 +1245,6 @@ impl MetaCpu {
                 return self.step_body();
             }
             let (insn, tpl) = (e.1, e.2);
-            if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
             if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
             if !self.itc_deferred.is_empty() && self.instruction_count % 64 == 0 { self.itc_flush_deferred()?; }
             if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
@@ -1509,9 +1508,8 @@ impl MetaCpu {
         let (a, b) = (ic0, ic0 + n as u64 - 1);
         let crossed = |m: u64| if m.is_power_of_two() { (a ^ b) >= m && (a & !(m - 1)) != (b & !(m - 1)) } else { b / m != a / m };
         if crossed(0x400) { self.memory.poll_masters(); }
-        if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); }
+        if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); }
         if crossed(self.irq_batch) { self.tick_irq_sources(); self.deliver_irqs(); }
-        if crossed(crate::peripherals::ENC_PHASE_INSNS) { crate::peripherals::panel_tick(); }
         if crossed(4096) && !self.itc_pending.is_empty() { let _ = self.itc_retry_pending(); }
         if crossed(64) && !self.itc_deferred.is_empty() { let _ = self.itc_flush_deferred(); }
         if crossed(2048) { let _ = self.cdmcu_poll(); }
@@ -1750,7 +1748,6 @@ impl MetaCpu {
                     C[6].load(std::sync::atomic::Ordering::Relaxed));
             }
         }
-        if self.instruction_count % crate::peripherals::ENC_PHASE_INSNS == 0 { crate::peripherals::panel_tick(); }
         if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
         if !self.itc_deferred.is_empty() && self.instruction_count % 64 == 0 { self.itc_flush_deferred()?; }
         if self.instruction_count % 2048 == 0 { self.cdmcu_poll()?; }
