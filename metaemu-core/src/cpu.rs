@@ -65,6 +65,23 @@ pub(crate) fn cyc_note(key: &'static str, insns: u64, cycles: u64, ic: u64) {
 #[inline]
 fn jit_idx(pc: u32) -> usize { (((pc >> 2) ^ (pc >> 14)) & 0xFFFF) as usize }
 
+
+/// DSP RAM word access (64 KB per unit, byte-addressed, wraps): fast path for
+/// an in-range aligned-or-not word, byte loop only at the wrap point.
+#[inline]
+fn dram_rd(ram: &[u8], a: u32) -> u32 {
+    let n = ram.len();
+    let a = a as usize % n.max(1);
+    if a + 4 <= n { u32::from_le_bytes([ram[a], ram[a + 1], ram[a + 2], ram[a + 3]]) }
+    else { (0..4usize).fold(0, |v, k| v | (ram[(a + k) % n] as u32) << (8 * k)) }
+}
+#[inline]
+fn dram_wr(ram: &mut [u8], a: u32, v: u32) {
+    let n = ram.len();
+    let a = a as usize % n.max(1);
+    if a + 4 <= n { ram[a..a + 4].copy_from_slice(&v.to_le_bytes()); }
+    else { for k in 0..4usize { ram[(a + k) % n] = (v >> (8 * k)) as u8; } }
+}
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -428,7 +445,8 @@ extern "C" fn jit_mod(cpu: *mut MetaCpu, unit: u32, old: u32, new: u32) -> u32 {
 extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
     let cpu = unsafe { &mut *cpu };
     let tp: &'static Template = unsafe { &*tp };
-    match cpu.exec(w, pc, tp) {
+    let res = if tp.enc == Enc::Dtemplate && tmpl_h11() { cpu.exec_tmpl_h11(w, tp) } else { cpu.exec(w, pc, tp) };
+    match res {
         Ok(Flow::Next) => 1,
         Ok(Flow::Jump(t)) => { cpu.jit_redirect = Some(t); 2 }
         Ok(Flow::Stop(e)) => { cpu.jit_err = Some(e); 0 }
@@ -2865,16 +2883,13 @@ impl MetaCpu {
     fn dsp_ram_read(&mut self, unit1: bool, code: u32) -> u32 {
         let a = self.dsp_ram_addr(unit1, code, false);
         let ram = &self.active_regs().dsp_ram[unit1 as usize];
-        let mut v = 0u32;
-        for k in 0..4u32 { v |= (ram[(a.wrapping_add(k) as usize) % ram.len()] as u32) << (8 * k); }
-        v
+        dram_rd(ram, a)
     }
 
     fn dsp_ram_write(&mut self, unit1: bool, code: u32, val: u32) {
         let a = self.dsp_ram_addr(unit1, code, true);
         let ram = &mut self.active_regs().dsp_ram[unit1 as usize];
-        let len = ram.len();
-        for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % len] = (val >> (8 * k)) as u8; }
+        dram_wr(ram, a, val);
     }
 
     /// DSP register-file read by dsp_regtab number: 0..15 = RAM pointer
@@ -3190,11 +3205,11 @@ impl MetaCpu {
         if (16..20).contains(&code) && env_on!("METAEMU_TMPL_ACC16") {
             return self.active_regs_ref().acc[unit1 as usize][(code - 16) as usize] as u32;
         }
-        if code < 16 { return self.rd(if unit1 { U_D1 } else { U_D0 }, code).unwrap_or(0); }
+        if code < 16 { let r = self.active_regs_ref(); return if unit1 { r.d1[code as usize] } else { r.d0[code as usize] }; }
         let a = self.dsp_ram_addr_h11(unit1, code, false);
         let ram = &self.active_regs().dsp_ram[unit1 as usize];
         let n = ram.len();
-        (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % n] as u32) << (8 * k))
+        dram_rd(ram, a)
     }
     fn h11_write(&mut self, unit1: bool, code: u32, val: u32) {
         if (16..20).contains(&code) && env_on!("METAEMU_TMPL_ACC16") {
@@ -3204,7 +3219,7 @@ impl MetaCpu {
         let a = self.dsp_ram_addr_h11(unit1, code, true);
         let ram = &mut self.active_regs().dsp_ram[unit1 as usize];
         let n = ram.len();
-        for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % n] = (val >> (8 * k)) as u8; }
+        dram_wr(ram, a, val);
     }
     /// H11: `D Tn o0,o1,o2[,o3]` executes the template recorded by the last
     /// DaOpPaMe definition of Tn (tc-metag.c parse_dtemplate: operands are
@@ -3221,6 +3236,21 @@ impl MetaCpu {
             if trace_tmpl() { eprintln!("[H11] T{:X} executed without definition", n); }
             return Ok(Flow::Next);
         };
+        if crate::env_flag!("METAEMU_TMPL_DEF_STATS") && self.instruction_count >= 650_000_000 {
+            static H: std::sync::Mutex<Option<(HashMap<(u32, u32, u32), u64>, u64)>> = std::sync::Mutex::new(None);
+            let mut g = H.lock().unwrap();
+            let (h, cnt) = g.get_or_insert_with(|| (HashMap::new(), 0));
+            *h.entry((dw, w & 0x0f00_0000, (w >> 4) & 0xFFFFF)).or_insert(0) += 1; *cnt += 1;
+            if *cnt % 5_000_000 == 0 {
+                let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, *k)).collect();
+                v.sort_unstable_by(|a, b| b.cmp(a));
+                eprintln!("\n[TDEF] {} template execs, {} distinct", cnt, v.len());
+                for (n, (d, f, ops)) in v.iter().take(14) {
+                    let o = [(ops >> 15) & 31, (ops >> 10) & 31, (ops >> 5) & 31, ops & 31];
+                    eprintln!("[TDEF] {:6.2}% def={:08x} {} dual={} u1={} load={} dspram={} daop_only={} pm={:x} o={:?} major={}", *n as f64 * 100.0 / *cnt as f64, d, dtp.name, d & 0x10 != 0, (d >> 24) & 1, (d >> 13) & 1, (d >> 17) & 3 == 3, f >> 24 == 3, (d >> 14) & 0x1f, o, dtp.opc >> 28);
+                }
+            }
+        }
         let dual = dw & 0x10 != 0;
         let unit1 = (dw >> 24) & 1 != 0;
         let load = (dw >> 13) & 1 != 0;
@@ -3257,8 +3287,8 @@ impl MetaCpu {
                     let a = self.dsp_ram_addr_h11(u, code, !load);
                     let ram = &mut self.active_regs().dsp_ram[u as usize];
                     let nn = ram.len();
-                    if load { memval[u as usize] = (0..4u32).fold(0, |v, k| v | (ram[(a.wrapping_add(k) as usize) % nn] as u32) << (8 * k)); }
-                    else { for k in 0..4u32 { ram[(a.wrapping_add(k) as usize) % nn] = (xv[u as usize] >> (8 * k)) as u8; } }
+                    if load { memval[u as usize] = dram_rd(ram, a); }
+                    else { dram_wr(ram, a, xv[u as usize]); }
                 } }
             } else {
                 let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
@@ -3367,7 +3397,7 @@ impl MetaCpu {
                     let a = self.dsp_ram_addr_h11(u, code, true);
                     let ram = &mut self.active_regs().dsp_ram[u as usize];
                     let nn = ram.len();
-                    for kk in 0..4u32 { ram[(a.wrapping_add(kk) as usize) % nn] = (v >> (8 * kk)) as u8; }
+                    dram_wr(ram, a, v);
                 } else {
                     let slot = if store_desc { 1 - k as u32 } else { k as u32 };
                     self.st32(sa.wrapping_add(4 * slot), v).map_err(anyhow::Error::msg)?;

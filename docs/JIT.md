@@ -232,3 +232,18 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
 - Ridurre ancora i costi per chiamata non sposta la velocità: per il tempo reale
   servirebbe compilare i template DSP (specializzando sulla definizione `tdef`
   corrente, con guardia a runtime).
+
+## 2026-12-15 — template DSP: misura e micro-ottimizzazioni
+- `METAEMU_TMPL_DEF_STATS=1` (dopo 650 M): 66 definizioni distinte; l'~80% delle
+  esecuzioni è `MUL` duale con caricamento dalla pipeline di lettura (RD), un operando
+  nei registri D (8/9), uno nella DSP RAM (codici 18/26) e accumulo nell'accumulatore
+  (definizioni `60a16392`, `60a92392`, `31346312`, `30342112`, ...): è il MAC del filtro
+  di sintesi MP3.
+- Accessi alla DSP RAM a parola (`dram_rd`/`dram_wr`, niente modulo per byte), lettura
+  diretta dei registri D in `h11_read`, `jit_exec` chiama `exec_tmpl_h11` direttamente:
+  riproduzione 0,59× → 0,60×. PCM identico.
+- Build con LTO fat + codegen-units=1: nessun guadagno (0,59×).
+- Conclusione: il costo è il volume di MAC del filtro di sintesi eseguito istruzione
+  per istruzione. Le strade con margine reale: (a) HLE nativo del kernel di sintesi
+  (come `DspGain`), validato sul PCM identico; (b) compilare i template MUL/MAC in
+  Cranelift specializzando sulla definizione.
