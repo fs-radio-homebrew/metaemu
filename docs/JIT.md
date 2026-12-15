@@ -215,3 +215,20 @@ tempo simulato e l'elenco `[HLE]`.
 - Riproduzione dopo il keygen: interpretato ~13%; PC caldi non compilabili nel decoder
   (`0xB008F8E8`, `0xB03B2DF8`) e collisione dell'indice diretto a 16 bit della cache
   trace tra `0xB008F848` e `0xB040F848`.
+
+## 2026-12-15 — fase di riproduzione: dove va il tempo
+Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo il keygen).
+- Base 0,55× → ADD/SUB unità indirizzi native (`AddrMod` + helper `jit_mod` per il wrap
+  modulo, forme condizionate dell'unità A) 0,58× → trace prese per riferimento invece
+  che copiate 0,59× → self-loop nativi (`METAEMU_JIT_LOOP_BUDGET`, default 256 insn)
+  0,59×. Il PCM resta identico.
+- `METAEMU_JIT_TOP=1` (+`_DIS`): trace più chiamate dopo 650 M. In cima ci sono cicli
+  di 2–4 istruzioni: `0xB008F618..1C` (TXL2 di due template DSP `T1`, 16% delle
+  chiamate), `0x8000542C..38` (memset ROM con BR, 14%), `0xB008F51C` (T0/T1).
+- Profilo `perf` della sola riproduzione: `exec_tmpl_h11` 16% + `dsp_ram_addr_h11`,
+  `h11_read`, `h11_write` ~8%: l'esecuzione dei **template DSP** (interpretati dentro
+  le trace via `jit_exec`) è ora il costo principale; il resto è distribuito
+  (`jit_try_native`/`fast_run` ~22%, accessi memoria/registri ~15%).
+- Ridurre ancora i costi per chiamata non sposta la velocità: per il tempo reale
+  servirebbe compilare i template DSP (specializzando sulla definizione `tdef`
+  corrente, con guardia a runtime).

@@ -1356,14 +1356,13 @@ impl MetaCpu {
         }
         // Fast check by reference (a Trace is ~200 bytes).
         let hit = matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch);
-        let tr = match if hit { self.jit_traces[ici] } else { self.jit_traces[ici] } {
-            Some(tr) if hit => tr,
+        if !hit { match self.jit_traces[ici] {
             Some(mut tr) if tr.pc == pc && tr.epoch == epoch && {
                 // Page written since compile: still valid if the code words
                 // are unchanged (data next to code).
                 let ws = &self.jit_words[ici];
                 ws.iter().enumerate().all(|(k, &w)| self.memory.read32(pc.wrapping_add(4 * k as u32)).ok() == Some(w))
-            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_stats.3 += 1; tr }
+            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_stats.3 += 1; }
             _ => {
                 let h = &mut self.jit_hot[ici];
                 *h = h.saturating_add(1);
@@ -1375,9 +1374,40 @@ impl MetaCpu {
                 } else {
                     self.jit_fail[ici] = (pc, gen, epoch); why(1);
                 }
-                self.jit_traces[ici]?
+                self.jit_traces[ici]?;
             }
-        };
+        } }
+        // The entry stays in place for the rest of this call (nothing below
+        // rebuilds or evicts traces), so borrow it instead of copying ~200 B.
+        let trp: *const crate::jit::Trace = self.jit_traces[ici].as_ref()?;
+        let tr = unsafe { &*trp };
+        if crate::env_flag!("METAEMU_JIT_TOP") && self.instruction_count >= 650_000_000 {
+            static H: std::sync::Mutex<Option<(HashMap<u32, (u64, u32)>, u64)>> = std::sync::Mutex::new(None);
+            let mut g = H.lock().unwrap();
+            let (h, cnt) = g.get_or_insert_with(|| (HashMap::new(), 0));
+            let e = h.entry(pc).or_insert((0, tr.n)); e.0 += 1; *cnt += 1;
+            if *cnt % 20_000_000 == 0 {
+                let mut v: Vec<_> = h.iter().map(|(p, (k, n))| (*k, *p, *n)).collect();
+                v.sort_unstable_by(|a, b| b.cmp(a));
+                let tot: u64 = v.iter().map(|x| x.0).sum();
+                eprintln!("\n[JITTOP] {} calls, {} traces", tot, v.len());
+                for (k, p, n) in v.iter().take(20) {
+                    let last = self.memory.read32(p.wrapping_add(4 * (n - 1))).unwrap_or(0);
+                    eprintln!("[JITTOP] {:08x} n={:2} calls={:9} ({:.1}%) last={:08x}", p, n, k, *k as f64 * 100.0 / tot as f64, last);
+                    if crate::env_flag!("METAEMU_JIT_TOP_DIS") {
+                        let r = &self.threads[t].regs;
+                        eprintln!("[JITTOP]    txl1 {:08x}..{:08x} cnt {} txl2 {:08x}..{:08x} cnt {}", r.ct[5], r.ct[6], r.ct[7], r.ct[8], r.ct[9], r.ct[10]);
+                        for i in 0..(*n + 2) {
+                            let a = p.wrapping_add(4 * i);
+                            let w = self.memory.read32(a).unwrap_or(0);
+                            let tp = self.decode.get(w);
+                            let cov = tp.map_or(false, |tp| crate::jit::decode(w, a, tp).is_some());
+                            eprintln!("[JITTOP]    {:08x}: {:08x} {:<10} {:?}/{:?} cond={} cov={}", a, w, tp.map_or("?", |t| t.name), tp.map(|t| t.enc), tp.map(|t| t.ty), tp.map_or(false, |t| t.cond), cov);
+                        }
+                    }
+                }
+            }
+        }
         let n = tr.n;
         // A trace may overrun the scheduler slice by up to n-1 instructions
         // (METAEMU_JIT_STRICT_SLICE=1: never).
@@ -1392,6 +1422,15 @@ impl MetaCpu {
             if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { why(3); return None; }
         }
         let me = self as *mut MetaCpu as *mut u8;
+        let tn = n;
+        // Self-loops (the trace ends by branching / TXL-looping back to its own
+        // start) iterate here without the per-step prologue, up to a budget of
+        // instructions (IRQ latency of the same order as METAEMU_IRQ_BATCH /
+        // the chain window); `pending_cycles` gets the whole run.
+        static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let budget = *BUDGET.get_or_init(|| std::env::var("METAEMU_JIT_LOOP_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(256));
+        let (mut total, mut acc_cyc) = (0u64, 0u64);
+        loop {
         #[cfg(feature = "jit")]
         let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me) };
         #[cfg(not(feature = "jit"))]
@@ -1405,7 +1444,7 @@ impl MetaCpu {
         let redirected = self.jit_redirect.take();
         if redirected.is_some() || self.jit_pending_err.is_some() { self.jit_chain_stop = true; }
         if let Some(t) = redirected { next = t; }
-        if k == 0 { why(4); return None; } // first op not executed natively
+        if k == 0 { if total > 0 { break; } why(4); return None; } // first op not executed natively
         // Fallthrough past the last instruction: TXL2 (inner) then TXL1 loop-back.
         if redirected.is_none() && k == n && next == end {
             let r = &mut self.threads[t].regs;
@@ -1435,7 +1474,16 @@ impl MetaCpu {
         if crossed(4096) && !self.itc_pending.is_empty() { let _ = self.itc_retry_pending(); }
         if crossed(64) && !self.itc_deferred.is_empty() { let _ = self.itc_flush_deferred(); }
         if crossed(2048) { let _ = self.cdmcu_poll(); }
-        Some(n)
+        total += n as u64;
+        acc_cyc += cyc as u64;
+        let again = redirected.is_none() && self.jit_pending_err.is_none() && n == tn && next == pc
+            && total + tn as u64 <= budget && self.slice_left > 0 && self.hw_lock.is_none()
+            && !crate::peripherals::soft_reset_pending() && self.threads.iter().all(|th| th.regs.tr[2] == 0);
+        if !again { break; }
+        self.slice_left -= 1;
+        }
+        self.pending_cycles = acc_cyc.min(u32::MAX as u64) as u32;
+        Some(total as u32)
     }
 
     /// Collect the covered straight-line run at `pc` and compile it.
