@@ -636,7 +636,7 @@ impl MetaCpu {
             jit_words: vec![Vec::new(); 1 << 16],
             jit_hot_min: std::env::var("METAEMU_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or(1000),
             keys_until: std::env::var("METAEMU_KEYS").ok().and_then(|v| v.split(',').filter_map(|e| e.split(':').next()?.parse::<u64>().ok()).max()).unwrap_or(0),
-            keys_on: std::env::var_os("METAEMU_KEYS").is_some(),
+            keys_on: std::env::var_os("METAEMU_KEYS").is_some() || std::env::var_os("METAEMU_KEYS_US").is_some(),
             icache: vec![(1, 0, None, 0, 0); 1 << 16],
             icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
             irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
@@ -1169,7 +1169,30 @@ impl MetaCpu {
         // the AUX ADC channel `ch` reads `val` (0..1023, decimal); val -1 =
         // release (back to the idle level). ch 11/12 = panel ladder ch1/ch2
         // index `val`; ch 100/101 = `val` detents on encoder 0/1.
-        if self.keys_on {
+        // METAEMU_KEYS_US=us:ch:val[,...]: same events at an emulated time
+        // (µs) instead of an instruction count, so the schedule survives any
+        // change of instruction counts (JIT, HLE on/off) and needs no JIT gate.
+        if self.keys_on && std::env::var_os("METAEMU_KEYS_US").is_some() {
+            static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
+            let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS_US").ok().map(|v| v.split(',').filter_map(|e| {
+                let p: Vec<&str> = e.split(':').collect();
+                Some((p.first()?.parse().ok()?, p.get(1)?.parse().ok()?, p.get(2)?.parse().ok()?))
+            }).collect::<Vec<_>>()).map(|mut v| { v.sort_by_key(|e: &(u64, usize, i32)| e.0); v }).unwrap_or_default());
+            static KI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let mut ki = KI.load(std::sync::atomic::Ordering::Relaxed);
+            if ki < ks.len() {
+                let now = self.emulated_us();
+                while ki < ks.len() && ks[ki].0 <= now {
+                    let (n, ch, v) = ks[ki];
+                    if ch >= 100 { crate::peripherals::panel_encoder(ch - 100, v); }
+                    else if ch >= 10 { crate::peripherals::panel_ladder(ch - 10, if v < 0 { None } else { Some(v) }); }
+                    else { crate::peripherals::set_adc_key(ch, if v < 0 { None } else { Some(v as u16) }); }
+                    eprintln!("[KEYS] t={} us (insn {}) ADC ch{} = {}", n, self.instruction_count, ch, v);
+                    ki += 1;
+                }
+                KI.store(ki, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else if self.keys_on {
             static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
             let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();

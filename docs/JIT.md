@@ -247,3 +247,24 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   per istruzione. Le strade con margine reale: (a) HLE nativo del kernel di sintesi
   (come `DspGain`), validato sul PCM identico; (b) compilare i template MUL/MAC in
   Cranelift specializzando sulla definizione.
+
+## 2026-12-15 — tentativo di togliere l'HLE
+- `hle_fast_ok`: senza scansione HLE (`METAEMU_NO_HLE`) il percorso veloce/JIT era
+  sempre spento (bitmap vuota): corretto.
+- Gli slot ROM di divisione (`0x8000226C..78`) restano sempre nativi: dietro non c'è
+  codice nella ROM clean-room (sono funzionalità ROM, non una scorciatoia).
+- `METAEMU_KEYS_US=us:ch:val,...`: tasti a tempo emulato (µs) invece che a numero di
+  istruzioni; nessun blocco del JIT durante il boot. Script di prova `/tmp/r3.sh`
+  (stessa sequenza a 3,05–3,77 s). Nuovo riferimento WAV `/tmp/ref2.wav` (26,16 s in
+  1 G insn; volume diverso dai vecchi riferimenti a istruzioni).
+- `METAEMU_HLE_KINDS=Bn,UModDi3,...` limita l'HLE ai tipi elencati. Esito (1 G insn):
+  - senza `Udelay`: riproduzione regolare → **udelay non è più sostituito** (default;
+    `METAEMU_HLE_UDELAY=1` lo ripristina);
+  - senza `DspGain`: nessun PCM, sistema in idle → il kernel DSP reale del guadagno non
+    gira correttamente nel modello H11;
+  - senza `Bn*`: il keygen finisce molto prima (≈10 s) e la riproduzione non parte,
+    anche con l'interprete puro (`METAEMU_NO_JIT_NATIVE`) e con i tasti dopo il keygen
+    → il codice bignum reale non viene emulato correttamente (non è un errore del JIT);
+  - senza `UModDi3/MulDi3`: a 8 s emulati ancora al 100%, nessun audio.
+- Quindi per ora restano attivi DspGain, Bn*, UModDi3/MulDi3: toglierli richiede di
+  trovare gli errori di emulazione che l'HLE nasconde.

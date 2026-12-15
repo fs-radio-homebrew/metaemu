@@ -201,7 +201,7 @@ impl MetaCpu {
             // udelay(us), us = D1Ar1. Time is charged as core cycles so the
             // next tick advances every TXTIMER by `us` microseconds.
             Kind::Udelay => {
-                if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE") { return None; }
+                if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE") || !env_on!("METAEMU_HLE_UDELAY") { return None; }
                 if env_on!("METAEMU_TRACE_UDELAY") { eprintln!("\n[UDELAY] us={} ret={:08x}", a[0], self.threads[self.active_thread as usize].regs.d1[4]); }
                 Out { d0: None, d1: None, writes: vec![], cycles: (a[0] + 1).saturating_mul(self.cpu_mhz) }
             }
@@ -380,24 +380,28 @@ impl MetaCpu {
     /// ROM slot at this PC (used by the block runner).
     #[inline]
     pub(super) fn hle_fast_ok(&self, pc: u32) -> bool {
+        if !hle_on() { return true; }
         if self.instruction_count >= self.hle.next_scan && !env_on!("METAEMU_NO_BN_HLE") && !env_on!("METAEMU_NO_HLE") { return false; }
         let pb = ((pc >> 2) & 0xFFFF) as usize;
         match self.hle.pc_bits.get(pb >> 6) { Some(w) => w >> (pb & 63) & 1 == 0, None => false }
     }
 
-    pub(super) fn hle_step(&mut self, t: usize, pc: u32) -> Option<StopReason> {
+        pub(super) fn hle_step(&mut self, t: usize, pc: u32) -> Option<StopReason> {
         let verify = env_on!("METAEMU_HLE_VERIFY");
         if verify && !self.hle.checks.is_empty() { self.hle_verify_return(t, pc); }
-        if env_on!("METAEMU_NO_HLE") { return None; }
-        if self.instruction_count >= self.hle.next_scan && !env_on!("METAEMU_NO_BN_HLE") {
+        // ROM division slots stay native even with HLE off: the clean-room
+        // ROM has no code behind them (they are ROM functionality, not an
+        // optional shortcut).
+        let rom = if (pc >> 16) == 0x8000 { ROM_SLOTS.iter().find(|e| e.0 == pc) } else { None };
+        if !hle_on() && rom.is_none() { return None; }
+        if hle_on() && self.instruction_count >= self.hle.next_scan && !env_on!("METAEMU_NO_BN_HLE") {
             // Frequent rescans while the boot chain is still loading code,
             // rare ones afterwards (a scan costs a few milliseconds).
             self.hle.next_scan = self.instruction_count + if self.hle.scans < 10 { SCAN_INTERVAL } else { 10 * SCAN_INTERVAL };
             self.hle_scan();
         }
         let pb = ((pc >> 2) & 0xFFFF) as usize;
-        if self.hle.pc_bits.get(pb >> 6).map_or(false, |w| w >> (pb & 63) & 1 == 0) { return None; }
-        let rom = if (pc >> 16) == 0x8000 { ROM_SLOTS.iter().find(|e| e.0 == pc) } else { None };
+        if rom.is_none() && self.hle.pc_bits.get(pb >> 6).map_or(false, |w| w >> (pb & 63) & 1 == 0) { return None; }
         let kind = if let Some(&(_, k)) = rom {
             if env_on!("METAEMU_NO_DIV_HLE") { return None; }
             k
@@ -409,6 +413,7 @@ impl MetaCpu {
             if !sig.iter().enumerate().all(|(i, &w)| self.memory.read32(pc + 4 * i as u32).ok() == Some(w)) { return None; }
             k
         };
+        if let Some(ks) = std::env::var("METAEMU_HLE_KINDS").ok() { let nm = format!("{:?}", kind); if !ks.split(',').any(|k| nm.starts_with(k)) { return None; } }
         let r = &self.threads[t].regs;
         // ABI: D1Ar1 = D1.3, D0Ar2 = D0.3, D1Ar3 = D1.2, D0Ar4 = D0.2.
         let args = [r.d1[3], r.d0[3], r.d1[2], r.d0[2]];
@@ -476,4 +481,13 @@ impl MetaCpu {
         }
         Some(s)
     }
+}
+
+/// HLE of firmware routines (METAEMU_NO_HLE=1 turns it off). With the JIT
+/// the goal is to drop it, but on 0037 playback still needs DspGain and the
+/// bignum/64-bit routines (the real code does not run correctly yet, see
+/// docs/JIT.md); udelay is no longer replaced (METAEMU_HLE_UDELAY=1 restores it).
+pub(crate) fn hle_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("METAEMU_NO_HLE").is_none())
 }
