@@ -332,3 +332,11 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   torna all'helper.
 - PCM identico; riproduzione a regime 0,65× → 0,68×.
 - Nota: ogni RegisterFile pesa ora ~128 KB in più (4 thread → ~512 KB nella MetaCpu).
+
+## 2026-12-15 — pipeline di lettura RD a dimensione fissa, lato memoria del MAC in linea
+- `rd_fifo`: da `RefCell<VecDeque>` a `RdCell` (`UnsafeCell<RdFifo>`, anello fisso da 64
+  coppie, layout `repr(C)`); se si riempie scarta la coppia più vecchia (avviso unico).
+- `Op::TmplMac`: lato memoria in linea: caricamento 4/8 byte con `jit_ld` (se
+  l'indirizzo non è RAM semplice si torna a `jit_tmem`), pop/push dell'anello RD,
+  post-modifica della base (`jit_mod` solo per il wrap modulo).
+- PCM identico; riproduzione a regime 0,68× → 0,70×.
