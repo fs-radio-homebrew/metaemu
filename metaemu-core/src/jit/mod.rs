@@ -264,7 +264,8 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             Some(Op::Jump { base, off: (w >> 3) & 0xffff, call: tp.name == "CALL", ret: pc.wrapping_add(4) })
         }
         Enc::Swap => {
-            if tp.cond { return None; }
+            // Conditional template with cc = 0 (always) is the common encoding.
+            if tp.cond && ((w >> 1) & 0xf != 0 || crate::env_flag!("METAEMU_JIT_NO_SWAPAL")) { return None; }
             let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
             let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
             let a = if su == 0xA { None } else if plain_reg(su, sn) { Some((su, sn)) } else { return None };

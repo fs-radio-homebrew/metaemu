@@ -1371,12 +1371,13 @@ impl MetaCpu {
                             h.clear();
                         }
                     }
-                    if crate::env_flag!("METAEMU_JIT_MISS_DETAIL") && matches!(tp.enc, Enc::MovU2U | Enc::Alu | Enc::GetSet) && tp.ty == InsnType::Gp {
+                    if crate::env_flag!("METAEMU_JIT_MISS_DETAIL") && matches!(tp.enc, Enc::MovU2U | Enc::Alu | Enc::GetSet | Enc::Swap) && tp.ty == InsnType::Gp {
                         static D: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
                         let mut g = D.lock().unwrap();
                         let h = g.get_or_insert_with(HashMap::new);
                         let covered = crate::jit::decode(insn, pc, tp).is_some();
                         let key = match tp.enc {
+                            Enc::Swap => format!("Swap du={} dn={} su={} sn={} cond={} w={:08x} cov={}", (insn >> 5) & 0xf, (insn >> 14) & 31, (insn >> 10) & 0xf, (insn >> 19) & 31, tp.cond, insn, covered),
                             Enc::MovU2U => format!("MovU2U du={} dn={} su={} sn={} cond={} cov={}", (insn >> 5) & 0xf, (insn >> 14) & 31, (insn >> 10) & 0xf, (insn >> 19) & 31, tp.cond, covered),
                             Enc::Alu => format!("Alu {} major={} imm={} cond={} setf={} o2r={} tcond={} cov={}", tp.name, tp.opc >> 28, (insn >> 25) & 1, (insn >> 26) & 1, (insn >> 27) & 1, insn & 1, tp.cond, covered),
                             _ => format!("GetSet {} ru={} rn={} bu={} bn={} cov={}", tp.name, (insn >> 1) & 0xf, (insn >> 19) & 31, (insn >> 5) & 3, (insn >> 14) & 31, covered),

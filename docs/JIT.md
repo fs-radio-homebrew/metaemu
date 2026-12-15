@@ -355,3 +355,5 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   - `MULD`/`MUL` (32 bit bassi) e `MULW` (16×16) in forma registro (`METAEMU_JIT_NO_MUL`);
   - `MOV PC,Rx` (ritorno via D1RtP) come salto a registro (`METAEMU_JIT_NO_MOVPC`).
 - PCM identico; riproduzione a regime 0,71× → 0,75×.
+
+- SWAP: compilate anche le forme con template condizionato e cc=0 (sempre), es. `SWAP PC,D1RtP` e tra registri D. Restano interpretate quelle con TXMASKI (unità TR, sezioni critiche). Velocità invariata (0,75×), PCM identico. `METAEMU_JIT_NO_SWAPAL=1` le esclude.
