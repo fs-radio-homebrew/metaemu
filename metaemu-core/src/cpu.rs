@@ -1637,6 +1637,7 @@ impl MetaCpu {
         let (mut cycles, mut cycles_t) = (0u32, 0u32);
         let mut prefix = [0u16; 33];
         let mut taken = [0u16; 33];
+        let mut tail_exec = false;
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
             if crate::env_flag!("METAEMU_JIT_BUILD_DBG") && k == 0 {
@@ -1662,13 +1663,19 @@ impl MetaCpu {
                     }
                 None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
                     && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
+                // Control-register moves/swaps (TXMASKI critical sections, TR/CT
+                // reads): executed through jit_exec as the LAST op of the trace,
+                // so anything they change (masks, triggers) is seen by the next
+                // prologue exactly as after an interpreted instruction.
+                None if !crate::env_flag!("METAEMU_JIT_NO_TAILEXEC") && k > 0
+                    && (tp.enc == Enc::Swap && ((w >> 10) & 0xf == 7 || (w >> 5) & 0xf == 7)) && (w >> 10) & 0xf != 5 && (w >> 5) & 0xf != 5 => { tail_exec = true; crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize } }
                 None => break,
             };
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
             let c = self.insn_cycles(tp, w, false);
             // Calls, register jumps and SWAP with the PC always redirect: end.
-            let ends = match op {
+            let ends = tail_exec || match op {
                 crate::jit::Op::Call { .. } | crate::jit::Op::Jump { .. } => true,
                 crate::jit::Op::Swap { a, b, .. } => a.is_none() || b.is_none(),
                 _ => false,
