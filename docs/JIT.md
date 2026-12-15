@@ -299,3 +299,13 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   identico a quello con HLE.
 - Default: **HLE spento**; `METAEMU_HLE=1` lo riattiva (`METAEMU_HLE_UDELAY=1` per
   udelay). Gli slot ROM di divisione restano sempre nativi.
+
+## 2026-12-15 — percorso veloce MAC dei template, regressione KEYS_US
+- Regressione: il controllo `METAEMU_KEYS_US` leggeva la variabile d'ambiente a ogni
+  passo (prologo) → riproduzione da 0,60× a 0,43×. Ora è in cache (`env_on!`).
+- `tmpl_mac_fast`: percorso dedicato per la forma dominante dei template (MUL con
+  accumulo + caricamento dalla pipeline RD da buffer indirizzato da registri), scelto
+  alla definizione (`tdef_mac`), stesse operazioni nello stesso ordine del percorso
+  generico; `METAEMU_TMPL_NO_FAST=1` lo disattiva. PCM identico; 0,60× → 0,62×.
+- Misura standard ora: `/tmp/r6.sh METAEMU_HLE=1 METAEMU_TIMELINE=1 ...` e finestra
+  790–990 M insn (`/tmp/win.py log 79 99`), riproduzione a regime dopo il keygen.

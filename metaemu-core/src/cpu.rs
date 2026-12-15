@@ -82,6 +82,19 @@ fn dram_wr(ram: &mut [u8], a: u32, v: u32) {
     if a + 4 <= n { ram[a..a + 4].copy_from_slice(&v.to_le_bytes()); }
     else { for k in 0..4usize { ram[(a + k) % n] = (v >> (8 * k)) as u8; } }
 }
+/// Template definition handled by `tmpl_mac_fast`: MUL (major 6) writing an
+/// accumulator (DSP_ARGS_ACC dest + bits 0x84), a load through the read
+/// pipeline from a register-addressed buffer (not DSP RAM), with no option
+/// that changes the generic path (H11 defaults only).
+fn tmpl_mac_shape(dw: u32, dtp: &Template) -> bool {
+    if env_on!("METAEMU_TMPL_NO_FAST") || env_on!("METAEMU_TMPL_NORD") || env_on!("METAEMU_TMPL_SWAPDIR")
+        || env_on!("METAEMU_TMPL_NOSWAP") || env_on!("METAEMU_TMPL_NOSWAPLD") || env_on!("METAEMU_TMPL_NOHI")
+        || env_on!("METAEMU_TMPL_NOFRAC") || env_on!("METAEMU_TMPL_ACC16") || env_on!("METAEMU_NO_DRMOD")
+        || trace_tmpl() || std::env::var("METAEMU_TMPL_IDX").map(|v| v == "pre").unwrap_or(false) { return false; }
+    let dacc = dtp.args & 0x10 != 0 && (dw & 0x84) != 0;
+    dtp.opc >> 28 == 6 && dacc && (dw >> 13) & 1 != 0 && (dw >> 17) & 3 != 3
+}
+
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -172,11 +185,14 @@ pub struct RegisterFile {
     /// DSP local RAM windows per data unit (separate from GP memory;
     /// addressed by the DSPRAM buffer operands AW/AR/BW/BR + index).
     pub dsp_ram: [Vec<u8>; 2],
+    /// Per template slot: the definition matches the MAC fast path (see
+    /// `MetaCpu::tmpl_mac_fast`).
+    pub tdef_mac: [bool; 16],
 }
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [vec![0; 0x1_0000], vec![0; 0x1_0000]], tdef_mac: [false; 16] }
     }
 }
 
@@ -1172,7 +1188,7 @@ impl MetaCpu {
         // METAEMU_KEYS_US=us:ch:val[,...]: same events at an emulated time
         // (µs) instead of an instruction count, so the schedule survives any
         // change of instruction counts (JIT, HLE on/off) and needs no JIT gate.
-        if self.keys_on && std::env::var_os("METAEMU_KEYS_US").is_some() {
+        if self.keys_on && env_on!("METAEMU_KEYS_US") {
             static KS: std::sync::OnceLock<Vec<(u64, usize, i32)>> = std::sync::OnceLock::new();
             let ks = KS.get_or_init(|| std::env::var("METAEMU_KEYS_US").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
@@ -3006,6 +3022,7 @@ impl MetaCpu {
         if tmpl_h11() {
             let n = ((w >> 9) & 0xf) as usize;
             self.active_regs().tdef[n] = Some((w, tp));
+            self.active_regs().tdef_mac[n] = tmpl_mac_shape(w, tp);
             return Ok(Flow::Next);
         }
         if tp.args & 0x08 != 0 && (w >> 6) & 5 == 5 { bail!("XACC template form not implemented"); }
@@ -3247,11 +3264,72 @@ impl MetaCpu {
     /// ALU: o0 <- o1 op o2 (DACC defs: accumulator part o0&3). Memory: the
     /// definition's address (base/offset/post-inc, or DSPRAM pointer) with
     /// data register o3 (store reads o3 before the ALU, load writes after).
+    /// Fast path of exec_tmpl_h11 for its dominant shape on 0037 (MP3
+    /// synthesis MAC, ~80% of template executions): MUL into the accumulator,
+    /// load through the read pipeline from a register-addressed buffer, no
+    /// DSP-RAM memory side, default H11 options. Same operations in the same
+    /// order as the generic path (operand reads, pipeline pop/push, post
+    /// modify, MAC, pipeline write-back); METAEMU_TMPL_NO_FAST disables it.
+    fn tmpl_mac_fast(&mut self, _w: u32, _n: usize, dw: u32, o: [u32; 4]) -> Result<Flow> {
+        let dual = dw & 0x10 != 0;
+        let unit1 = (dw >> 24) & 1 != 0;
+        let units_buf = [if dual { false } else { unit1 }, true];
+        let units: &[bool] = if dual { &units_buf[..] } else { &units_buf[..1] };
+        let (mut s1, mut s2) = ([0u32; 2], [0u32; 2]);
+        for &u in units { s1[u as usize] = self.h11_read(u, o[1]); s2[u as usize] = self.h11_read(u, o[2]); }
+        let step: u32 = if dual { 8 } else { 4 };
+        let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
+        let base_no = (dw >> 19) & 0xf;
+        let (base, off_no) = {
+            let r = self.active_regs_ref();
+            let a = if au == U_A1 { &r.a1 } else { &r.a0 };
+            (a[base_no as usize], (dw >> 14) & 0xf)
+        };
+        let desc = dual && unit1;
+        let (addr, post): (u32, Option<(u32, i32)>) = if (dw >> 18) & 1 != 0 {
+            (base, match (dw >> 14) & 3 { 1 => Some((base_no, step as i32)), 3 => Some((base_no, -(step as i32))), _ => None })
+        } else {
+            let r = self.active_regs_ref();
+            let off = if au == U_A1 { r.a1[off_no as usize] } else { r.a0[off_no as usize] };
+            (base, Some((base_no, off as i32)))
+        };
+        let mut memval = [0u32; 2];
+        {
+            let (mut lo, mut hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+            if desc { std::mem::swap(&mut lo, &mut hi); }
+            if dual { memval[0] = lo; memval[1] = hi; } else { memval[units[0] as usize] = lo; }
+            let lo2 = self.ld32(addr).map_err(anyhow::Error::msg)?;
+            let hi2 = if dual { self.ld32(addr.wrapping_add(4)).map_err(anyhow::Error::msg)? } else { 0 };
+            self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
+        }
+        if let Some((no, d)) = post {
+            let v = self.rd(au, no).unwrap_or(0);
+            let nv = if no == base_no { self.modwrap(au, v, v.wrapping_add(d as u32)) } else { v.wrapping_add(d as u32) };
+            let _ = self.wr(au, no, nv);
+        }
+        let txmode = self.active_regs_ref().ct[1];
+        let hi32 = txmode & 3 == 2;
+        let frac = txmode & 4 != 0;
+        let acc_mode = dw & 0x84;
+        for &u in units {
+            let mut p = (s1[u as usize] as i32 as i64) * (s2[u as usize] as i32 as i64);
+            if frac { p = p.wrapping_shl(1); }
+            if hi32 { p >>= 32; }
+            let acc = &mut self.active_regs().acc[u as usize][(o[0] & 3) as usize];
+            *acc = match acc_mode { 0x04 => p, 0x80 => acc.wrapping_add(p), _ => acc.wrapping_sub(p) };
+        }
+        for &u in units { self.h11_write(u, o[3], memval[u as usize]); }
+        Ok(Flow::Next)
+    }
+
     fn exec_tmpl_h11(&mut self, w: u32, tp: &'static Template) -> Result<Flow> {
         let n = (tp.opc & 0xf) as usize;
         let o = [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31];
         self.active_regs().tmpl[n] = o;
         let daop_only = (w >> 24) & 0xf == 0x3;
+        if self.active_regs_ref().tdef_mac[n] && !daop_only {
+            if let Some((dw, _)) = self.active_regs_ref().tdef[n] { return self.tmpl_mac_fast(w, n, dw, o); }
+        }
         let Some((dw, dtp)) = self.active_regs_ref().tdef[n] else {
             if trace_tmpl() { eprintln!("[H11] T{:X} executed without definition", n); }
             return Ok(Flow::Next);
