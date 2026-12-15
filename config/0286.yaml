@@ -116,6 +116,8 @@ skin:
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
       panel: ladder:2:0
+      #same function!?
+      #panel: ladder:1:5
   rotary_buttons:
     - label: standby-volume
       cx: 133
