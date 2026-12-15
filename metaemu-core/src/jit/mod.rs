@@ -692,18 +692,109 @@ mod native {
                             };
                             let mut s = Vec::new();
                             for &u in &units { let a = rd(&mut b, u, o[1]); let c = rd(&mut b, u, o[2]); s.push((u, a, c)); }
-                            let dwv = b.ins().iconst(types::I32, dw as i32 as i64);
+                            // Memory side in line: loads first (no side effects; a
+                            // non-plain address falls back to jit_tmem), then pipeline
+                            // pop/push and the base post-modify.
+                            let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
+                            let base_no = (dw >> 19) & 0xf;
+                            let step: i64 = if dual { 8 } else { 4 };
+                            let desc = dual && unit1;
+                            let base = b.ins().load(types::I32, fl, regs, reg_off(au, base_no));
+                            let post: Option<(u32, Option<Value>, i64)> = if (dw >> 18) & 1 != 0 {
+                                match (dw >> 14) & 3 { 1 => Some((base_no, None, step)), 3 => Some((base_no, None, -step)), _ => None }
+                            } else {
+                                let off_no = (dw >> 14) & 0xf;
+                                let off = b.ins().load(types::I32, fl, regs, reg_off(au, off_no));
+                                Some((base_no, Some(off), 0))
+                            };
                             let sp = b.ins().stack_addr(ptr, slot, 0);
+                            let sp4 = b.ins().iadd_imm(sp, 4);
+                            let szv = b.ins().iconst(types::I32, if dual { 8 } else { 4 });
+                            let call = b.ins().call(rld, &[cpu, sp, sp4, base, szv]);
+                            let lok = b.inst_results(call)[0];
+                            let mjoin = b.create_block();
+                            b.append_block_param(mjoin, types::I32);
+                            b.append_block_param(mjoin, types::I32);
+                            let mfast = b.create_block();
+                            let mslow = b.create_block();
+                            b.ins().brif(lok, mfast, &[], mslow, &[]);
+                            // slow: generic memory side
+                            b.switch_to_block(mslow);
+                            b.seal_block(mslow);
+                            let dwv = b.ins().iconst(types::I32, dw as i32 as i64);
                             let call = b.ins().call(rtm, &[cpu, dwv, sp]);
                             let mok = b.inst_results(call)[0];
-                            let cont = b.create_block();
-                            b.ins().brif(mok, cont, &[], exit, &[]);
-                            b.switch_to_block(cont);
-                            b.seal_block(cont);
+                            let mcont = b.create_block();
+                            b.ins().brif(mok, mcont, &[], exit, &[]);
+                            b.switch_to_block(mcont);
+                            b.seal_block(mcont);
                             let mv = b.ins().stack_load(ptr, types::I64, slot, 0);
-                            let lo = b.ins().ireduce(types::I32, mv);
-                            let hi64 = b.ins().ushr_imm(mv, 32);
-                            let hi = b.ins().ireduce(types::I32, hi64);
+                            let l0 = b.ins().ireduce(types::I32, mv);
+                            let h64 = b.ins().ushr_imm(mv, 32);
+                            let h0 = b.ins().ireduce(types::I32, h64);
+                            b.ins().jump(mjoin, &[l0.into(), h0.into()]);
+                            // fast
+                            b.switch_to_block(mfast);
+                            b.seal_block(mfast);
+                            let lo2 = b.ins().stack_load(ptr, types::I32, slot, 0);
+                            let hi2 = if dual { b.ins().stack_load(ptr, types::I32, slot, 4) } else { b.ins().iconst(types::I32, 0) };
+                            let fo = std::mem::offset_of!(RegisterFile, rd_fifo);
+                            let ho = fo + std::mem::offset_of!(crate::cpu::RdFifo, head);
+                            let lo_ = fo + std::mem::offset_of!(crate::cpu::RdFifo, len);
+                            let bo = fo + std::mem::offset_of!(crate::cpu::RdFifo, buf);
+                            let cap = crate::cpu::RD_CAP as i64;
+                            let head = b.ins().load(types::I32, fl, regs, ho as i32);
+                            let len = b.ins().load(types::I32, fl, regs, lo_ as i32);
+                            // pop (0,0 when empty)
+                            let ne = b.ins().icmp_imm(IntCC::NotEqual, len, 0);
+                            let h8 = b.ins().ishl_imm(head, 3);
+                            let h8p = b.ins().uextend(ptr, h8);
+                            let ea = b.ins().iadd(regs, h8p);
+                            let plo = b.ins().load(types::I32, fl, ea, bo as i32);
+                            let phi = b.ins().load(types::I32, fl, ea, bo as i32 + 4);
+                            let z = b.ins().iconst(types::I32, 0);
+                            let plo = b.ins().select(ne, plo, z);
+                            let phi = b.ins().select(ne, phi, z);
+                            let h1 = b.ins().iadd_imm(head, 1);
+                            let h1 = b.ins().band_imm(h1, cap - 1);
+                            let head2 = b.ins().select(ne, h1, head);
+                            let l1 = b.ins().iadd_imm(len, -1);
+                            let len2 = b.ins().select(ne, l1, len);
+                            // push (len2 < cap always after a pop or when len < cap; if full
+                            // and nothing popped, drop the oldest like push_back)
+                            let full = b.ins().icmp_imm(IntCC::Equal, len2, cap);
+                            let h2 = b.ins().iadd_imm(head2, 1);
+                            let h2 = b.ins().band_imm(h2, cap - 1);
+                            let head3 = b.ins().select(full, h2, head2);
+                            let l2 = b.ins().iadd_imm(len2, -1);
+                            let len3 = b.ins().select(full, l2, len2);
+                            let ti = b.ins().iadd(head3, len3);
+                            let ti = b.ins().band_imm(ti, cap - 1);
+                            let t8 = b.ins().ishl_imm(ti, 3);
+                            let t8p = b.ins().uextend(ptr, t8);
+                            let eb = b.ins().iadd(regs, t8p);
+                            b.ins().store(fl, lo2, eb, bo as i32);
+                            b.ins().store(fl, hi2, eb, bo as i32 + 4);
+                            let len4 = b.ins().iadd_imm(len3, 1);
+                            b.ins().store(fl, head3, regs, ho as i32);
+                            b.ins().store(fl, len4, regs, lo_ as i32);
+                            // post-modify the base (modulo wrap via jit_mod when it is the base)
+                            if let Some((no, offv, imm)) = post {
+                                let v = b.ins().load(types::I32, fl, regs, reg_off(au, no));
+                                let nv = match offv { Some(o_) => b.ins().iadd(v, o_), None => b.ins().iadd_imm(v, imm) };
+                                let nv = if no == base_no {
+                                    let uv = b.ins().iconst(types::I32, au as i64);
+                                    let call = b.ins().call(rmd, &[cpu, uv, v, nv]);
+                                    b.inst_results(call)[0]
+                                } else { nv };
+                                b.ins().store(fl, nv, regs, reg_off(au, no));
+                            }
+                            let (fl0, fh0) = if desc { (phi, plo) } else { (plo, phi) };
+                            b.ins().jump(mjoin, &[fl0.into(), fh0.into()]);
+                            b.switch_to_block(mjoin);
+                            b.seal_block(mjoin);
+                            let lo = b.block_params(mjoin)[0];
+                            let hi = b.block_params(mjoin)[1];
                             let txm = b.ins().load(types::I32, fl, regs, ct_off(1));
                             let fr = b.ins().band_imm(txm, 4);
                             let h3 = b.ins().band_imm(txm, 3);

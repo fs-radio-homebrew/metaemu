@@ -72,10 +72,16 @@ skin:
     - button_id: Preset
       keycode: 'f1'
       shape: { cx: 449, cy: 372, r: 22 }
-      panel: "ladder:2:2"
+      #panel: "ladder:2:2"
+      panel: "ladder:1:3"
     - button_id: Menu
       keycode: 'm'
       shape: { cx: 350, cy: 372, r: 22 }
+      panel: "ladder:1:4"
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
     - button_id: Info
       keycode: 'i'
       shape: { x: 310, y: 284, w: 90, h: 20 }
@@ -106,24 +112,25 @@ skin:
     - button_id: stop
       keycode: 'f9'
       shape: { x: 670, y: 284, w: 90, h: 20 }
-    - button_id: mode
+    - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
+      panel: ladder:2:0
   rotary_buttons:
     - label: standby-volume
       cx: 133
       cy: 376
       r: 52
-      cw_keycode: 'pageup'
-      ccw_keycode: 'pagedown'
-      press_keycode: 'insert'
-      panel_encoder: 1
+      cw_keycode: '+'
+      ccw_keycode: '-'
+      press_keycode: 'escape'
+      panel_encoder: 0
     - label: scroll+select-snooze
       cx: 665
       cy: 376
       r: 52
-      cw_keycode: 'pageup'
-      ccw_keycode: 'pagedown'
+      cw_keycode: 'pagedown'
+      ccw_keycode: 'pageup'
       press_keycode: 'insert'
       panel_press: 'ladder:1:1'
-      panel_encoder: 0
+      panel_encoder: 1

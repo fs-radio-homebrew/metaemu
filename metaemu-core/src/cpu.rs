@@ -95,6 +95,45 @@ fn tmpl_mac_shape(dw: u32, dtp: &Template) -> bool {
     dtp.opc >> 28 == 6 && dacc && (dw >> 13) & 1 != 0 && (dw >> 17) & 3 != 3
 }
 
+/// DSP read pipeline (RD) of a thread: fixed ring of (lo, hi) pairs at a
+/// fixed layout so JIT code can pop/push it in line. Capacity 64; a push on a
+/// full ring drops the oldest entry (warned once).
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct RdFifo { pub head: u32, pub len: u32, pub buf: [[u32; 2]; RD_CAP] }
+pub const RD_CAP: usize = 64;
+impl Default for RdFifo { fn default() -> Self { Self { head: 0, len: 0, buf: [[0; 2]; RD_CAP] } } }
+/// Interior mutability as the former RefCell (register reads pop through
+/// `&self`); repr(transparent) keeps RdFifo's layout at the field offset.
+#[repr(transparent)]
+#[derive(Default)]
+pub struct RdCell(std::cell::UnsafeCell<RdFifo>);
+impl Clone for RdCell { fn clone(&self) -> Self { RdCell(std::cell::UnsafeCell::new(self.borrow().clone())) } }
+impl std::fmt::Debug for RdCell { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.borrow().fmt(f) } }
+impl RdCell {
+    // Single-threaded emulator state; no reference is held across calls.
+    #[inline] #[allow(clippy::mut_from_ref)] pub fn borrow_mut(&self) -> &mut RdFifo { unsafe { &mut *self.0.get() } }
+    #[inline] pub fn borrow(&self) -> &RdFifo { unsafe { &*self.0.get() } }
+}
+impl RdFifo {
+    #[inline] pub fn len(&self) -> usize { self.len as usize }
+    #[inline] pub fn pop_front(&mut self) -> Option<(u32, u32)> {
+        if self.len == 0 { return None; }
+        let e = self.buf[self.head as usize];
+        self.head = (self.head + 1) % RD_CAP as u32; self.len -= 1;
+        Some((e[0], e[1]))
+    }
+    #[inline] pub fn push_back(&mut self, (lo, hi): (u32, u32)) {
+        if self.len as usize == RD_CAP {
+            static W: std::sync::Once = std::sync::Once::new();
+            W.call_once(|| eprintln!("[RD] read pipeline overflow ({} entries): oldest dropped", RD_CAP));
+            self.head = (self.head + 1) % RD_CAP as u32; self.len -= 1;
+        }
+        let i = (self.head + self.len) as usize % RD_CAP;
+        self.buf[i] = [lo, hi]; self.len += 1;
+    }
+}
+
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -163,7 +202,7 @@ pub struct RegisterFile {
     /// Read pipeline: `GETx RA,[addr]` (unit RD as destination) issues a load
     /// whose (lo, hi) result is queued; each read of RD pops the oldest one
     /// (e.g. `SETB [D1.5++],RD`, 0x80010488 in the stage3 LZO copy loop).
-    pub rd_fifo: std::cell::RefCell<std::collections::VecDeque<(u32, u32)>>,
+    pub rd_fifo: RdCell,
     /// DSP template definitions T0..TF: four 5-bit register codes each
     /// (bits 19/14/9/4 of the D insn; codes >15 select DSPRAM buffer
     /// operands per binutils metag_dsp_tmpl_regtab). Execution of the
@@ -196,7 +235,7 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: Default::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [[0; 0x1_0000]; 2], tdef_mac: [false; 16], tdef_w: [0; 16] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: RdCell::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [[0; 0x1_0000]; 2], tdef_mac: [false; 16], tdef_w: [0; 16] }
     }
 }
 
@@ -3945,7 +3984,7 @@ impl MetaCpu {
         let src_off = self.rd(src_unit, src_off_no).unwrap_or(0);
         let dst_base = self.rd(dst_unit, dst_base_no).unwrap_or(0);
         let dst_off = self.rd(dst_unit, dst_off_no).unwrap_or(0);
-        let (lo, hi) = self.active_regs_ref().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+        let (lo, hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
         if let Err(e) = self.st(dst_base.wrapping_add(dst_off), size, lo, hi) { bail!("{}", e) }
         let src_addr = src_base.wrapping_add(src_off);
         let (lo2, hi2) = match self.ld(src_addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
@@ -3978,7 +4017,7 @@ impl MetaCpu {
             let (dst_addr, src_addr) = if env_on!("METAEMU_XFR_PRE") {
                 (dst_base.wrapping_add(dst_off), src_base.wrapping_add(src_off))
             } else { (dst_base, src_base) };
-            let (lo, hi) = self.active_regs_ref().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
+            let (lo, hi) = self.active_regs().rd_fifo.borrow_mut().pop_front().unwrap_or((0, 0));
             if let Err(e) = self.st(dst_addr, size, lo, hi) { bail!("{}", e) }
             let (lo2, hi2) = match self.ld(src_addr, size) { Ok(v) => v, Err(e) => bail!("{}", e) };
             self.active_regs().rd_fifo.borrow_mut().push_back((lo2, hi2));
