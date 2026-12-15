@@ -342,3 +342,16 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
 - PCM identico; riproduzione a regime 0,68× → 0,70×.
 
 - Correzione: la DSP RAM in linea (128 KB per thread) faceva traboccare lo stack da 1 MB del thread principale su Windows (metaemu-ui). Ora è un `Box` allocato direttamente sull'heap (`new_dsp_ram`); il JIT legge il puntatore dal campo. Verificato con `ulimit -s 512`; riproduzione 0,71×.
+
+## 2026-12-15 — più istruzioni native nel decoder
+- Caricamenti in linea dalle due finestre RAM principali (DDR `0xB0000000` e core
+  memory `0xE0000000`, `Memory::ram_windows`, aggiornate al cambio di `code_epoch`);
+  il resto passa da `jit_ld`. `METAEMU_JIT_NO_RAMLD=1` le disattiva. 0,69× → 0,71×.
+- Copertura nuova (statistiche `METAEMU_JIT_MISS_DETAIL` in riproduzione):
+  - ALU con bit 26 ma template non condizionato (formato con immediato a 8 bit /
+    unità di destinazione, eseguito sempre, anche con setf), anche per l'unità A;
+    corretto il codice di condizione delle forme A-unit (0 se il template non è
+    condizionato);
+  - `MULD`/`MUL` (32 bit bassi) e `MULW` (16×16) in forma registro (`METAEMU_JIT_NO_MUL`);
+  - `MOV PC,Rx` (ritorno via D1RtP) come salto a registro (`METAEMU_JIT_NO_MOVPC`).
+- PCM identico; riproduzione a regime 0,71× → 0,75×.

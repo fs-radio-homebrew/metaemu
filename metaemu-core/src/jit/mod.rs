@@ -97,23 +97,36 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
     let (dn, s1n, s2n) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
     match tp.enc {
         Enc::Alu => {
-            if tp.args & 1 != 0 || tp.cond != cond { return None; }
+            // tp.cond: condition checked by exec (cc in bits 4..1). Bit 26 set
+            // without tp.cond: the 8-bit-immediate / unit-select operand format,
+            // executed unconditionally.
+            if tp.args & 1 != 0 || (tp.cond && !cond) { return None; }
             let major = tp.opc >> 28;
+            if major == 6 && !cond && !imm && !tp.cond && tp.ty == InsnType::Gp && !crate::env_flag!("METAEMU_JIT_NO_MUL") {
+                // MULD/MUL: low 32 bits; MULW: 16x16 unsigned (exec_alu).
+                let kind = if tp.name.starts_with("MULW") { 7 } else if tp.name.starts_with("MUL") { 6 } else { return None };
+                if (w >> 27) & 1 != 0 { return None; }
+                let b = reg_b(w, base, s2n)?;
+                if !plain_reg(base, dn) || !plain_reg(base, s1n) { return None; }
+                if let Src::Reg(u, n) = b { if !plain_reg(u, n) { return None; } }
+                return Some(Op::Alu { major: kind, dst: (base, dn), a: Src::Reg(base, s1n), b, setf: false, dual: None, cc: 0 });
+            }
             if cond && major != 8 {
                 // Conditional GP ALU (ADDNE, SUBEQ...): cc in bits 4..1, 8-bit
                 // immediate (bits 13..6) or register form with dest unit in bits 8..5.
                 if major > 4 || crate::env_flag!("METAEMU_JIT_NO_CALU") { return None; }
                 let setf = (w >> 27) & 1 != 0;
-                if setf { return None; }
-                let cc = (w >> 1) & 0xf;
+                let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
+                if setf && cc != 0 { return None; }
                 let a = Src::Reg(base, s1n);
                 let (du, b) = if imm {
-                    if (w >> 5) & 1 != 0 { return None; } // ca: dest unit overlaps cc
-                    (base, Src::Imm((w >> 6) & 0xff))
+                    let ca = (w >> 5) & 1 != 0;
+                    if ca && tp.cond { return None; } // ca: dest unit overlaps cc
+                    (if ca { (w >> 1) & 0xf } else { base }, Src::Imm((w >> 6) & 0xff))
                 } else { ((w >> 5) & 0xf, reg_b(w, base, s2n)?) };
                 if !plain_reg(du, dn) || !plain_reg(base, s1n) { return None; }
                 if let Src::Reg(u, n) = b { if !plain_reg(u, n) { return None; } }
-                return Some(Op::Alu { major, dst: (du, dn), a, b, setf: false, dual: None, cc });
+                return Some(Op::Alu { major, dst: (du, dn), a, b, setf, dual: None, cc });
             }
             if major == 8 {
                 // Address-unit ADD/SUB (incl. MOV/MOVT): exec_alu applies the
@@ -122,9 +135,16 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
                 let abase = if (w >> 24) & 1 != 0 { U_A1 } else { U_A0 };
                 let sub = (w >> 27) & 1 != 0;
                 if (w >> 26) & 1 != 0 {
-                    // Conditional form (cc in bits 4..1): no modulo wrap in exec_alu.
-                    if imm || crate::env_flag!("METAEMU_JIT_NO_ACOND") { return None; }
-                    let cc = (w >> 1) & 0xf;
+                    // Conditional form (cc in bits 4..1 when tp.cond): no modulo wrap.
+                    if crate::env_flag!("METAEMU_JIT_NO_ACOND") { return None; }
+                    let cc = if tp.cond { (w >> 1) & 0xf } else { 0 };
+                    if imm {
+                        let ca = (w >> 5) & 1 != 0;
+                        if ca && tp.cond { return None; }
+                        let du = if ca { (w >> 1) & 0xf } else { abase };
+                        if !plain_reg(du, dn) || !plain_reg(abase, s1n) { return None; }
+                        return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (du, dn), a: Src::Reg(abase, s1n), b: Src::Imm((w >> 6) & 0xff), setf: false, dual: None, cc });
+                    }
                     let du = (w >> 5) & 0xf;
                     let a = Src::Reg(abase, s1n);
                     let b = if w & 1 != 0 {
@@ -280,6 +300,10 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             if is_kick { return None; }
             let (du, dn) = ((w >> 5) & 0xf, (w >> 14) & 31);
             let (su, sn) = ((w >> 10) & 0xf, (w >> 19) & 31);
+            if du == 5 && dn == 0 && cc == 0 && plain_reg(su, sn) && !crate::env_flag!("METAEMU_JIT_NO_MOVPC") {
+                // MOV PC,Rx (e.g. return through D1RtP): register jump, ends the trace.
+                return Some(Op::Jump { base: (su, sn), off: 0, call: false, ret: pc.wrapping_add(4) });
+            }
             if !plain_reg(du, dn) || !plain_reg(su, sn) { return None; }
             Some(Op::Mov { dst: (du, dn), src: (su, sn), cc })
         }
@@ -519,7 +543,10 @@ mod native {
                                 let r2 = match major { 0 => b.ins().iadd(x2, y2), 1 => b.ins().isub(x2, y2), 2 => b.ins().band(x2, y2), 3 => b.ins().bor(x2, y2), _ => b.ins().bxor(x2, y2) };
                                 b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
                             }
-                            let r = match major { 0 => b.ins().iadd(x, y), 1 => b.ins().isub(x, y), 2 => b.ins().band(x, y), 3 => b.ins().bor(x, y), _ => b.ins().bxor(x, y) };
+                            let r = match major { 0 => b.ins().iadd(x, y), 1 => b.ins().isub(x, y), 2 => b.ins().band(x, y), 3 => b.ins().bor(x, y),
+                                6 => b.ins().imul(x, y),
+                                7 => { let xm = b.ins().band_imm(x, 0xffff); let ym = b.ins().band_imm(y, 0xffff); b.ins().imul(xm, ym) }
+                                _ => b.ins().bxor(x, y) };
                             if setf {
                                 match major {
                                     0 => {
