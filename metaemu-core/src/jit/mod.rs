@@ -676,7 +676,8 @@ mod native {
                                 b.switch_to_block(inl);
                                 b.seal_block(inl);
                                 let ad64 = b.ins().uextend(ptr, ad);
-                                let base = b.ins().iadd_imm(regs, (std::mem::offset_of!(RegisterFile, dsp_ram) + 0x1_0000 * u as usize) as i64);
+                                let bp = b.ins().load(ptr, fl, regs, std::mem::offset_of!(RegisterFile, dsp_ram) as i32);
+                                let base = b.ins().iadd_imm(bp, 0x1_0000 * u as i64);
                                 let at_ = b.ins().iadd(base, ad64);
                                 let v = b.ins().load(types::I32, fl, at_, 0);
                                 b.ins().jump(jn, &[v.into()]);

@@ -134,6 +134,13 @@ impl RdFifo {
     }
 }
 
+/// Zeroed DSP RAM allocated directly on the heap (no 128 KB stack temporary).
+fn new_dsp_ram() -> Box<[[u8; 0x1_0000]; 2]> {
+    let b = vec![0u8; 0x2_0000].into_boxed_slice();
+    // SAFETY: same size and alignment (u8) as [[u8; 0x10000]; 2].
+    unsafe { Box::from_raw(Box::into_raw(b) as *mut [[u8; 0x1_0000]; 2]) }
+}
+
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -223,9 +230,10 @@ pub struct RegisterFile {
     pub acc: [[i64; 4]; 2],
     /// DSP local RAM windows per data unit (separate from GP memory;
     /// addressed by the DSPRAM buffer operands AW/AR/BW/BR + index).
-    /// DSP RAM, 64 KB per unit, inline in the register file so JIT code can
-    /// address it at a fixed offset from the RegisterFile pointer.
-    pub dsp_ram: [[u8; 0x1_0000]; 2],
+    /// DSP RAM, 64 KB per unit, on the heap (a 128 KB inline array per thread
+    /// overflowed the 1 MB Windows main-thread stack). JIT code loads this Box
+    /// pointer from its fixed field offset.
+    pub dsp_ram: Box<[[u8; 0x1_0000]; 2]>,
     /// Per template slot: the definition matches the MAC fast path (see
     /// `MetaCpu::tmpl_mac_fast`).
     pub tdef_mac: [bool; 16],
@@ -235,7 +243,7 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: RdCell::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: [[0; 0x1_0000]; 2], tdef_mac: [false; 16], tdef_w: [0; 16] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: RdCell::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: new_dsp_ram(), tdef_mac: [false; 16], tdef_w: [0; 16] }
     }
 }
 

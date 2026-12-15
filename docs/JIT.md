@@ -340,3 +340,5 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   l'indirizzo non è RAM semplice si torna a `jit_tmem`), pop/push dell'anello RD,
   post-modifica della base (`jit_mod` solo per il wrap modulo).
 - PCM identico; riproduzione a regime 0,68× → 0,70×.
+
+- Correzione: la DSP RAM in linea (128 KB per thread) faceva traboccare lo stack da 1 MB del thread principale su Windows (metaemu-ui). Ora è un `Box` allocato direttamente sull'heap (`new_dsp_ram`); il JIT legge il puntatore dal campo. Verificato con `ulimit -s 512`; riproduzione 0,71×.
