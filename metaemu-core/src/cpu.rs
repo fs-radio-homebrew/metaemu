@@ -1533,7 +1533,8 @@ impl MetaCpu {
         // The entry stays in place for the rest of this call (nothing below
         // rebuilds or evicts traces), so borrow it instead of copying ~200 B.
         let trp: *const crate::jit::Trace = self.jit_traces[ici].as_ref()?;
-        let tr = unsafe { &*trp };
+        let mut tr = unsafe { &*trp };
+        let mut pc = pc;
         if crate::env_flag!("METAEMU_JIT_TOP") && self.instruction_count >= 650_000_000 {
             static H: std::sync::Mutex<Option<(HashMap<u32, (u64, u32)>, u64)>> = std::sync::Mutex::new(None);
             let mut g = H.lock().unwrap();
@@ -1565,8 +1566,8 @@ impl MetaCpu {
         // A trace may overrun the scheduler slice by up to n-1 instructions
         // (METAEMU_JIT_STRICT_SLICE=1: never).
         if self.slice_left < n - 1 && crate::env_flag!("METAEMU_JIT_STRICT_SLICE") { why(5); return None; }
-        let end = pc.wrapping_add(4 * n);
-        let last = end.wrapping_sub(4);
+        let mut end = pc.wrapping_add(4 * n);
+        let mut last = end.wrapping_sub(4);
         {
             // TXL hardware loops: allowed only when the loop end is the last
             // instruction (the loop-back is applied below, as step_body does).
@@ -1575,15 +1576,17 @@ impl MetaCpu {
             if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { why(3); return None; }
         }
         let me = self as *mut MetaCpu as *mut u8;
-        let tn = n;
+        let mut tn = n;
         // Self-loops (the trace ends by branching / TXL-looping back to its own
         // start) iterate here without the per-step prologue, up to a budget of
         // instructions (IRQ latency of the same order as METAEMU_IRQ_BATCH /
         // the chain window); `pending_cycles` gets the whole run.
         static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-        let budget = *BUDGET.get_or_init(|| std::env::var("METAEMU_JIT_LOOP_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(256));
+        let budget = *BUDGET.get_or_init(|| std::env::var("METAEMU_JIT_LOOP_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(512));
+        let link = !crate::env_flag!("METAEMU_JIT_NO_LINK");
         let (mut total, mut acc_cyc) = (0u64, 0u64);
         loop {
+        let n = tn;
         #[cfg(feature = "jit")]
         let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me) };
         #[cfg(not(feature = "jit"))]
@@ -1628,10 +1631,34 @@ impl MetaCpu {
         if crossed(2048) { let _ = self.cdmcu_poll(); }
         total += n as u64;
         acc_cyc += cyc as u64;
-        let again = redirected.is_none() && self.jit_pending_err.is_none() && n == tn && next == pc
-            && total + tn as u64 <= budget && self.slice_left > 0 && self.hw_lock.is_none()
+        // Trace linking: continue with the trace compiled at `next` (any target,
+        // not only a self-loop) without returning to the block runner, under
+        // the same conditions the chain/self-loop used: no error, slice left,
+        // no hardware lock / soft reset / pending trigger, an instruction budget,
+        // a PC that needs no per-step handling, and no TXL loop end inside it.
+        let th_ok = { let th = &self.threads[t]; th.running && !th.halted && !th.regs.waiting };
+        let common = th_ok && self.jit_pending_err.is_none() && total < budget && self.slice_left > 0 && self.hw_lock.is_none()
             && !crate::peripherals::soft_reset_pending() && self.threads.iter().all(|th| th.regs.tr[2] == 0);
-        if !again { break; }
+        if !common { break; }
+        if next == pc && redirected.is_none() && n == tn && total + tn as u64 <= budget {
+            self.slice_left -= 1;
+            continue;
+        }
+        if !link { break; }
+        let jix = jit_idx(next);
+        let g2 = self.memory.code_gen[(next >> 12) as usize];
+        if self.jit_keys[jix] != (next, g2, self.memory.code_epoch) || !self.fast_pc_ok(next) { break; }
+        let Some(nt) = self.jit_traces[jix].as_ref() else { break };
+        let ntp: *const crate::jit::Trace = nt;
+        let nt = unsafe { &*ntp };
+        let (nend, nlast) = (next.wrapping_add(4 * nt.n), next.wrapping_add(4 * nt.n).wrapping_sub(4));
+        {
+            let r = &self.threads[t].regs;
+            let inside = |a: u32| a >= next && a < nlast;
+            if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) { break; }
+        }
+        if total + nt.n as u64 > budget { break; }
+        pc = next; tr = nt; tn = nt.n; end = nend; last = nlast;
         self.slice_left -= 1;
         }
         self.pending_cycles = acc_cyc.min(u32::MAX as u64) as u32;

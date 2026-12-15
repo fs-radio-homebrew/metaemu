@@ -369,3 +369,21 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   interprete (`exec*`, `rd`/`wr`, prologo) ~20%, accessi memoria ~10%, template ~7%.
   Il prossimo salto richiede il collegamento diretto tra trace nel codice nativo
   (block chaining alla QEMU), per non tornare in Rust a ogni trace.
+
+## 2026-12-15 — collegamento tra trace (trace linking)
+- `jit_try_native` non torna più al block runner dopo ogni trace: se la trace al PC
+  successivo è già compilata e valida (`jit_keys`, `fast_pc_ok`, nessuna fine di loop
+  TXL interna) la esegue subito, entro un budget di istruzioni
+  (`METAEMU_JIT_LOOP_BUDGET`, default 512) e alle stesse condizioni del concatenamento:
+  niente errori, slice residua, nessun lock hardware / soft reset / trigger pendente, e
+  thread attivo non in attesa bloccante (altrimenti lidle skip non scatterebbe e il
+
+## 2026-12-15 — collegamento tra trace (trace linking)
+- `jit_try_native` non torna più al block runner dopo ogni trace: se la trace al PC
+  successivo è già compilata e valida (`jit_keys`, `fast_pc_ok`, nessuna fine di loop
+  TXL interna) la esegue subito, entro un budget di istruzioni
+  (`METAEMU_JIT_LOOP_BUDGET`, default 512) e alle stesse condizioni del concatenamento:
+  niente errori, slice residua, nessun lock hardware / soft reset / trigger pendente, e
+  thread attivo non in attesa bloccante (senza questa condizione l'idle skip non scatta
+  e il ciclo di idle gira in nativo: 0,57×). `METAEMU_JIT_NO_LINK=1` lo disattiva.
+- PCM identico; riproduzione a regime 0,76× → 0,79–0,80× (VM).
