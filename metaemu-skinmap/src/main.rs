@@ -1126,14 +1126,18 @@ impl Editor {
         // Split surfaces into plain buttons, rotary encoders and LEDs.
         let mut buttons: Vec<ButtonDef> = self.preserved.iter().cloned().collect();
         let mut rotaries: Vec<RotaryDef> = Vec::new();
-        let mut leds: Vec<Value> = Vec::new();
+        let mut leds: Vec<SkinLed> = Vec::new();
         for s in &self.surfaces {
             if let Some(l) = &s.led {
-                let mut o = l.extra.clone();
-                o.insert("id".into(), Value::String(s.function.clone()));
-                o.insert("address".into(), Value::String(l.address.clone()));
-                o.insert("shape".into(), serde_json::to_value(s.shape.to_json())?);
-                leds.push(Value::Object(o));
+                leds.push(SkinLed {
+                    id: Some(s.function.clone()),
+                    address: serde_json::Value::String(l.address.clone()),
+                    mask: Some(serde_json::Value::Number(serde_json::Number::from(1))),
+                    active_high: Some(true),
+                    color: None,
+                    blink_hz: None,
+                    shape: s.shape.to_json(),
+                });
                 continue;
             }
             match &s.rotary {
@@ -1141,6 +1145,10 @@ impl Editor {
                     if let Shape::Circle { cx, cy, r } = &s.shape {
                         let panel_press = s.extra.get("panel_press").and_then(|v| v.as_str()).map(QuotedString::from);
                         let panel_encoder = s.extra.get("panel_encoder").and_then(|v| v.as_u64()).map(|n| n as u32);
+                        // Remove panel_press/panel_encoder from extra to avoid duplicates
+                        let mut extra = s.extra.clone();
+                        extra.remove("panel_press");
+                        extra.remove("panel_encoder");
                         rotaries.push(RotaryDef {
                             cx: *cx, cy: *cy, r: *r,
                             label: (!s.function.is_empty()).then(|| s.function.clone()),
@@ -1149,18 +1157,21 @@ impl Editor {
                             press_keycode: Some(rk.press.clone()),
                             panel_press,
                             panel_encoder,
-                            extra: s.extra.clone(),
+                            extra,
                         });
                     }
                 }
                 None => {
                     let panel = s.extra.get("panel").and_then(|v| v.as_str()).map(QuotedString::from);
+                    // Remove panel from extra to avoid duplicates
+                    let mut extra = s.extra.clone();
+                    extra.remove("panel");
                     buttons.push(ButtonDef {
                         button_id: s.function.clone(),
                         keycode: s.keycode.clone().unwrap_or_default(),
                         shape: Some(s.shape.to_json()),
                         panel,
-                        extra: s.extra.clone(),
+                        extra,
                     });
                 }
             }
@@ -1196,7 +1207,7 @@ impl Editor {
 /// The editor-level model of a skin, mirroring the shared config `skin:`
 /// schema (`metaemu_core::hw::skin::Skin`). It carries the fields the UI
 /// consumes and nothing else (the old JSON's legacy keys are dropped).
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 struct SkinYaml {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     source_file: String,
@@ -1207,7 +1218,33 @@ struct SkinYaml {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rotary_buttons: Vec<RotaryDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    leds: Vec<Value>,
+    leds: Vec<SkinLed>,
+}
+
+impl serde::Serialize for SkinYaml {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if !self.source_file.is_empty() {
+            map.serialize_entry("source_file", &SingleQuotedString(self.source_file.clone()))?;
+        }
+        if let Some(dr) = &self.display_region {
+            map.serialize_entry("display_region", dr)?;
+        }
+        if !self.buttons.is_empty() {
+            map.serialize_entry("buttons", &self.buttons)?;
+        }
+        if !self.rotary_buttons.is_empty() {
+            map.serialize_entry("rotary_buttons", &self.rotary_buttons)?;
+        }
+        if !self.leds.is_empty() {
+            map.serialize_entry("leds", &self.leds)?;
+        }
+        map.end()
+    }
 }
 
 /// Serializes as exactly `skin:\n  source_file: ...` so the editor's output
@@ -1263,10 +1300,73 @@ impl std::ops::Deref for QuotedString {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+/// Single-quoted string for YAML (e.g., 'escape', 'f1')
+#[derive(Clone)]
+struct SingleQuotedString(String);
+
+impl From<String> for SingleQuotedString {
+    fn from(s: String) -> Self {
+        SingleQuotedString(s)
+    }
+}
+
+impl From<&str> for SingleQuotedString {
+    fn from(s: &str) -> Self {
+        SingleQuotedString(s.to_string())
+    }
+}
+
+impl serde::Serialize for SingleQuotedString {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        // Force single-quoted scalar style for simple strings
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SingleQuotedString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(SingleQuotedString)
+    }
+}
+
+impl std::fmt::Display for SingleQuotedString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::ops::Deref for SingleQuotedString {
+    type Target = str;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Deserialize, Clone)]
 struct DisplayRegion { x0: f32, y0: f32, x1: f32, y1: f32 }
 
-#[derive(Serialize, Deserialize, Clone)]
+impl serde::Serialize for DisplayRegion {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("x0", &self.x0)?;
+        map.serialize_entry("y0", &self.y0)?;
+        map.serialize_entry("x1", &self.x1)?;
+        map.serialize_entry("y1", &self.y1)?;
+        map.end()
+    }
+}
+
+#[derive(Deserialize, Clone)]
 struct ButtonDef {
     button_id: String,
     keycode: String,
@@ -1274,9 +1374,30 @@ struct ButtonDef {
     shape: Option<ShapeDef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     panel: Option<QuotedString>,
-    /// Fields not managed here (e.g. "panel": "ladder:<ch>:<index>").
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
+}
+
+impl serde::Serialize for ButtonDef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("button_id", &SingleQuotedString(self.button_id.clone()))?;
+        map.serialize_entry("keycode", &SingleQuotedString(self.keycode.clone()))?;
+        if let Some(shape) = &self.shape {
+            map.serialize_entry("shape", shape)?;
+        }
+        if let Some(panel) = &self.panel {
+            map.serialize_entry("panel", &panel)?;
+        }
+        for (k, v) in &self.extra {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
 }
 
 /// A rectangle or circle shape serialized as inline YAML: { x: 1, y: 2, w: 3, h: 4 }
@@ -1287,7 +1408,7 @@ enum ShapeDef {
     Circle { cx: i32, cy: i32, r: i32 },
 }
 
-impl Serialize for ShapeDef {
+impl serde::Serialize for ShapeDef {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -1311,7 +1432,7 @@ impl Serialize for ShapeDef {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 struct RotaryDef {
     cx: i32,
     cy: i32,
@@ -1328,9 +1449,85 @@ struct RotaryDef {
     panel_press: Option<QuotedString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     panel_encoder: Option<u32>,
-    /// Fields not managed here ("panel_press", "panel_encoder", ...).
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
+}
+
+impl serde::Serialize for RotaryDef {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("label", &SingleQuotedString(self.label.clone().unwrap_or_default()))?;
+        map.serialize_entry("cx", &self.cx)?;
+        map.serialize_entry("cy", &self.cy)?;
+        map.serialize_entry("r", &self.r)?;
+        if let Some(k) = &self.cw_keycode {
+            map.serialize_entry("cw_keycode", &SingleQuotedString(k.clone()))?;
+        }
+        if let Some(k) = &self.ccw_keycode {
+            map.serialize_entry("ccw_keycode", &SingleQuotedString(k.clone()))?;
+        }
+        if let Some(k) = &self.press_keycode {
+            map.serialize_entry("press_keycode", &SingleQuotedString(k.clone()))?;
+        }
+        if let Some(p) = &self.panel_press {
+            map.serialize_entry("panel_press", p)?;
+        }
+        if let Some(p) = &self.panel_encoder {
+            map.serialize_entry("panel_encoder", p)?;
+        }
+        for (k, v) in &self.extra {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Deserialize, Clone)]
+struct SkinLed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    address: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_high: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blink_hz: Option<f32>,
+    shape: ShapeDef,
+}
+
+impl serde::Serialize for SkinLed {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(id) = &self.id {
+            map.serialize_entry("id", &SingleQuotedString(id.clone()))?;
+        }
+        map.serialize_entry("address", &SingleQuotedString(self.address.to_string()))?;
+        if let Some(mask) = &self.mask {
+            map.serialize_entry("mask", &SingleQuotedString(mask.to_string()))?;
+        }
+        if let Some(active) = &self.active_high {
+            map.serialize_entry("active_high", active)?;
+        }
+        if let Some(color) = &self.color {
+            map.serialize_entry("color", &SingleQuotedString(color.clone()))?;
+        }
+        if let Some(blink) = &self.blink_hz {
+            map.serialize_entry("blink_hz", blink)?;
+        }
+        map.serialize_entry("shape", &self.shape)?;
+        map.end()
+    }
 }
 
 /// Load an existing product config's `skin:` section if present.
@@ -1405,18 +1602,32 @@ fn load_existing(out: &Path, img_w: u32, img_h: u32) -> (Option<String>, Vec<Sur
     }
     // Load GPIO LEDs from leds.
     for it in meta.leds {
-        let Value::Object(o) = it else { continue };
-        let Some(shape) = o.get("shape").and_then(|v| serde_json::from_value::<ShapeDef>(v.clone()).ok()) else { continue };
-        let address = match o.get("address") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Number(n)) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
+        let led = it;
+        let shape = match led.shape {
+            ShapeDef::Rect { x, y, w, h } => Shape::Rect(Rect::new(x, y, w as u32, h as u32)),
+            ShapeDef::Circle { cx, cy, r } => Shape::Circle { cx, cy, r },
+        };
+        let address = match &led.address {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => format!("{:#010x}", n.as_u64().unwrap_or(0)),
             _ => "0x02000004".into(),
         };
-        let mut extra = o.clone();
-        for k in ["id", "address", "shape"] { extra.remove(k); }
+        let mut extra = serde_json::Map::new();
+        if let Some(mask) = led.mask {
+            extra.insert("mask".into(), mask);
+        }
+        if let Some(active) = led.active_high {
+            extra.insert("active_high".into(), serde_json::Value::Bool(active));
+        }
+        if let Some(color) = led.color {
+            extra.insert("color".into(), serde_json::Value::String(color));
+        }
+        if let Some(blink) = led.blink_hz {
+            extra.insert("blink_hz".into(), serde_json::Value::Number(serde_json::Number::from_f64(blink as f64).unwrap()));
+        }
         surfaces.push(SurfaceDef {
-            shape: Shape::from_json(shape),
-            function: o.get("id").and_then(|v| v.as_str()).unwrap_or("LED").to_string(),
+            shape,
+            function: led.id.unwrap_or_else(|| "LED".into()),
             keycode: None,
             rotary: None,
             led: Some(LedProps { address, extra }),
