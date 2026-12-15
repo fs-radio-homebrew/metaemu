@@ -285,3 +285,17 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   - senza HLE, dopo "USB playback" la lista dei file compare dopo ~37 s emulati
     (stesso ordine di grandezza dello stallo di ~38 s già visto): da capire.
 - Default invariato (HLE attivo tranne udelay) finché il ritardo non è chiarito.
+
+## 2026-12-15 — HLE spento di default
+- Il "ritardo di ~37 s" senza HLE non dipende dall'HLE: dopo l'enumerazione USB il
+  firmware manda TEST UNIT READY ogni ~1,8 s e monta il disco (READ LBA 0) solo dopo
+  una trentina di tentativi, a meno che l'utente non scelga "USB playback" presto.
+  Con la selezione a ~3,3 s la lettura parte subito, con o senza HLE.
+- La nuova gestione a tempo dell'encoder ha cambiato l'effetto della vecchia sequenza
+  di tasti. Nuova sequenza di prova (`/tmp/r6.sh`, `METAEMU_KEYS_US`):
+  `3053000:100:-1,3304000:11:3,3354000:11:-1,3732000:11:3,3768000:11:-1`
+  (una tacca, select su "USB playback", select sul primo file).
+- Senza HLE (codice reale per bignum/64 bit, JIT): riproduzione da ~4,3 s emulati, PCM
+  identico a quello con HLE.
+- Default: **HLE spento**; `METAEMU_HLE=1` lo riattiva (`METAEMU_HLE_UDELAY=1` per
+  udelay). Gli slot ROM di divisione restano sempre nativi.

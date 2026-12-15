@@ -171,7 +171,7 @@ the OpenSSL `bn_asm.c` word routines (`bn_mul_add_words`, `bn_mul_words`, `bn_sq
 the TXTIMER `udelay()` busy-wait. Firmware routines are found by scanning RAM for their
 prologue code words (`[HLE] <name> at <addr>`), so other firmware simply keeps emulating them.
 Key generation needs ~35x fewer instructions than before (about 2 M instead of 79 M per prime candidate).
-- `METAEMU_NO_HLE=1` - Disable all HLE (`METAEMU_NO_DIV_HLE`, `METAEMU_NO_BN_HLE`, `METAEMU_NO_DELAY_HLE` disable one group)
+- HLE (native replacements of firmware routines) is OFF by default; `METAEMU_HLE=1` enables it (`METAEMU_HLE_UDELAY=1` for udelay; `METAEMU_NO_DIV_HLE`, `METAEMU_NO_BN_HLE` disable one group). The ROM division slots are always native.
 - `METAEMU_HLE_VERIFY=1` - Don't short-circuit: compute the result at entry, run the guest code and compare registers and memory at return (`[HLE-VERIFY] ... MISMATCH`)
 - `METAEMU_HLE_QUIET=1` - Don't log the located routines
 - Audio DSP kernels (0286): functions using META DSP instructions (template loops, accumulators) are not emulated. The PCM gain kernel is computed natively (`DspGain`, reconstructed arithmetic); the others return at once (`DspSkip`, audio not processed; `METAEMU_NO_DSP_SKIP=1` lets them run and stop on the first DSP instruction). Before this, selecting a new source (Mode -> CD) stopped the CPU

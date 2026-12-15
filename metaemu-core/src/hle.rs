@@ -483,11 +483,11 @@ impl MetaCpu {
     }
 }
 
-/// HLE of firmware routines (METAEMU_NO_HLE=1 turns it off). With the JIT
-/// the goal is to drop it, but on 0037 playback still needs DspGain and the
-/// bignum/64-bit routines (the real code does not run correctly yet, see
-/// docs/JIT.md); udelay is no longer replaced (METAEMU_HLE_UDELAY=1 restores it).
+/// HLE of firmware routines is OFF by default: with the JIT the real code
+/// runs fast enough and gives identical results (METAEMU_HLE_VERIFY, 0
+/// mismatches). METAEMU_HLE=1 turns it back on (udelay additionally needs
+/// METAEMU_HLE_UDELAY=1). The ROM division slots are always native.
 pub(crate) fn hle_on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("METAEMU_NO_HLE").is_none())
+    *V.get_or_init(|| std::env::var_os("METAEMU_HLE").is_some() && std::env::var_os("METAEMU_NO_HLE").is_none())
 }
