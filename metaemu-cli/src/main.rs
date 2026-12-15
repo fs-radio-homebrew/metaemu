@@ -109,7 +109,7 @@ fn audio_drain(cpu: &MetaCpu, sink: &mut Option<WavSink>) -> anyhow::Result<()> 
                 let (db, di) = (cpu.busy_us() - p.0, cpu.idle_us - p.1);
                 *p = (cpu.busy_us(), cpu.idle_us);
                 let load = if db + di > 0 { db as f64 * 100.0 / (db + di) as f64 } else { 0.0 };
-                eprintln!("\n[TL] insn={} sim_ms={} idle_ms={} load={:.0}% wav_ms={:.0}", ic, cpu.emulated_us() / 1000, cpu.idle_us / 1000, load,
+                eprintln!("\n[TL] insn={} sim_ms={} idle_ms={} load={:.0}% wall_ms={} wav_ms={:.0}", ic, cpu.emulated_us() / 1000, cpu.idle_us / 1000, load, { static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T0.get_or_init(std::time::Instant::now).elapsed().as_millis() },
                     s.samples as f64 * 1000.0 / (s.fmt.sample_rate as f64 * ch));
             }
         }

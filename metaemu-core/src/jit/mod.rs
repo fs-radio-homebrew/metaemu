@@ -42,6 +42,9 @@ pub enum Op {
     /// Instruction run by the interpreter (`MetaCpu::exec`) from inside the
     /// trace: template/DSP/bitop forms with no native translation.
     Interp { w: u32, pc: u32, tp: usize },
+    /// Address-unit ADD/SUB An = An +/- x with the TXMODE modulo wrap
+    /// applied by the `jit_mod` helper (exec_alu's modwrap case).
+    AddrMod { sub: bool, dst: (u32, u32), a: Src, b: Src },
     /// MOV between plain registers (`Enc::MovU2U`), executed if condition
     /// code `cc` holds (0 = always).
     Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
@@ -92,7 +95,7 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
         Enc::Alu => {
             if tp.args & 1 != 0 || tp.cond != cond { return None; }
             let major = tp.opc >> 28;
-            if cond {
+            if cond && major != 8 {
                 // Conditional GP ALU (ADDNE, SUBEQ...): cc in bits 4..1, 8-bit
                 // immediate (bits 13..6) or register form with dest unit in bits 8..5.
                 if major > 4 || crate::env_flag!("METAEMU_JIT_NO_CALU") { return None; }
@@ -114,7 +117,35 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
                 let o1z = (w >> 2) & 1 != 0;
                 let abase = if (w >> 24) & 1 != 0 { U_A1 } else { U_A0 };
                 let sub = (w >> 27) & 1 != 0;
-                if !o1z && (imm || s1n == dn) { return None; }
+                if (w >> 26) & 1 != 0 {
+                    // Conditional form (cc in bits 4..1): no modulo wrap in exec_alu.
+                    if imm || crate::env_flag!("METAEMU_JIT_NO_ACOND") { return None; }
+                    let cc = (w >> 1) & 0xf;
+                    let du = (w >> 5) & 0xf;
+                    let a = Src::Reg(abase, s1n);
+                    let b = if w & 1 != 0 {
+                        let u = match (abase, s2n >> 3) { (U_A0, 0) => U_A1, (U_A0, 1) => U_D0, (U_A0, 3) => U_D1, (U_A1, 0) => U_D1, (U_A1, 1) => U_D0, (U_A1, 3) => U_A0, _ => return None };
+                        Src::Reg(u, s2n & 7)
+                    } else { Src::Reg(abase, s2n) };
+                    if !plain_reg(du, dn) || !plain_reg(abase, s1n) { return None; }
+                    if let Src::Reg(u, n) = b { if !plain_reg(u, n) { return None; } }
+                    return Some(Op::Alu { major: if sub { 1 } else { 0 }, dst: (du, dn), a, b, setf: false, dual: None, cc });
+                }
+                if !o1z && (imm || s1n == dn) {
+                    // Modulo-capable pointer update An = An +/- x.
+                    if dn > 15 || crate::env_flag!("METAEMU_JIT_NO_AMOD") || !plain_reg(abase, dn) { return None; }
+                    let b = if imm {
+                        let mut v = (w >> 3) & 0xffff;
+                        if (w >> 1) & 1 != 0 { v = sext16(v); }
+                        if w & 1 != 0 { v <<= 16; }
+                        Src::Imm(v)
+                    } else if w & 1 != 0 {
+                        let u = match (abase, s2n >> 3) { (U_A0, 0) => U_A1, (U_A0, 1) => U_D0, (U_A0, 3) => U_D1, (U_A1, 0) => U_D1, (U_A1, 1) => U_D0, (U_A1, 3) => U_A0, _ => return None };
+                        Src::Reg(u, s2n & 7)
+                    } else { Src::Reg(abase, s2n) };
+                    if let Src::Reg(u, n) = b { if !plain_reg(u, n) { return None; } }
+                    return Some(Op::AddrMod { sub, dst: (abase, dn), a: Src::Reg(abase, dn), b });
+                }
                 let (mut d, a, b);
                 if imm {
                     let mut v = (w >> 3) & 0xffff;
@@ -333,7 +364,7 @@ mod native {
 
     impl Compiler {
         /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
-        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8) -> Option<Self> {
+        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
@@ -342,6 +373,7 @@ mod native {
             jb.symbol("jit_st", st);
             jb.symbol("jit_range", range);
             jb.symbol("jit_exec", ex);
+            jb.symbol("jit_mod", md);
             let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
@@ -374,6 +406,11 @@ mod native {
             for t in [ptr, types::I32, types::I32, ptr] { sex.params.push(AbiParam::new(t)); }
             sex.returns.push(AbiParam::new(types::I32));
             let fex = self.module.declare_function("jit_exec", Linkage::Import, &sex).ok()?;
+            // jit_mod(cpu, unit, old, new) -> wrapped new
+            let mut smd = self.module.make_signature();
+            for t in [ptr, types::I32, types::I32, types::I32] { smd.params.push(AbiParam::new(t)); }
+            smd.returns.push(AbiParam::new(types::I32));
+            let fmd = self.module.declare_function("jit_mod", Linkage::Import, &smd).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -390,6 +427,7 @@ mod native {
                 let rst = self.module.declare_func_in_func(fst, b.func);
                 let rrg = self.module.declare_func_in_func(frg, b.func);
                 let rex = self.module.declare_func_in_func(fex, b.func);
+                let rmd = self.module.declare_func_in_func(fmd, b.func);
                 // (executed << 32) | pc
                 let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
                     let p = b.ins().uextend(types::I64, pcv);
@@ -518,6 +556,15 @@ mod native {
                                 let r2 = match kind { 0 => b.ins().ishl(x2, s), 1 => b.ins().ushr(x2, s), _ => b.ins().sshr(x2, s) };
                                 b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
                             }
+                            b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::AddrMod { sub, dst, a, b: bb } => {
+                            let x = src(&mut b, a);
+                            let y = src(&mut b, bb);
+                            let r = if sub { b.ins().isub(x, y) } else { b.ins().iadd(x, y) };
+                            let uv = b.ins().iconst(types::I32, dst.0 as i64);
+                            let call = b.ins().call(rmd, &[cpu, uv, x, r]);
+                            let r = b.inst_results(call)[0];
                             b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
                         Op::Interp { w, pc: ipc, tp } => {

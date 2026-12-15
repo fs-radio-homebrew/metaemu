@@ -58,6 +58,13 @@ pub(crate) fn cyc_note(key: &'static str, insns: u64, cycles: u64, ic: u64) {
         h.clear();
     }
 }
+/// Slot of `pc` in the trace cache (64 K entries, direct-mapped). The plain
+/// `(pc >> 2) & 0xFFFF` index aliases code 256 KB apart (0037: the decoder at
+/// 0xB008F848 and bignum code at 0xB040F848 evicted each other); folding in the
+/// higher address bits separates such regions.
+#[inline]
+fn jit_idx(pc: u32) -> usize { (((pc >> 2) ^ (pc >> 14)) & 0xFFFF) as usize }
+
 const TRACE_LEN: usize = 4096;
 thread_local! { static JIT_WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 /// Fixed-size ring of the last executed (thread, pc, insn), oldest first.
@@ -410,6 +417,14 @@ extern "C" fn jit_ld(cpu: *mut MetaCpu, dlo: *mut u32, dhi: *mut u32, a: u32, si
 /// Interpreter call-out from a native trace: execute one instruction exactly
 /// as `step_body` would (`exec`). 1 = flow continues, 2 = PC redirected
 /// (target in `jit_redirect`; counted as executed), 0 = error (`jit_err`).
+/// Native-trace helper: modulo wrap of an address-unit pointer update (same
+/// rule as exec_alu, including METAEMU_NO_MODULO_ADD).
+extern "C" fn jit_mod(cpu: *mut MetaCpu, unit: u32, old: u32, new: u32) -> u32 {
+    let cpu = unsafe { &*cpu };
+    if env_on!("METAEMU_NO_MODULO_ADD") { return new; }
+    cpu.modwrap(unit, old, new)
+}
+
 extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
     let cpu = unsafe { &mut *cpu };
     let tp: &'static Template = unsafe { &*tp };
@@ -1298,8 +1313,9 @@ impl MetaCpu {
             if self.threads.iter().any(|th| th.regs.tr[2] != 0) { break; }
             let pc = self.threads[t].regs.pc;
             let ici = ((pc >> 2) & 0xFFFF) as usize;
+            let jix = jit_idx(pc);
             let (gen, epoch) = (self.memory.code_gen[(pc >> 12) as usize], self.memory.code_epoch);
-            if !matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch) { break; }
+            if !matches!(&self.jit_traces[jix], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch) { break; }
             if !self.fast_pc_ok(pc) { break; }
             if self.trace_enabled { let w = self.icache[ici].1; self.trace.push((t as u8, pc, w)); }
             self.slice_left -= 1;
@@ -1327,7 +1343,8 @@ impl MetaCpu {
         }
         r
     }
-    fn jit_try_native2(&mut self, t: usize, pc: u32, ici: usize) -> Option<u32> {
+    fn jit_try_native2(&mut self, t: usize, pc: u32, _ici: usize) -> Option<u32> {
+        let ici = jit_idx(pc);
         let why = |n: usize| JIT_WHY.with(|w| w.set(n));
         let gen = self.memory.code_gen[(pc >> 12) as usize];
         let epoch = self.memory.code_epoch;
@@ -1477,7 +1494,7 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
             return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
