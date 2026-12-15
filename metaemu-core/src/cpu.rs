@@ -353,6 +353,9 @@ pub struct MetaCpu {
     #[cfg(feature = "jit")]
     jit_comp: Option<crate::jit::Compiler>,
     jit_traces: Vec<Option<crate::jit::Trace>>,
+    /// Compact (pc, gen, epoch) of each jit_traces slot (pc = 1: empty), so
+    /// the per-call hit test touches 12 bytes instead of a ~200-byte Trace.
+    jit_keys: Vec<(u32, u32, u32)>,
     jit_hot: Vec<u16>,
     /// (pc, page gen, epoch) where building a trace failed: skip until changed.
     jit_fail: Vec<(u32, u32, u32)>,
@@ -723,6 +726,7 @@ impl MetaCpu {
             #[cfg(feature = "jit")]
             jit_comp: None,
             jit_traces: vec![None; 1 << 16],
+            jit_keys: vec![(1, 0, 0); 1 << 16],
             jit_hot: vec![0; 1 << 16],
             jit_fail: vec![(1, 0, 0); 1 << 16],
             jit_redirect: None,
@@ -1440,18 +1444,20 @@ impl MetaCpu {
     /// or a PC without a valid trace. Trigger/timer checks are thus delayed by
     /// at most one window (same order as METAEMU_IRQ_BATCH).
     fn jit_chain(&mut self, t: usize) {
-        let win = (self.instruction_count - 1) >> 6;
+        static SH: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let sh = *SH.get_or_init(|| std::env::var("METAEMU_JIT_CHAIN_WIN").ok().and_then(|v| v.parse::<u32>().ok()).map(|v| v.max(2).next_power_of_two().trailing_zeros()).unwrap_or(6));
+        let win = (self.instruction_count - 1) >> sh;
         let mut acc = self.pending_cycles;
         let mut links = 0u64;
         loop {
             if self.jit_chain_stop || self.slice_left == 0 || self.hw_lock.is_some() || crate::peripherals::soft_reset_pending() { break; }
-            if self.instruction_count >> 6 != win || self.instruction_count & 63 == 0 { break; }
+            if self.instruction_count >> sh != win || self.instruction_count & ((1u64 << sh) - 1) == 0 { break; }
             if self.threads.iter().any(|th| th.regs.tr[2] != 0) { break; }
             let pc = self.threads[t].regs.pc;
             let ici = ((pc >> 2) & 0xFFFF) as usize;
             let jix = jit_idx(pc);
             let (gen, epoch) = (self.memory.code_gen[(pc >> 12) as usize], self.memory.code_epoch);
-            if !matches!(&self.jit_traces[jix], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch) { break; }
+            if self.jit_keys[jix] != (pc, gen, epoch) { break; }
             if !self.fast_pc_ok(pc) { break; }
             if self.trace_enabled { let w = self.icache[ici].1; self.trace.push((t as u8, pc, w)); }
             self.slice_left -= 1;
@@ -1501,20 +1507,21 @@ impl MetaCpu {
             if f.0 == pc && f.1 == gen && f.2 == epoch { why(1); return None; }
         }
         // Fast check by reference (a Trace is ~200 bytes).
-        let hit = matches!(&self.jit_traces[ici], Some(tr) if tr.pc == pc && tr.gen == gen && tr.epoch == epoch);
+        let hit = self.jit_keys[ici] == (pc, gen, epoch);
         if !hit { match self.jit_traces[ici] {
             Some(mut tr) if tr.pc == pc && tr.epoch == epoch && {
                 // Page written since compile: still valid if the code words
                 // are unchanged (data next to code).
                 let ws = &self.jit_words[ici];
                 ws.iter().enumerate().all(|(k, &w)| self.memory.read32(pc.wrapping_add(4 * k as u32)).ok() == Some(w))
-            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_stats.3 += 1; }
+            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_keys[ici] = (pc, gen, epoch); self.jit_stats.3 += 1; }
             _ => {
                 let h = &mut self.jit_hot[ici];
                 *h = h.saturating_add(1);
                 if *h < self.jit_hot_min { why(2); return None; }
                 *h = 0;
                 self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
+                self.jit_keys[ici] = if self.jit_traces[ici].is_some() { (pc, gen, epoch) } else { (1, 0, 0) };
                 if let Some(tr) = self.jit_traces[ici] {
                     self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
                 } else {
