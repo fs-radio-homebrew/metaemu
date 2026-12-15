@@ -60,24 +60,19 @@ skin:
   buttons:
     - button_id: Power
       keycode: 'escape'
-    - button_id: Preset1
-      keycode: 'f1'
-    - button_id: Preset2
-      keycode: 'f2'
-    - button_id: Preset3
-      keycode: 'f3'
-    - button_id: Preset4
-      keycode: 'f4'
-    - button_id: Preset5
-      keycode: 'f5'
+#   - button_id: Preset1
+#      keycode: 'f1'
+#    - button_id: Preset2
+#      keycode: 'f2'
+#    - button_id: Preset3
+#      keycode: 'f3'
+#    - button_id: Preset4
+#      keycode: 'f4'
+#    - button_id: Preset5
+#      keycode: 'f5'
     - button_id: Menu
       keycode: 'm'
       panel: "ladder:1:1"
-    - button_id: Info
-      keycode: 'i'
-    - button_id: Back
-      keycode: 'backspace'
-      panel: "ladder:1:2"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
@@ -108,22 +103,22 @@ skin:
       keycode: ''
       panel: "ladder:1:0"
       shape: { x: 354, y: 451, w: 56, h: 25 }
-    - button_id: menu
-      keycode: ''
+    - button_id: Menu
+      keycode: 'm'
       panel: "ladder:1:1"
       shape: { x: 355, y: 498, w: 55, h: 20 }
-    - button_id: info
-      keycode: ''
+    - button_id: Info
+      keycode: 'i'
       shape: { x: 355, y: 540, w: 56, h: 22 }
     - button_id: forward
       keycode: ''
       shape: { x: 816, y: 407, w: 52, h: 23 }
-    - button_id: back
-      keycode: ''
+    - button_id: Back
+      keycode: 'backspace'
       panel: "ladder:1:2"
       shape: { x: 816, y: 449, w: 53, h: 23 }
-    - button_id: preset
-      keycode: ''
+    - button_id: Preset
+      keycode: 'f1'
       panel: "ladder:2:2"
       shape: { x: 814, y: 493, w: 54, h: 24 }
     - button_id: alarm

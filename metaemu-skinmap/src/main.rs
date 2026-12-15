@@ -907,18 +907,22 @@ impl App {
                 draw_text(&mut self.canvas, x + rr.x() + 20, rr.y() + 4, &idx, Color::RGB(180, 180, 190), 1)?;
                 let name = if s.function.is_empty() { "?".to_string() } else { s.function.to_uppercase() };
                 draw_text(&mut self.canvas, x + rr.x() + 40, rr.y() + 4, &name, Color::RGB(230, 230, 230), 1)?;
-                // Show panel ladder if present, then LED/ROT/keycode
+                // Build info string: panel ladder + keycode/LED/ROT
+                let mut parts = Vec::new();
                 if let Some(panel) = s.extra.get("panel").and_then(|v| v.as_str()) {
-                    let pt = format!("LAD {panel}");
-                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &pt, Color::RGB(255, 200, 100), 1)?;
-                } else if let Some(l) = &s.led {
-                    let at = format!("LED {}", l.address.to_uppercase());
-                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &at, Color::RGB(255, 110, 110), 1)?;
+                    parts.push(format!("LAD {panel}"));
+                }
+                if let Some(l) = &s.led {
+                    parts.push(format!("LED {}", l.address.to_uppercase()));
                 } else if s.rotary.is_some() {
-                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, "ROT", Color::RGB(230, 180, 60), 1)?;
-                } else if let Some(k) = &s.keycode {
-                    let kt = k.to_uppercase();
-                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &kt, Color::RGB(120, 200, 255), 1)?;
+                    parts.push("ROT".to_string());
+                }
+                if let Some(k) = &s.keycode {
+                    parts.push(k.to_uppercase());
+                }
+                if !parts.is_empty() {
+                    let info = parts.join(" | ");
+                    draw_text(&mut self.canvas, x + rr.x() + 200, rr.y() + 4, &info, Color::RGB(200, 255, 200), 1)?;
                 }
             }
             row += LINE_H;
