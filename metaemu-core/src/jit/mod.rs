@@ -943,8 +943,59 @@ mod native {
                                 if let Some(nb) = nb { b.ins().store(fl, nb, regs, reg_off(base.0, base.1)); }
                                 let dlo = b.ins().iadd_imm(regs, reg_off(reg.0, reg.1) as i64);
                                 let dhi = b.ins().iadd_imm(regs, reg_off(pair_unit(reg.0), reg.1) as i64);
+                                // In-line load from the main RAM window (aligned, in range);
+                                // anything else goes through jit_ld.
+                                let off_ = |f: usize| f as i32;
+                                use crate::cpu::MetaCpu as MC;
+                                let win = |b: &mut FunctionBuilder, ob: usize, ol: usize, op: usize| -> (Value, Value) {
+                                    let rb = b.ins().load(types::I32, fl, cpu, off_(ob));
+                                    let rl = b.ins().load(types::I32, fl, cpu, off_(ol));
+                                    let rp = b.ins().load(ptr, fl, cpu, off_(op));
+                                    let rel = b.ins().isub(addr, rb);
+                                    let lim = b.ins().iadd_imm(rl, -(size as i64));
+                                    let inr = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, rel, lim);
+                                    let big = b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, rl, size as i64);
+                                    let inr = b.ins().band(inr, big);
+                                    let relp = b.ins().uextend(ptr, rel);
+                                    (inr, b.ins().iadd(rp, relp))
+                                };
+                                let (in1, h1) = win(&mut b, std::mem::offset_of!(MC, jit_ram_base), std::mem::offset_of!(MC, jit_ram_len), std::mem::offset_of!(MC, jit_ram_ptr));
+                                let (in2, h2) = win(&mut b, std::mem::offset_of!(MC, jit_ram_base2), std::mem::offset_of!(MC, jit_ram_len2), std::mem::offset_of!(MC, jit_ram_ptr2));
+                                let inr = b.ins().bor(in1, in2);
+                                let ha0 = b.ins().select(in1, h1, h2);
+                                let am = b.ins().band_imm(addr, (size.min(4) as i64) - 1);
+                                let al = b.ins().icmp_imm(IntCC::Equal, am, 0);
+                                let fastc = b.ins().band(inr, al);
+                                let lfast = b.create_block();
+                                let lslow = b.create_block();
+                                let ljoin = b.create_block();
+                                b.append_block_param(ljoin, types::I32);
+                                b.ins().brif(fastc, lfast, &[], lslow, &[]);
+                                b.switch_to_block(lfast);
+                                b.seal_block(lfast);
+                                let ha = ha0;
+                                let mf = MemFlagsData::new();
+                                match size {
+                                    1 => { let v = b.ins().uload8(types::I32, mf, ha, 0); b.ins().store(fl, v, regs, reg_off(reg.0, reg.1)); }
+                                    2 => { let v = b.ins().uload16(types::I32, mf, ha, 0); b.ins().store(fl, v, regs, reg_off(reg.0, reg.1)); }
+                                    4 => { let v = b.ins().load(types::I32, mf, ha, 0); b.ins().store(fl, v, regs, reg_off(reg.0, reg.1)); }
+                                    _ => {
+                                        let v = b.ins().load(types::I32, mf, ha, 0);
+                                        let v2 = b.ins().load(types::I32, mf, ha, 4);
+                                        b.ins().store(fl, v, regs, reg_off(reg.0, reg.1));
+                                        b.ins().store(fl, v2, regs, reg_off(pair_unit(reg.0), reg.1));
+                                    }
+                                }
+                                let one = b.ins().iconst(types::I32, 1);
+                                b.ins().jump(ljoin, &[one.into()]);
+                                b.switch_to_block(lslow);
+                                b.seal_block(lslow);
                                 let call = b.ins().call(rld, &[cpu, dlo, dhi, addr, sz]);
-                                b.inst_results(call)[0]
+                                let r0 = b.inst_results(call)[0];
+                                b.ins().jump(ljoin, &[r0.into()]);
+                                b.switch_to_block(ljoin);
+                                b.seal_block(ljoin);
+                                b.block_params(ljoin)[0]
                             } else {
                                 let lo = src(&mut b, Src::Reg(reg.0, reg.1));
                                 let hi = if size == 8 { src(&mut b, Src::Reg(pair_unit(reg.0), reg.1)) } else { b.ins().iconst(types::I32, 0) };

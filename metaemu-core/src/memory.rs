@@ -581,6 +581,19 @@ impl Memory {
     /// Read 8-bit byte
     /// Index of the ram_regions entry containing `addr` (hint first).
     #[inline]
+    /// Largest plain-RAM region as (base, size, host pointer) for JIT loads.
+    /// Valid until the memory map changes (code_epoch).
+    pub fn main_ram_window(&mut self) -> Option<(u32, u32, *mut u8)> { self.ram_windows().first().copied() }
+    /// The two largest plain-RAM regions (0037: DDR at 0xB0000000 and core
+    /// memory at 0xE0000000), largest first.
+    pub fn ram_windows(&mut self) -> Vec<(u32, u32, *mut u8)> {
+        let mut v: Vec<(u32, u32, *mut u8)> = self.ram_regions.iter_mut()
+            .map(|r| (r.0, (r.1 as usize).min(r.2.len()) as u32, r.2.as_mut_ptr())).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.truncate(2);
+        v
+    }
+
     fn ram_find(&self, addr: u32) -> Option<usize> {
         let h = self.ram_hint.get();
         if let Some(&(b, sz, _)) = self.ram_regions.get(h) {

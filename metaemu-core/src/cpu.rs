@@ -371,6 +371,14 @@ pub struct MetaCpu {
     /// METAEMU_KEYS schedule present (handled in the prologue, both paths).
     keys_on: bool,
     pub jit_stats: (u64, u64, u64, u64),
+    /// Main RAM window for in-line JIT loads (refreshed when code_epoch moves).
+    pub(crate) jit_ram_base: u32,
+    pub(crate) jit_ram_len: u32,
+    pub(crate) jit_ram_ptr: usize,
+    pub(crate) jit_ram_base2: u32,
+    pub(crate) jit_ram_len2: u32,
+    pub(crate) jit_ram_ptr2: usize,
+    jit_ram_epoch: u32,
     /// Core cycles charged per hardware thread (per-thread load).
     pub thread_cycles: [u64; NUM_HW_THREADS],
     jit_chain_stop: bool,
@@ -707,6 +715,7 @@ impl MetaCpu {
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
             jit_stats: (0, 0, 0, 0),
+            jit_ram_base: 0, jit_ram_len: 0, jit_ram_ptr: 0, jit_ram_base2: 0, jit_ram_len2: 0, jit_ram_ptr2: 0, jit_ram_epoch: u32::MAX,
             thread_cycles: [0; NUM_HW_THREADS],
             jit_chain_stop: false,
             jit_chain_links: 0,
@@ -1470,6 +1479,16 @@ impl MetaCpu {
         r
     }
     fn jit_try_native2(&mut self, t: usize, pc: u32, _ici: usize) -> Option<u32> {
+        if self.jit_ram_epoch != self.memory.code_epoch {
+            self.jit_ram_epoch = self.memory.code_epoch;
+            let w = if crate::env_flag!("METAEMU_JIT_NO_RAMLD") { Vec::new() } else { self.memory.ram_windows() };
+            let z = (0u32, 0u32, std::ptr::null_mut::<u8>());
+            let (b, l, p) = w.first().copied().unwrap_or(z);
+            let (b2, l2, p2) = w.get(1).copied().unwrap_or(z);
+            self.jit_ram_base = b; self.jit_ram_len = l; self.jit_ram_ptr = p as usize;
+            self.jit_ram_base2 = b2; self.jit_ram_len2 = l2; self.jit_ram_ptr2 = p2 as usize;
+            if crate::env_flag!("METAEMU_JIT_RAM_TRACE") { eprintln!("[JITRAM] epoch {} window {:08x}+{:x}", self.jit_ram_epoch, b, l); }
+        }
         let ici = jit_idx(pc);
         let why = |n: usize| JIT_WHY.with(|w| w.set(n));
         let gen = self.memory.code_gen[(pc >> 12) as usize];
