@@ -1,0 +1,670 @@
+/* spi_flash.S -- SPI master port setup + serial/Data-Flash read (MDC DMA)
+ * imageB (init stage / LDR boot loader) 0xe00003e4..0xe0000cc0
+ * Symbolic metag assembly of the original binary: byte-exact.
+ * MOVA = unconditional unit-to-unit MOV (0xA3 U2U encoding); plain MOV would
+ * pick the ALU form, so MOVA is used where the original has the U2U word. */
+	.section .text.spi_flash,"ax"
+
+
+/* 0xe00003e4 Pinmux+clock+SPI master regs for port 0 (0x02043500) or 1 (0x02043300); returns regbase */
+	.global spim_port_setup
+	.type spim_port_setup,@function
+spim_port_setup:
+	ADD A0StP,A0StP,#0x8
+	MOV D0FrT,#0
+	SETD [A0StP+#-8],D0FrT
+	SETD [A0StP+#-4],D0FrT
+	CMP D1Ar1,#0x1
+	BEQ loc_004b4
+	MOVT D1Ar3,#0x204
+	ADD D1Ar3,D1Ar3,#0x7160
+	GETD D0FrT,[D1Ar3]
+	ANDMB D0FrT,D0FrT,#0x3fff
+	SETD [D1Ar3],D0FrT
+	MOVT D0Ar4,#0x204
+	ADD D0Ar4,D0Ar4,#0x7150
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-16385
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x4000
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D1Ar3]
+	OR D0FrT,D0FrT,#0xc000
+	SETD [D1Ar3],D0FrT
+	ADD D0Ar4,D0Ar4,#-8528
+	GETD D0FrT,[D0Ar4]
+	ANDT D0FrT,D0FrT,#0xffff
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x4
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x40
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x300
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x3000
+	SETD [D0Ar4],D0FrT
+	MOVT D0Ar4,#0x200
+	ADD D0Ar4,D0Ar4,#0x48
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-12080
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x26
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x2700
+	SETD [D0Ar4],D0FrT
+	MOVT D0Re0,#0x204
+	ADD D0Re0,D0Re0,#0x3500
+	B loc_00528
+	.global loc_004b4
+loc_004b4:
+	MOVT D1Ar3,#0x204
+	ADD D1Ar3,D1Ar3,#0x7160
+	GETD D0FrT,[D1Ar3]
+	AND D0FrT,D0FrT,#-3073
+	SETD [D1Ar3],D0FrT
+	MOVT D0Ar4,#0x204
+	ADD D0Ar4,D0Ar4,#0x7150
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-1025
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x400
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D1Ar3]
+	OR D0FrT,D0FrT,#0xc00
+	SETD [D1Ar3],D0FrT
+	MOVT D0Ar4,#0x200
+	ADD D0Ar4,D0Ar4,#0x48
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-12080
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x2a
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x2b00
+	SETD [D0Ar4],D0FrT
+	MOVT D0Re0,#0x204
+	ADD D0Re0,D0Re0,#0x3300
+	.global loc_00528
+loc_00528:
+	MOV D1Ar3,#0
+	SETD [D0Re0+#8],D1Ar3
+	MOV D0FrT,D0Re0
+	MOV D0Ar4,#0x307
+	SETD [D0FrT++],D0Ar4
+	SETD [D0FrT],D1Ar3
+	MOV D0FrT,#0x1
+	SETD [D0Re0+#16],D0FrT
+	ADD D0FrT,D0FrT,#0x9
+	SETD [D0Re0+#20],D0FrT
+	MOV D0Ar4,#0x7
+	SETD [D0Re0+#24],D0Ar4
+	SETD [D0Re0+#28],D0Ar4
+	ADD D0FrT,D0Re0,#0x2c
+	SETD [D0FrT],D1Ar3
+	GETD D0FrT,[D0Re0+#72]
+	SETD [A0StP+#-8],D0FrT
+	MOV D0FrT,#0x3
+	SETD [D0Re0+#76],D0FrT
+	SETD [D0Re0+#80],D0Ar4
+	SETD [D0Re0+#84],D0Ar4
+	SUB A0StP,A0StP,#0x8
+	MOV PC,D1RtP
+
+/* 0xe0000584 Serial/dataflash read: opcode by mode (0xFF/0x0B/0x52/0xE8 AT45 continuous read) + MDC DMA (0x02001000) RX */
+	.global spi_flash_xfer
+	.type spi_flash_xfer,@function
+spi_flash_xfer:
+	MSETL [A0StP++],D0FrT,D0.5,D0.6,D0.7
+	ADD A0StP,A0StP,#0x10
+	MOV D1Re0,D1Ar1
+	MOVA	D0.6,D1Ar3	! 0xa3118820: unit-to-unit MOV (U2U form)
+	MOV D0.7,D0Ar4
+	SETD [A0StP+#-4],D0Ar6
+	GETD D0FrT,[D1Ar1+#96]
+	ADD D0.5,D1Ar1,#0x68
+	SUB D0FrT,D0FrT,#0x1
+	CMP D0FrT,#0x3
+	BHI loc_005e0
+	LSL A0.2,D0FrT,#0x3
+	ADD A0.2,A0.2,#0x8
+	ADD PC,CPC0,A0.2
+	NOP
+	B loc_00620
+	NOP
+	B loc_00670
+	NOP
+	B loc_00648
+	NOP
+	B loc_005e8
+	NOP
+	.global loc_005e0
+loc_005e0:
+	MOV D0Re0,#0xc
+	B loc_00ca8
+	.global loc_005e8
+loc_005e8:
+	MOV D0FrT,D0.5
+	MOV D0Ar4,#0x52
+	SETB [D0FrT++],D0Ar4
+	LSR D0Ar4,D1Ar5,#0x11
+	SETB [D0FrT],D0Ar4
+	LSR D0FrT,D1Ar5,#0x9
+	SETB [D0.5+#2],D0FrT
+	LSR D0FrT,D1Ar5,#0x8
+	AND D0FrT,D0FrT,#0x1
+	SETB [D0.5+#3],D0FrT
+	SETB [D0.5+#4],D1Ar5
+	GETD D0Ar6,[A0StP+#-4]
+	AND D0Ar6,D0Ar6,#0x3
+	B loc_00c20
+	.global loc_00620
+loc_00620:
+	MOV D0FrT,D0.5
+	MOV D0Ar4,#-24
+	SETB [D0FrT++],D0Ar4
+	LSR D0Ar4,D1Ar5,#0x10
+	SETB [D0FrT],D0Ar4
+	LSR D0FrT,D1Ar5,#0x8
+	SETB [D0.5+#2],D0FrT
+	SETB [D0.5+#3],D1Ar5
+	MOV D1.6,#0x8
+	B loc_00c38
+	.global loc_00648
+loc_00648:
+	MOV D0FrT,D0.5
+	MOV D0Ar4,#0xb
+	SETB [D0FrT++],D0Ar4
+	LSR D0Ar4,D1Ar5,#0x10
+	SETB [D0FrT],D0Ar4
+	LSR D0FrT,D1Ar5,#0x8
+	SETB [D0.5+#2],D0FrT
+	SETB [D0.5+#3],D1Ar5
+	MOV D1.6,#0x5
+	B loc_00c38
+	.global loc_00670
+loc_00670:
+	MOV D0FrT,D0.5
+	MOV D0Ar4,#-1
+	SETB [D0FrT++],D0Ar4
+	LSR D0Ar4,D1Ar5,#0x10
+	SETB [D0FrT],D0Ar4
+	LSR D0FrT,D1Ar5,#0x8
+	SETB [D0.5+#2],D0FrT
+	SETB [D0.5+#3],D1Ar5
+	MOV D1.6,#0x6
+	B loc_00c38
+	.global loc_00698
+loc_00698:
+	MOVT D1Ar3,#0x204
+	ADD D1Ar3,D1Ar3,#0x7164
+	GETD D0FrT,[D1Ar3]
+	AND D0FrT,D0FrT,#-4
+	SETD [D1Ar3],D0FrT
+	MOVT D0Ar4,#0x204
+	ADD D0Ar4,D0Ar4,#0x7154
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-2
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D0Ar4]
+	OR D0FrT,D0FrT,#0x1
+	SETD [D0Ar4],D0FrT
+	GETD D0FrT,[D1Ar3]
+	OR D0FrT,D0FrT,#0x3
+	SETD [D1Ar3],D0FrT
+	GETD D1Re0,[A0StP+#-8]
+	CMP D1Re0,#0x1
+	BNE loc_00714
+	ADD D0Ar4,D0Ar4,#-8524
+	GETD D0FrT,[D0Ar4]
+	ORT D0FrT,D0FrT,#0x200
+	SETD [D0Ar4],D0FrT
+	MOVT D0Ar4,#0x40
+	ADD D0Ar4,D0Ar4,#0x40
+	MOVT D0FrT,#0x205
+	ADD D0FrT,D0FrT,#0x1004
+	SETD [D0FrT--],D0Ar4
+	SETD [D0FrT],D0Ar4
+	MOVA	A0.2,D0FrT	! 0xa3208460: unit-to-unit MOV (U2U form)
+	B loc_00744
+	.global loc_00714
+loc_00714:
+	MOVT D0Ar4,#0x204
+	ADD D0Ar4,D0Ar4,#0x5000
+	GETD D0FrT,[D0Ar4]
+	AND D0FrT,D0FrT,#-241
+	SETD [D0Ar4],D0FrT
+	MOVT D0Ar4,#0x2
+	ADD D0Ar4,D0Ar4,#0x2
+	MOVT D0FrT,#0x205
+	ADD D0FrT,D0FrT,#0x4
+	SETD [D0FrT--],D0Ar4
+	SETD [D0FrT],D0Ar4
+	MOVA	A0.2,D0FrT	! 0xa3208460: unit-to-unit MOV (U2U form)
+	.global loc_00744
+loc_00744:
+	TSTT D1.5,#0x1
+	BEQ loc_00770
+	GETD D0FrT,[D1Ar1]
+	ORT D0FrT,D0FrT,#0x2000
+	SETD [D1Ar1],D0FrT
+	GETD D0FrT,[D1Ar1]
+	ORT D0FrT,D0FrT,#0x700
+	SETD [D1Ar1],D0FrT
+	GETD D0FrT,[D1Ar1]
+	ORT D0FrT,D0FrT,#0x70
+	SETD [D1Ar1],D0FrT
+	.global loc_00770
+loc_00770:
+	TST D1.5,#0x1000
+	BEQ loc_00790
+	GETD D0FrT,[D1Ar1]
+	ORT D0FrT,D0FrT,#0x1000
+	SETD [D1Ar1],D0FrT
+	GETD D0FrT,[D1Ar1]
+	ORT D0FrT,D0FrT,#0x7
+	SETD [D1Ar1],D0FrT
+	.global loc_00790
+loc_00790:
+	MOVT D0FrT,#0xe007
+	SUB D0FrT,D0FrT,D1.6
+	SUB D0FrT,D0FrT,#0x7
+	MOVA	D1Ar3,D0FrT	! 0xa3208440: unit-to-unit MOV (U2U form)
+	AND D1Ar3,D1Ar3,#-8
+	MOV D0FrT,D0.5
+	ADDT D0FrT,D0FrT,#0x7fff
+	CMPMT D0FrT,#0x3
+	BLS loc_007d4
+	ADDT D0FrT,D0FrT,#0xfe01
+	CMPMT D0FrT,#0x1
+	BLS loc_007d4
+	MOV D0Ar2,D0.5
+	CMP D1.6,#0x100
+	MOV D1Ar5,#0x100
+	MOVLS D1Ar5,D1.6
+	B loc_00808
+	.global loc_007d4
+loc_007d4:
+	CMP D1.6,#0x100
+	MOV D1Ar5,#0x100
+	MOVLS D1Ar5,D1.6
+	CMP D1Ar5,#0
+	BEQ loc_00804
+	MOV D0Ar4,#0
+	SUB TXRPT,D1Ar5,#0x1
+	.global loc_007f0
+loc_007f0:
+	GETB D0FrT,[D0.5+D0Ar4]
+	MOVA	D1Re0,D0Ar4	! 0xa3100440: unit-to-unit MOV (U2U form)
+	SETB [D1Re0+D1Ar3],D0FrT
+	ADD D0Ar4,D0Ar4,#0x1
+	BR loc_007f0
+	.global loc_00804
+loc_00804:
+	MOVA	D0Ar2,D1Ar3	! 0xa310c820: unit-to-unit MOV (U2U form)
+	.global loc_00808
+loc_00808:
+	MOV D0Ar4,#0
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x100c
+	SETD [D0FrT++],D0Ar4
+	SETD [D0FrT],D0Ar4
+	MOVA	D0Ar4,D1Ar5	! 0xa3088820: unit-to-unit MOV (U2U form)
+	ORT D0Ar4,D0Ar4,#0x3000
+	SUB D0FrT,D0FrT,#0xc
+	SETD [D0FrT],D0Ar4
+	MOVT D0Ar4,#0x101
+	ADD D0Ar4,D0Ar4,#0xcd8
+	ADD D0FrT,D0FrT,#0x4
+	SETD [D0FrT+#-8++],D0Ar4
+	SETD [D0FrT],D0Ar2
+	MOV D0Ar6,D0.7
+	AND D0Ar6,D0Ar6,#-8
+	MOV D0FrT,D0.6
+	ADDT D0FrT,D0FrT,#0x7fff
+	CMPMT D0FrT,#0x3
+	BLS loc_0086c
+	ADDT D0FrT,D0FrT,#0xfe01
+	CMPMT D0FrT,#0x1
+	MOVHI D0Re0,D0.6
+	SUBHI D0.5,D0.5,D0.5
+	BHI loc_0088c
+	.global loc_0086c
+loc_0086c:
+	CMP D0.7,#0x100
+	MOV D0FrT,#0x100
+	MOVLS D0FrT,D0.7
+	SUB D0FrT,D1Ar3,D0FrT
+	SUB D0FrT,D0FrT,#0x7
+	MOV D0Re0,D0FrT
+	AND D0Re0,D0Re0,#-8
+	MOV D0.5,#0x1
+	.global loc_0088c
+loc_0088c:
+	CMP D0Ar6,#0
+	BEQ loc_008dc
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x1020
+	SETD [D0FrT],D0Re0
+	MOV D0FrT,D0Ar6
+	AND D0FrT,D0FrT,#0xffff
+	ORT D0FrT,D0FrT,#0x3400
+	MOVT D0Ar4,#0x200
+	ADD D0Ar4,D0Ar4,#0x1024
+	SETD [D0Ar4],D0FrT
+	MOVT D0Ar4,#0x101
+	ADD D0Ar4,D0Ar4,#0xcd8
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x1028
+	SETD [D0FrT],D0Ar4
+	MOV D0Ar4,#0
+	ADD D0FrT,D0FrT,#0x4
+	SETD [D0FrT++],D0Ar4
+	SETD [D0FrT],D0Ar4
+	.global loc_008dc
+loc_008dc:
+	SUB D0FrT,D0.7,#0x1
+	AND D0FrT,D0FrT,#0xfff
+	SETD [D1Ar1+#4],D0FrT
+	CMP D1.7,#0
+	BNE loc_00910
+	GETD D0FrT,[A0StP+#-8]
+	CMP D0FrT,#0x1
+	BNE loc_00908
+	MOVT D0FrT,#0x40
+	SETD [A0.2+#4],D0FrT
+	B loc_00910
+	.global loc_00908
+loc_00908:
+	MOVT D0FrT,#0x2
+	SETD [A0.2+#4],D0FrT
+	.global loc_00910
+loc_00910:
+	ADD D1Re0,D1Ar1,#0x8
+	GETD D0FrT,[D1Re0]
+	OR D0FrT,D0FrT,#0x1
+	SETD [D1Re0],D0FrT
+	MOVT D0Ar4,#0x200
+	ADD D0Ar4,D0Ar4,#0x1004
+	GETD D0FrT,[D0Ar4]
+	ORT D0FrT,D0FrT,#0x1
+	SETD [D0Ar4],D0FrT
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x100c
+	GETD D0FrT,[D0FrT]
+	CMPT D0FrT,#0x2
+	BEQ loc_0098c
+	MOVA	D0Ar4,D1Ar5	! 0xa3088820: unit-to-unit MOV (U2U form)
+	MULD D0Ar4,D0Ar4,#0x3e8
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,D0Ar4
+	BHI loc_0098c
+	MOVT D0Ar2,#0x200
+	ADD D0Ar2,D0Ar2,#0x100c
+	MOVT D1Ar3,#0x2
+	.global loc_00968
+loc_00968:
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[D0Ar2]
+	CMP D0FrT,D1Ar3
+	BEQ loc_0098c
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0Ar4,D0FrT
+	BCC loc_00968
+	.global loc_0098c
+loc_0098c:
+	MOV D0Ar4,#0
+	SETD [A0StP+#-12],D0Ar4
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x100c
+	SETD [D0FrT],D0Ar4
+	CMP D0Ar6,#0
+	BNE loc_009b4
+	MOV D0Ar2,D0.7
+	MOV D0FrT,D0Re0
+	B loc_00a38
+	.global loc_009b4
+loc_009b4:
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x1024
+	GETD D0Ar4,[D0FrT]
+	ORT D0Ar4,D0Ar4,#0x1
+	SETD [D0FrT+#8++],D0Ar4
+	GETD D0FrT,[D0FrT]
+	TSTT D0FrT,#0x2
+	BNE loc_00a1c
+	MOV D0Ar4,#0
+	ADD D0Ar4,D0Ar4,#0x3e8
+	MULD D0Ar4,D0Ar6,D0Ar4
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,D0Ar4
+	BHI loc_00a1c
+	MOVT D0Ar2,#0x200
+	ADD D0Ar2,D0Ar2,#0x102c
+	MOVT D1Ar3,#0x2
+	.global loc_009f8
+loc_009f8:
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[D0Ar2]
+	TST D0FrT,D1Ar3
+	BNE loc_00a1c
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0Ar4,D0FrT
+	BCC loc_009f8
+	.global loc_00a1c
+loc_00a1c:
+	MOV D0Ar4,#0
+	SETD [A0StP+#-12],D0Ar4
+	MOVT D0FrT,#0x200
+	ADD D0FrT,D0FrT,#0x102c
+	SETD [D0FrT],D0Ar4
+	SUB D0Ar2,D0.7,D0Ar6
+	ADD D0FrT,D0Re0,D0Ar6
+	.global loc_00a38
+loc_00a38:
+	CMP D0Ar2,#0
+	BEQ loc_00ad0
+	MOVA	D1Ar3,D0FrT	! 0xa3208440: unit-to-unit MOV (U2U form)
+	ADD D0Ar4,D1Ar1,#0x24
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	ADD D0Ar6,D1Ar1,#0x60
+	SUB TXRPT,D0Ar2,#0x1
+	B loc_00aa8
+	.global loc_00a5c
+loc_00a5c:
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	CMP D0FrT,#0
+	BNE loc_00a88
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BLS loc_00a5c
+	.global loc_00a88
+loc_00a88:
+	GETD D0FrT,[D0Ar6]
+	SETB [D1Ar3],D0FrT
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	BR loc_00aa4
+	B loc_00ad0
+	.global loc_00aa4
+loc_00aa4:
+	ADD D1Ar3,D1Ar3,#0x1
+	.global loc_00aa8
+loc_00aa8:
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BHI loc_00ad0
+	GETD D0FrT,[A0StP+#-16]
+	CMP D0FrT,#0
+	BNE loc_00a88
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BLS loc_00a5c
+	B loc_00a88
+	.global loc_00ad0
+loc_00ad0:
+	MOV D0FrT,#0
+	SETD [A0StP+#-12],D0FrT
+	CMP D1.7,#0
+	BNE loc_00b08
+	GETD D0FrT,[A0StP+#-8]
+	CMP D0FrT,#0x1
+	BNE loc_00afc
+	MOVT D0FrT,#0x40
+	ADD D0FrT,D0FrT,#0x40
+	SETD [A0.2+#4],D0FrT
+	B loc_00b08
+	.global loc_00afc
+loc_00afc:
+	MOVT D0FrT,#0x2
+	ADD D0FrT,D0FrT,#0x2
+	SETD [A0.2+#4],D0FrT
+	.global loc_00b08
+loc_00b08:
+	ADD D0Ar4,D1Ar1,#0x28
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	MOV D0FrT,#0
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	OR D0FrT,D0FrT,#0x1
+	CMP D0FrT,#0x1
+	BNE loc_00b74
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BHI loc_00b74
+	.global loc_00b44
+loc_00b44:
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	OR D0FrT,D0FrT,#0x1
+	CMP D0FrT,#0x1
+	BNE loc_00b74
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BLS loc_00b44
+	.global loc_00b74
+loc_00b74:
+	MOV D0FrT,#0
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	TST D0FrT,#0x8
+	BEQ loc_00bc8
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BHI loc_00bc8
+	.global loc_00b9c
+loc_00b9c:
+	GETD D0FrT,[D0Ar4]
+	SETD [A0StP+#-16],D0FrT
+	GETD D0FrT,[A0StP+#-12]
+	ADD D0FrT,D0FrT,#0x1
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[A0StP+#-16]
+	TST D0FrT,#0x8
+	BEQ loc_00bc8
+	GETD D0FrT,[A0StP+#-12]
+	CMP D0FrT,#0x3e7
+	BLS loc_00b9c
+	.global loc_00bc8
+loc_00bc8:
+	MOV D0FrT,#0
+	SETD [A0StP+#-12],D0FrT
+	GETD D0FrT,[D1Ar1+#72]
+	SETD [A0StP+#-16],D0FrT
+	CMP D0.5,#0
+	BEQ loc_00c08
+	CMP D0.7,#0
+	BEQ loc_00c08
+	MOVA	D1Ar3,D0Re0	! 0xa3008440: unit-to-unit MOV (U2U form)
+	ADD D0Ar4,D0Re0,D0.7
+	MOV D0FrT,D0Re0
+	XOR D0FrT,D0FrT,#-1
+	ADD TXRPT,D0FrT,D0Ar4
+	.global loc_00bfc
+loc_00bfc:
+	GETB D0FrT,[D1Ar3++]
+	SETB [D0.6++],D0FrT
+	BR loc_00bfc
+	.global loc_00c08
+loc_00c08:
+	GETD D0FrT,[D1Re0]
+	AND D0FrT,D0FrT,#-2
+	SETD [D1Re0],D0FrT
+	GETD D0FrT,[A0StP+#-4]
+	AND D0FrT,D0FrT,#0x83
+	OR D0Ar6,D0FrT,#0x24
+	.global loc_00c20
+loc_00c20:
+	AND D0Ar4,D0Ar6,#0x80
+	MOV D0FrT,#0x14
+	CMP D0Ar4,#0
+	MOV D0Re0,D0FrT
+	SUBEQ D0Re0,D0FrT,#0x14
+	B loc_00ca8
+	.global loc_00c38
+loc_00c38:
+	GETD D1.5,[D1Re0+#200]
+	MOVA	D0FrT,D1.5	! 0xa3290820: unit-to-unit MOV (U2U form)
+	ANDT D0FrT,D0FrT,#0x300
+	LSR D0FrT,D0FrT,#0x18
+	SETD [A0StP+#-8],D0FrT
+	MOVA	D0FrT,D1.5	! 0xa3290820: unit-to-unit MOV (U2U form)
+	AND D0FrT,D0FrT,#0x100
+	LSR D1.7,D0FrT,#0x8
+	MOV D0FrT,#0
+	SETD [A0StP+#-16],D0FrT
+	SETD [A0StP+#-12],D0FrT
+	GETD D1Ar1,[A0StP+#-8]
+	CALLR D1RtP,spim_port_setup
+	MOVA	D1Ar1,D0Re0	! 0xa300c440: unit-to-unit MOV (U2U form)
+	GETD D0Ar4,[D0Re0]
+	AND D0FrT,D1.5,#0x10
+	LSR D0FrT,D0FrT,#0x4
+	LSL D0FrT,D0FrT,#0x7
+	OR D0Ar4,D0Ar4,D0FrT
+	SETD [D0Re0],D0Ar4
+	GETD D0FrT,[D0Re0]
+	LSL D0Ar4,D1.7,#0x6
+	OR D0FrT,D0FrT,D0Ar4
+	SETD [D0Re0],D0FrT
+	CMP D1.7,#0
+	BEQ loc_00698
+	MOVT A0.2,#0x205
+	B loc_00744
+	.global loc_00ca8
+loc_00ca8:
+	GETL D0FrT,D1RtP,[A0StP+#-48]
+	GETL D0.5,D1.5,[A0StP+#-40]
+	GETL D0.6,D1.6,[A0StP+#-32]
+	GETL D0.7,D1.7,[A0StP+#-24]
+	SUB A0StP,A0StP,#0x30
+	MOV PC,D1RtP

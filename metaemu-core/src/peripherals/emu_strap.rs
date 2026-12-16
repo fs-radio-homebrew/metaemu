@@ -1,7 +1,7 @@
 //! Emulator-only board boot straps (read-only word at 0x03FFF000).
 //!
 //! The real FS2026 ROM samples boot-mode pins we have not identified; the
-//! clean-room ROM (`metaemu/rom/rom.c`, `EMU_STRAP`) reads this word and hands
+//! clean-room ROM (`metaemu/loaders/rom/rom.c`, `EMU_STRAP`) reads this word and hands
 //! it verbatim to the stage2 loader in D0Ar2. Stage2 selects image A (USB DFU)
 //! when `(flags >> 20) & 3 == 1` (or `(flags >> 18) & 3 == 3`), image B otherwise.
 //!

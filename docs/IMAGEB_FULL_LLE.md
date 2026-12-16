@@ -37,7 +37,7 @@ i thread restano nell'idle TBI (`0x80022808`) in attesa di eventi.
    (ultima word dati + CRC) il firmware li legge via PIO (`+0x24` livello, `+0x60`
    dato). Prima la FIFO veniva svuotata ⇒ ogni record perdeva l'ultima word
    (`0x000000FF`), stage3 corrotto a `E0003C4C`. Ora restano `xfer_left - len` byte.
-3. **`_rom_crc16` reale** (`rom/rom_crc16.S`) — era uno stub che restituiva
+3. **`_rom_crc16` reale** (`loaders/rom/rom_crc16.S`) — era uno stub che restituiva
    sempre `0x1D0F`. È **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, MSB first,
    no xorout). Su un record AT45 intero (CRC incluso) il residuo è `0x1D0F`
    (verificato su tutti i 24 record del dump). Stage3 la usa (slot ROM API
@@ -205,7 +205,7 @@ Strumento: `examples/kickwait.rs` (traccia PC di T2 dopo `0x80034084`).
   scrive le PTE (le prepara il boot reale), l'emulatore restituiva 0.
   Fix: `mmio_read` sintetizza PTE identità (`va | 1`) per pagine mappate
   (scritture esplicite hanno precedenza).
-- Slot ROM aggiunti (`rom/rom_api.c`): `0x0B0` strcmp, `0x0B8` strcpy, `0x118`
+- Slot ROM aggiunti (`loaders/rom/rom_api.c`): `0x0B0` strcmp, `0x0B8` strcpy, `0x118`
   memcmp, `0x134` copia stringa limitata (ipotesi), `0x13C` strncmp, `0x180`
   sprintf, `0x194`/`0x198` get_be16/get_be32 (`p = f(p, &out)`), `0x19C`/`0x1A0`
   put_be16/put_be32, `0x26C` manutenzione cache (no-op), `0x2DC` bitmap

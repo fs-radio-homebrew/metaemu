@@ -1,4 +1,4 @@
-use metaemu_core::{create_cpu_from_ram_image, create_cpu_from_flash_lle, MetaCpu, StopReason};
+use metaemu_core::{create_cpu_from_ram_image, create_cpu_from_flash_lle, MetaCpu, StopReason, MetaemuConfig};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;

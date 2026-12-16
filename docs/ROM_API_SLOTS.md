@@ -2,7 +2,7 @@
 
 Consolidamento dell'analisi statica (disasm/decompilati dei core 0286 e 0037)
 che mappa ogni slot della tabella ROM chiamato dal firmware, confrontandolo
-con quanto implementato in `metaemu/rom/rom.S` + `rom_api.c`.
+con quanto implementato in `loaders/rom/rom.S` + `rom_api.c`.
 
 **Stato in una riga:** 71 slot chiamati dai core (0286/0037) — 39 implementati
 in ROM, 36 ancora su `_rom_api_unimpl` (di cui 3 identificati con evidenza
@@ -239,7 +239,7 @@ sito che usi il valore di ritorno come `dst`).
    li tocca davvero.
 2. **Implementare 0xc0 / 0xd8 / 0xe0** in `rom_api.c` nello stile di
    `rom_isalnum` (ASCII, ritorni 0/1; tolower con maschera unsigned char),
-   branch in `rom.S`, rebuild via `metaemu/rom/Makefile`.
+   branch in `rom.S`, rebuild via `loaders/rom/Makefile`.
 3. **Estrarre i contesti** con `rom_slot_ctx.py` per: 0x124 (conferma
    strcat), 0x150, 0x170, 0x248, 0x24c, 0x210–0x218, 0x23c, 0x1bc, 0x1c0,
    0x2d0 — e per 0xe8 cercare su 0379/0513 un caller con letterale noto.
@@ -248,5 +248,5 @@ sito che usi il valore di ritorno come `dst`).
    `rom.h` + fallback host in `rom_fallback.c` + conteggio in `rom/README.md`
    (pattern già usato per 0xbc/0x15c/0x160/0x280; metodo di verifica:
    `grep -o 'JUMP D0FrT,#0x[0-9a-f]*' rom_tramp.S` vs branch-table di
-   `metaemu/rom/rom.S`, orfani zero in entrambe le direzioni).
+   `loaders/rom/rom.S`, orfani zero in entrambe le direzioni).
 5. Riconciliare 0x268/0x26c (§6) con `AUDIO_RX_LOADBASE.md`.

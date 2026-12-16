@@ -44,7 +44,7 @@ enum Kind {
     DspSkip,
 }
 
-/// Clean-room ROM API slots (rom/rom.S, slots 0x270..0x27C): fixed addresses.
+/// Clean-room ROM API slots (loaders/rom/rom.S, slots 0x270..0x27C): fixed addresses.
 const ROM_SLOTS: [(u32, Kind); 4] = [
     (0x8000_226C, Kind::DivSi3), (0x8000_2270, Kind::UDivSi3),
     (0x8000_2274, Kind::ModSi3), (0x8000_2278, Kind::UModSi3),

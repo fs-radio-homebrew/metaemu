@@ -396,7 +396,7 @@ impl UsbHostFat32 {
             disk,
             sense: SENSE_OK,
             medium_present: true,
-            unit_attention: false,
+            unit_attention: std::env::var_os("METAEMU_MSC_UA").is_some(),
             prevent_removal: false,
         }
     }
@@ -496,7 +496,8 @@ impl UsbHostFat32 {
             }
             0x1A => {                                           // MODE SENSE(6)
                 let pages = self.mode_pages(cb[2] & 0x3F)?;
-                let mut d = vec![(3 + pages.len()) as u8, 0x00, 0x80, 0x00]; // WP
+                let wp = if std::env::var_os("METAEMU_MSC_NO_WP").is_some() { 0 } else { 0x80 };
+                let mut d = vec![(3 + pages.len()) as u8, 0x00, wp, 0x00]; // WP
                 d.extend_from_slice(&pages);
                 Ok(alloc(d, cb[4] as usize))
             }

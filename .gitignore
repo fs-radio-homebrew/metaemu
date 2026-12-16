@@ -26,3 +26,17 @@ metaemu-isutool/*.sap.bin
 DFU_DUMP.bin
 out.sap.bin
 *.BIN
+
+# Loaders build artifacts (built from metag toolchain, never commit)
+/loaders/rom/*.o
+/loaders/rom/rom.elf
+/loaders/rom/rom.dis
+# build/*.bin are committed (included by metaemu-core/src/isu.rs via include_bytes!)
+/loaders/stage2/build/*
+!/loaders/stage2/build/stage2_loader.bin
+/loaders/imageb/build/*
+!/loaders/imageb/build/imageB_init.bin
+/loaders/imageb/*.map
+/loaders/imageb/*.elf
+/loaders/imageb/*.dis
+/loaders/imageb/*.o

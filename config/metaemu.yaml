@@ -1,0 +1,53 @@
+# metaemu configuration file
+# Command-line arguments take precedence over these defaults.
+
+# USB Host Mass Storage
+usb:
+  enable: true
+  dir: "usb"
+
+# WiFi (sd8782 SDIO)
+wifi:
+  enable: true
+
+# Ethernet (KSZ8851SNL)
+eth:
+  enable: false
+
+# Flash persistence directory
+flash:
+  dir: "flash"
+
+# Network port forwarding / listen configuration
+network:
+  # Port forwards: [proto:]host_port:guest_port
+  # Example: "tcp:8080:80" forwards host TCP 8080 -> guest TCP 80
+  # Example: "udp:5353:53" forwards host UDP 5353 -> guest UDP 53
+  forwards: []
+  
+  # Listen addresses for port forwards (empty = all interfaces)
+  # Example: "127.0.0.1" to only listen on localhost
+  listen_addr: ""
+  
+  # Verbose network logging
+  verbose: false
+
+# Audio output
+audio:
+  # Enable audio output to host (WAV file or SDL)
+  enable: true
+  # Sample rate (Hz)
+  sample_rate: 48000
+  # Channels (1=mono, 2=stereo)
+  channels: 2
+
+# Emulator behavior
+emu:
+  # Maximum instructions to execute (0 = unlimited)
+  max_instr: 0
+  # Enable single-step mode
+  step: false
+  # Breakpoints (list of addresses)
+  breakpoints: []
+  # Dump registers on stop
+  dump_regs: false

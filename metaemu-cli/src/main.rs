@@ -360,6 +360,33 @@ enum Commands {
         #[arg(short, long)]
         disasm: PathBuf,
     },
+
+    /// Convert an ISU firmware file to a bootable flash image and boot it
+    Isu {
+        /// Path to the ISU firmware file (.isu.bin)
+        #[arg(value_name = "ISU")]
+        isu: PathBuf,
+
+        /// Maximum instructions to execute (0 = unlimited)
+        #[arg(short, long, default_value = "0")]
+        max_instr: u64,
+
+        /// Enable single-step mode
+        #[arg(short, long)]
+        step: bool,
+
+        /// Breakpoint address (can specify multiple)
+        #[arg(short = 'b', long)]
+        breakpoint: Vec<u32>,
+
+        /// Dump register state on stop
+        #[arg(long)]
+        dump_regs: bool,
+
+        /// Route the emulated PCM output to a host WAV file
+        #[arg(long = "audio-wav", value_name = "FILE")]
+        audio_wav: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -385,6 +412,11 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::TestDecode { disasm } => {
             test_decode(&disasm)
+        }
+        Commands::Isu { isu, max_instr, step, breakpoint, dump_regs, audio_wav } => {
+            let config = metaemu_core::MetaemuConfig::load(None)?;
+            let flash = metaemu_core::isu_to_flash(&isu, &config)?;
+            run_flash_rom(&flash, max_instr, step, breakpoint, dump_regs, None, None, false, None, None, false, false, audio_wav)
         }
     }
 }

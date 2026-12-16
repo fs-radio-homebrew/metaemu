@@ -8,7 +8,7 @@ use anyhow::{anyhow, Result};
 pub use crate::cpu::BootStage;
 
 /// Clean-room replacement boot ROM image (build: `make -C rom`).
-const CLEANROOM_ROM: &[u8] = include_bytes!("../../rom/rom.bin");
+const CLEANROOM_ROM: &[u8] = include_bytes!("../../loaders/rom/rom.bin");
 /// ROM reset entry (`rom_boot_entry`, rom.S .org 0x5000).
 const ROM_RESET_PC: u32 = 0x8000_5000;
 
@@ -286,7 +286,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
 
 /// Alias of [`create_cpu_from_flash_lle_mode`] (the ROM path is the only path).
 pub fn create_cpu_from_flash_lle_rom(flash_path: &str, usb_dir: Option<std::path::PathBuf>) -> Result<MetaCpu> {
-    create_cpu_from_flash_lle_mode(flash_path, true, usb_dir)
+    create_cpu_from_flash_lle_mode(flash_path, crate::peripherals::boot_image_a_from_env(), usb_dir)
 }
 
 /// Full-LLE boot with an explicit boot-strap selection (`image_a` = USB DFU).
