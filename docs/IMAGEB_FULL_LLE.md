@@ -10,7 +10,7 @@ prima si chiamava `ImageA`).
 | istruzioni (≈) | fase | note |
 |---|---|---|
 | 0 | ROM clean-room `0x80005000` → chain AT45 → stage2 `0xE0000000` | |
-| ~1.3M | imageB: interprete dei record del boot script (pagine 682..724) | DATA op 0 = ritardo (callback ROM `0x8000003C`) |
+| ~1.3M | imageB: interprete dei record del boot script (pagine 682..724) | DATA op 0 = ritardo (callback ROM `0x80000018`, slot `tab0_delay`) |
 | ~1.9M | EXEC → stage3 `0xE0002800` (codice anche a `0x80010000`) | |
 | 2–12M | stage3: scansione `"FSH1"`, lettura + CRC, poi LZO1X del core | `[BOOT] LZO decompress complete` a ~12.7M |
 | 12–61M | stage3: script di caricamento del core (LOAD/ZERO via porta core-memory) | lento: una word per volta via MMIO |
@@ -27,10 +27,13 @@ i thread restano nell'idle TBI (`0x80022808`) in attesa di eventi.
 
 ## Correzioni emulatore/ROM emerse (in ordine di incontro)
 
-1. **ROM `0x8000003C`** — callback dello "script op 0" di imageB, contratto
+1. **ROM `0x80000018`** — callback dello "script op 0" di imageB (slot `+0x28`
+   della tabella di callback, `tab0_delay` a `0xE000003C`), contratto
    `(ctx, handle, 0, 0, 0, 4)` chiamato N=200 volte dopo le scritture PLL.
-   Stesso contratto di `0x14` ⇒ la ROM clean-room lo mappa su `rom_delay_unit`.
-   (Dedotto dal chiamante; la ROM reale non è mai stata dumpata.)
+   La ROM clean-room lo mappa su `rom_delay_unit`. In precedenza sembrava
+   `0x8000003C`: era un artefatto del riempimento a zero 0x18..0x38 della ROM
+   clean-room, che scivolava fino al branch a 0x3C; ora c'è un branch esplicito
+   a 0x18. (Dedotto dal chiamante; la ROM reale non è mai stata dumpata.)
 2. **SPI1 RX DMA + coda PIO** (`fsb.rs::dma_complete`) — per un record AT45 di
    526 B il master SPI1 è programmato per 526 byte (`+0x04 = 0x20D`), ma il canale
    RX MDC sposta solo la parte allineata a 8 (`0x208` = 520); i 6 byte restanti

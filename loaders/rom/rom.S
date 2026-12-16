@@ -21,9 +21,11 @@ _rom_start:
 	.org 0x0000
 	B	_rom_block_check	/* type-5 record block validation */
 	.org 0x0014
-	B	_rom_delay_unit		/* script op 0: one delay unit */
+	B	_rom_delay_unit		/* imageB callback slot +0x20 (record_cb); contract unknown, harmless */
+	.org 0x0018
+	B	_rom_delay_unit		/* imageB callback slot +0x28 (delay): boot-script DATA op 0, args (ctx, ctx[24], 0,0,0,4) */
 	.org 0x003c
-	B	_rom_delay_unit	/* image B script op 0 callback (same contract as 0x14) */
+	B	_rom_delay_unit		/* imageB callback slot +0x18 (not used by ldr_boot) */
 	.org 0x1034
 	B	rom_unimpl_1034
 	.org 0x1038
