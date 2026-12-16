@@ -168,6 +168,20 @@ impl Clone for Memory {
         }
     }
 }
+/// DDR alias window. SDK <= 2.6 cores are linked at 0x4000_0000 (e.g. 0052
+/// V2.6.17: 3297 MOVT #0x40xx vs 83 #0xB0xx) while stage3 decompresses them
+/// into the DDR at 0xB000_0000 (nothing is ever written to 0x40xxxxxx), so on
+/// the hardware 0x4000_0000 is a second view of the same DDR. Accesses there
+/// are redirected to the 0xB000_0000 bank.
+const DDR_ALIAS_BASE: u32 = 0x4000_0000;
+const DDR_ALIAS_SIZE: u32 = 0x0200_0000;
+const DDR_BASE: u32 = 0xB000_0000;
+
+#[inline(always)]
+fn xl(addr: u32) -> u32 {
+    if addr.wrapping_sub(DDR_ALIAS_BASE) < DDR_ALIAS_SIZE { addr - DDR_ALIAS_BASE + DDR_BASE } else { addr }
+}
+
 impl Memory {
     pub fn new() -> Self {
         Self::with_audio(Arc::new(crate::audio::AudioBus::new()))
@@ -429,6 +443,7 @@ impl Memory {
 
     /// Read 32-bit word
     pub fn read32(&self, addr: u32) -> Result<u32, MemError> {
+        let addr = xl(addr);
         // Debug trace for thread pointer read
         if addr == 0xb05b75a0 || addr == 0xb05b763c {
             // We need to actually read the value to trace it
@@ -497,6 +512,7 @@ impl Memory {
 
     /// Write 32-bit word
     pub fn write32(&mut self, addr: u32, val: u32) -> Result<(), MemError> {
+        let addr = xl(addr);
         self.bump_code(addr);
         if addr & 0xFFF > 0xFFC { self.bump_code(addr.wrapping_add(4)); }
         // META hardware supports unaligned 32-bit accesses; emulate them
@@ -605,6 +621,7 @@ impl Memory {
     }
 
     pub fn read8(&self, addr: u32) -> Result<u8, MemError> {
+        let addr = xl(addr);
         if let Some(i) = self.ram_find(addr) {
             let (b, _, data) = &self.ram_regions[i];
             if let Some(v) = data.get((addr - b) as usize) { return Ok(*v); }
@@ -634,11 +651,13 @@ impl Memory {
     /// True when `addr` is plain memory (RAM fast path, or a data region
     /// without a peripheral): contents change only through our write paths.
     pub fn is_plain_mem(&self, addr: u32) -> bool {
+        let addr = xl(addr);
         if self.ram_find(addr).is_some() { return true; }
         self.regions.range(..=addr).next_back().map_or(false, |(_, r)| r.contains(addr) && r.peripheral.is_none() && r.data.is_some())
     }
 
     pub fn write8(&mut self, addr: u32, val: u8) -> Result<(), MemError> {
+        let addr = xl(addr);
         self.bump_code(addr);
         if let Some(i) = self.ram_find(addr) {
             let (b, _, data) = &mut self.ram_regions[i];
@@ -672,6 +691,7 @@ impl Memory {
 
     /// Get mutable slice for DMA/block operations
     pub fn get_slice_mut(&mut self, addr: u32, len: usize) -> Result<&mut [u8], MemError> {
+        let addr = xl(addr);
         let mut pg = addr & !0xFFF;
         while pg < addr.saturating_add(len as u32) { self.bump_code(pg); pg = match pg.checked_add(0x1000) { Some(v) => v, None => break }; }
         for (base, size, data) in &mut self.ram_regions {
@@ -687,6 +707,7 @@ impl Memory {
 
     /// Get immutable slice
     pub fn get_slice(&self, addr: u32, len: usize) -> Result<&[u8], MemError> {
+        let addr = xl(addr);
         for (base, size, data) in &self.ram_regions {
             let base_val = *base;
             let size_val = *size;
@@ -700,6 +721,7 @@ impl Memory {
 
     /// Find region containing address
     pub fn find_region(&self, addr: u32) -> Option<&MemRegion> {
+        let addr = xl(addr);
         self.regions.range(..=addr).next_back()
             .filter(|(_, r)| r.contains(addr))
             .map(|(_, r)| r)

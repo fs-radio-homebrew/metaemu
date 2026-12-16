@@ -674,6 +674,7 @@ fn main() -> anyhow::Result<()> {
     let mut net_fwd: Vec<String> = Vec::new();
     let mut wifi = false;
     let mut hw_path: Option<PathBuf> = None;
+    let mut autodetect_hw = false;
     let mut product_id: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter().skip(1);
@@ -682,6 +683,8 @@ fn main() -> anyhow::Result<()> {
             skin_id = it.next().cloned();
         } else if a == "--hw" {
             hw_path = it.next().map(PathBuf::from);
+        } else if a == "--autodetect-hw" {
+            autodetect_hw = true;
         } else if a == "--id" {
             product_id = it.next().cloned();
         } else if a == "--no-skin" {
@@ -713,6 +716,13 @@ fn main() -> anyhow::Result<()> {
         } else if a == "--dfu-strap" {
             // Emulator shortcut: boot image A directly via the boot straps.
             std::env::set_var("METAEMU_BOOT_IMAGE", "A");
+        } else if a == "--isu" {
+            // Firmware update file: build a bootable AT45 flash image (clean-room
+            // stage2 + imageB, written to the config's flash dir) and boot it.
+            let isu = match it.next() { Some(p) => PathBuf::from(p), None => anyhow::bail!("--isu needs a .isu.bin file") };
+            let cfg = MetaemuConfig::load(None)?;
+            let flash = metaemu_core::isu_to_flash(&isu, &cfg)?;
+            positional.insert(0, flash.to_string_lossy().into_owned());
         } else if a == "--usb-dir" {
             // USB Host Mass Storage: serve files from a local directory
             match it.next() {
@@ -721,6 +731,15 @@ fn main() -> anyhow::Result<()> {
             }
         } else {
             positional.push(a.clone());
+        }
+    }
+    // A firmware update file given as the image path is converted like --isu
+    // (it is not a flash dump: no stage2/imageB, no name field at 0x10800).
+    if let Some(first) = positional.first_mut() {
+        if is_isu_file(std::path::Path::new(first.as_str())) {
+            let cfg = MetaemuConfig::load(None)?;
+            let flash = metaemu_core::isu_to_flash(std::path::Path::new(first.as_str()), &cfg)?;
+            *first = flash.to_string_lossy().into_owned();
         }
     }
     let args: Vec<String> = std::iter::once(String::new()).chain(positional).collect();
@@ -799,6 +818,21 @@ fn main() -> anyhow::Result<()> {
     // them, --save-flash FILE writes them to another file instead.
     // The machine description is data: --hw / --id pick the product config for
     // either boot mode (the flash boot resolves it inside the loader).
+    // No --hw and no config/<id>.yaml for this product (or --autodetect-hw):
+    // derive the machine from the firmware signatures, save it as
+    // config/<id>_autodetect.yaml and boot with it.
+    if boot_mode == BootMode::FlashDump && hw_path.is_none() && std::env::var_os("METAEMU_HW_CONFIG").is_none() {
+        let raw = std::fs::read(&path)?;
+        let id = metaemu_core::hw::product_id_from_flash(&raw);
+        let have_cfg = id.map_or(false, |i| metaemu_core::hw::resolve(i).is_some());
+        if autodetect_hw || !have_cfg {
+            if !autodetect_hw {
+                println!("[HW] no config/{}.yaml for this product: autodetecting the hardware",
+                         id.map(|i| format!("{:04}", i)).unwrap_or_else(|| "<id>".into()));
+            }
+            hw_path = Some(autodetect_hw_config(&raw)?);
+        }
+    }
     if let Some(p) = &hw_path {
         std::env::set_var("METAEMU_HW_CONFIG", p);
     }
@@ -972,6 +1006,26 @@ fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<SkinView> {
     }
 }
 
+/// Firmware update file, recognised by its `.isu.bin` name.
+fn is_isu_file(p: &std::path::Path) -> bool {
+    p.file_name().and_then(|n| n.to_str())
+        .map_or(false, |n| n.to_ascii_lowercase().ends_with(".isu.bin"))
+}
+
+/// Autodetect the machine from the firmware (same as `metaemu-cli run-flash-rom
+/// --autodetect-hw`): writes config/<id>_autodetect.yaml, never config/<id>.yaml.
+fn autodetect_hw_config(raw: &[u8]) -> anyhow::Result<PathBuf> {
+    use metaemu_core::hw;
+    let core = metaemu_core::hwdetect::extract_core(raw).map(|(_, c)| c);
+    let mut cfg = hw::autodetect::detect(raw, core.as_deref());
+    hw::autodetect::prune(&mut cfg, std::path::Path::new("."));
+    let path = hw::autodetect_path(std::path::Path::new("."), &cfg.id);
+    hw::save(&cfg, &path)?;
+    println!("[HW] autodetected {} -> {} (copy it to config/{}.yaml to make it permanent)", cfg.id, path.display(), cfg.id);
+    for c in hw::autodetect::conflicts(&cfg) { println!("[HW] unresolved conflict: {}", c); }
+    Ok(path)
+}
+
 fn print_help() {
     print!("{}", r#"metaemu-ui - Frontier Silicon FS2026 (Imagination META) emulator, SDL3 front-end
 
@@ -980,6 +1034,9 @@ USAGE
 
   <flash.bin>   raw AT45DB flash dump (.bin/.BIN): full LLE boot (ROM -> stage2 -> image A/B)
   <map.json>    RAM image (core segments + map), with --hw/--id for the machine
+  --isu <file>  firmware update (.isu.bin): converted to a bootable flash image
+                in the flash dir of config/metaemu.yaml (default ./flash) and booted.
+                A positional path ending in .isu.bin is treated the same way.
   scale         OLED zoom factor (default 4)
   No path: the single flash dump in ./dump or ../dump, if there is exactly one.
 
@@ -987,6 +1044,9 @@ OPTIONS
   --hw <file>   hardware description YAML (default: config/<id>.yaml, the id taken
                 from the firmware name at flash 0x10800). Same as METAEMU_HW_CONFIG.
                 Without a flash image (RAM image mode) --hw or --id is required.
+  --autodetect-hw  derive the machine from the firmware signatures, save it as
+                config/<id>_autodetect.yaml and boot with it. Done automatically when
+                there is no --hw and no config/<id>.yaml for the product.
   --id <id>     product customisation id: the machine is config/<id>.yaml
   --skin <id>   force the product's skin (the `skin:` section of config/<id>.yaml;
                 the background image is sought in $METAEMU_SKIN_DIR, <exe>/skin, ./skin)

@@ -40,3 +40,6 @@ out.sap.bin
 /loaders/imageb/*.elf
 /loaders/imageb/*.dis
 /loaders/imageb/*.o
+
+# Hardware suggestions written by --autodetect-hw (adopt by renaming to <id>.yaml)
+/config/*_autodetect.yaml

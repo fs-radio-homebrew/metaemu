@@ -171,15 +171,39 @@ fn build_flash_image(isu: &Isu, fw_name: &str, stage2: &[u8], image_b: &[u8]) ->
     let base = app_page * 528;
     fl[base..base + isu.sap.len()].copy_from_slice(&isu.sap);
     
-    // FSMD from donor (use first 2 tail pages from donor backup)
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let donor_path = ["backup 580.bin", "../dump/backup 580.bin"].iter()
-        .map(|p| root.join(p)).find(|p| p.exists())
-        .ok_or_else(|| anyhow!("donor flash 'backup 580.bin' not found"))?;
-    let donor_backup = fs::read(&donor_path)?;
-    let tail_src = (8192 - 128) * 528;
-    let tail_dst = (pages - TAIL_PAGES) * 528;
-    fl[tail_dst..tail_dst + 2 * 528].copy_from_slice(&donor_backup[tail_src..tail_src + 2 * 528]);
-    
+    // FSMD (factory data, first 2 tail pages) from a donor dump when available.
+    // Search: METAEMU_DONOR, then "backup 580.bin" in cwd, cwd/dump, exe dir,
+    // exe dir/dump and the source tree. Without a donor the area stays erased.
+    match find_donor() {
+        Some(p) => {
+            let donor = fs::read(&p)?;
+            let tail_src = (DEFAULT_PAGES - TAIL_PAGES) * PAGE;
+            if donor.len() >= tail_src + 2 * PAGE {
+                let tail_dst = (pages - TAIL_PAGES) * PAGE;
+                fl[tail_dst..tail_dst + 2 * PAGE].copy_from_slice(&donor[tail_src..tail_src + 2 * PAGE]);
+                println!("ISU: FSMD factory pages from donor {}", p.display());
+            } else {
+                eprintln!("ISU: donor {} too small, FSMD left erased", p.display());
+            }
+        }
+        None => eprintln!("ISU: no donor dump found (set METAEMU_DONOR=<flash dump>), FSMD left erased"),
+    }
+
     Ok(fl)
+}
+
+fn find_donor() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(p) = std::env::var_os("METAEMU_DONOR").map(PathBuf::from) {
+        if p.exists() { return Some(p); }
+    }
+    let name = "backup 580.bin";
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(c) = std::env::current_dir() { dirs.push(c.clone()); dirs.push(c.join("dump")); }
+    if let Some(e) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        dirs.push(e.clone()); dirs.push(e.join("dump"));
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    dirs.push(src.clone()); dirs.push(src.join("../dump"));
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.exists())
 }

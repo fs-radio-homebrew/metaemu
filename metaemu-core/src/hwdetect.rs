@@ -25,7 +25,7 @@ const SIGS: &[(&str, Mode, &[&[u8]], &str)] = &[
     ("USB_MEDIA", Mode::Any, &[b"platform_init_start_usb_stack"], "USB host / mass storage"),
     ("ETHERNET",  Mode::Any, &[b"saveEthConfig", b"net.wired.macaddress"], "wired network config"),
     ("ETH_KSZ8851", Mode::Any, &[b"KSZ8851", b"ksz8851", b"KS8851"], "Micrel KSZ8851 Ethernet MAC/PHY driver"),
-    ("WIFI",      Mode::Any, &[b"wps_wlan", b"netcfgWlanSetConfig"], "WLAN"),
+    ("WIFI",      Mode::Any, &[b"wps_wlan", b"netcfgWlanSetConfig", b"wlan/wlan_8782/", b"netremote.sys.net.wlan."], "WLAN"),
     ("AUX_IN",    Mode::Any, &[b"Aux in", b"Auxiliary Input"], "analogue aux input"),
     ("BLUETOOTH", Mode::Any, &[b"Bluetooth", b"a2dp", b"avrcp"], "Bluetooth"),
     ("SPOTIFY",   Mode::Any, &[b"SPOTIFY"], "Spotify Connect"),

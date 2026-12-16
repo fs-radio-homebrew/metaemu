@@ -1,0 +1,27 @@
+# config/0015.yaml — Pinell Supersound II (customisation 0015)
+#
+# Name from frontier-silicon-firmwares/README.md (FS2026-0500-0015).
+# Derived from `metaemu-cli run-flash-rom --autodetect-hw` on V2.5.15:
+#   128x64 mono OLED on the 0x02041200 3-lane front-panel engine, FM/RDS,
+#   Marvell 88W8782 Wi-Fi (net/stack/wlan/wlan_8782), no DAB, no KSZ8851.
+# Firmwares V2.5.15 / V2.6.17 are SDK <= 2.6 cores linked at 0x4000_0000
+# (DDR alias, see metaemu-core/src/memory.rs).
+#
+#   soc.model  → config/fs1230.yaml        the die
+#   soc.module → config/fs2026-5-WF.yaml   Wi-Fi + FM
+
+id: "0015"
+product: "Pinell Supersound II"
+
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+
+devices:
+  - { kind: front_panel, base: 0x02040000, name: front_panel }
+  - { kind: adc,         base: 0x02047000, name: adc }
+
+declared:
+  - "128x64 OLED on the front-panel 3-lane engine (controller init not recovered)"
+  - "FM/RDS tuner front-end (FSB)"
+  - "streaming services (Spotify/DLNA/multiroom)"
