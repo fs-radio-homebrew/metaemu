@@ -11,7 +11,7 @@ devices:
   base: '0x02047000'
   name: adc
 declared:
-- graphic OLED on the bit-bang cmd/data registers at 0x02058000
+- SSD1309-compatible 128x64 OLED on the SPI1 master (GPIO chip-select + D/C)
 - S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
 - DAB/DAB+ and FM/RDS tuner front-end (FSB)
 - Bluetooth A2DP stack
