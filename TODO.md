@@ -299,7 +299,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Dare un nome ai keycode specifici di prodotto (noti solo 0x00 Menu,
       0x01 Select, 0x02 Standby, 0x03 Back, 0x0D Alarm, 0x0F Mode; 0x26 Preset
       e 0x3C Mode sulla famiglia 0286/0309/0802): un controllo emulatore per famiglia.
-- [ ] 0286: verificare il verso dello scroll (`invert` encoder 1) nella UI.
+- [x] 0286: verificare il verso dello scroll (`invert` encoder 1) nella UI.
 - [ ] Cablaggio encoder statico per le radio senza flash (struct cfg di `keypad_open`).
 - [ ] `ladder_value()` assume le soglie standard 77..967: renderlo per-board
       (0084, 0240, 0203, 0259/0260 a 8 livelli, 0310/0723 a 6).
