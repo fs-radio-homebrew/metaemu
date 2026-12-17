@@ -598,14 +598,14 @@ impl EmulatorApp {
         println!("CPU reset");
     }
 
-    /// CPU-load badge in the top-right corner of the window (SDL built-in
-    /// 8x8 debug font): emulated-core load and emulation speed.
-    fn draw_load_badge(&mut self) {
+    /// CPU-load badge at the right edge of the window, at height `y` (SDL
+    /// built-in 8x8 debug font): emulated-core load and emulation speed.
+    fn draw_load_badge(&mut self, y: f32) {
         if self.load_text.is_empty() { return; }
         let Ok((w, _)) = self.canvas.output_size() else { return };
         let lines: Vec<&str> = self.load_text.lines().collect();
         let tw = 8.0 * lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32;
-        let (x, y) = (w as f32 - tw - 12.0, 6.0);
+        let x = w as f32 - tw - 12.0;
         self.canvas.set_draw_color(Color::RGBA(0, 0, 0, 200));
         let _ = self.canvas.fill_rect(sdl3::render::FRect::new(x - 6.0, y - 4.0, tw + 12.0, 12.0 * lines.len() as f32 + 6.0));
         self.canvas.set_draw_color(Color::RGB(120, 255, 120));
@@ -627,11 +627,24 @@ impl EmulatorApp {
         self.canvas.set_draw_color(Color::RGB(30, 30, 40));
         self.canvas.clear();
 
-        // Render the display (left side): colour TFT or OLED
-        if let Some((w, h)) = self.tft {
-            self.render_tft(Rect::new(10, 10, w * 2, h * 2))?;
+        // Render the display (colour TFT or OLED) as large as the window
+        // allows, clear of the status bar and of the debug panel.
+        let panel_w = if self.debug_overlay.is_visible() { debug::PANEL_W } else { 0 };
+        let area = Rect::new(
+            MARGIN as i32,
+            MARGIN as i32,
+            win_w.saturating_sub(panel_w + 2 * MARGIN).max(1),
+            win_h.saturating_sub(STATUS_H + 2 * MARGIN).max(1),
+        );
+        let (w, h) = self.tft.unwrap_or((OLED_WIDTH, OLED_HEIGHT));
+        let dst = fit_rect(w, h, area);
+        // Unlit pixels are drawn transparent (skin mode): back them in black.
+        self.canvas.set_draw_color(Color::RGB(0, 0, 0));
+        self.canvas.fill_rect(dst)?;
+        if self.tft.is_some() {
+            self.render_tft(dst)?;
         } else {
-            self.oled_display.render(&mut self.canvas, 10, 10)?;
+            self.oled_display.render_into(&mut self.canvas, dst)?;
         }
 
         // Render debug overlay (right side)
@@ -641,13 +654,12 @@ impl EmulatorApp {
         }
 
         // Status bar at bottom
-        let (win_w, win_h) = self.canvas.output_size()?;
-        let status_y = win_h as i32 - 30;
+        let status_y = win_h as i32 - STATUS_H as i32;
         self.canvas.set_draw_color(Color::RGB(20, 20, 30));
-        self.canvas.fill_rect(Rect::new(0, status_y, win_w, 30))?;
+        self.canvas.fill_rect(Rect::new(0, status_y, win_w, STATUS_H))?;
 
-        // Present
-        self.draw_load_badge();
+        // Present (the load badge goes in the status bar, off the display)
+        self.draw_load_badge(status_y as f32 + 4.0);
         self.canvas.present();
         Ok(())
     }
@@ -680,7 +692,7 @@ impl EmulatorApp {
             self.debug_overlay.render(&mut self.canvas, &st.cpu)?;
         }
 
-        self.draw_load_badge();
+        self.draw_load_badge(6.0);
         self.canvas.present();
         Ok(())
     }
@@ -984,12 +996,31 @@ fn detect_skin_id(flash: &std::path::Path) -> Option<String> {
     let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
     let name = std::str::from_utf8(&buf[..end]).ok()?;
     if !name.starts_with("ir-mmi-") { return None; }
-    // ir-mmi-<module>-<variant>-<custom>_V<version>
+    // ir-mmi-<module>-<variant>-<custom>[-<model>]_V<version>, where <custom>
+    // is the last 4-digit field ("...-0041-RD93i_V..." -> "0041").
     let head = name.split('_').next()?;
-    let id = head.rsplit('-').next()?;
+    let is_custom = |f: &&str| f.len() == 4 && f.bytes().all(|b| b.is_ascii_digit());
+    let id = head.rsplit('-').find(is_custom).or_else(|| head.rsplit('-').next())?;
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) { return None; }
     println!("  Firmware: {name} -> skin '{id}'");
     Some(id.to_string())
+}
+
+/// Plain UI: height of the status bar and margin around the display.
+const STATUS_H: u32 = 30;
+const MARGIN: u32 = 10;
+
+/// Largest `w` x `h` proportioned rectangle that fits in `area`, centred.
+fn fit_rect(w: u32, h: u32, area: Rect) -> Rect {
+    let scale = (area.width() as f32 / w as f32).min(area.height() as f32 / h as f32);
+    let dw = ((w as f32 * scale) as u32).max(1);
+    let dh = ((h as f32 * scale) as u32).max(1);
+    Rect::new(
+        area.x() + (area.width().saturating_sub(dw) / 2) as i32,
+        area.y() + (area.height().saturating_sub(dh) / 2) as i32,
+        dw,
+        dh,
+    )
 }
 
 /// Base text of the window title bar.

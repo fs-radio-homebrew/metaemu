@@ -3,6 +3,9 @@ use sdl3::pixels::Color;
 use sdl3::render::{Canvas, FRect};
 use sdl3::video::Window;
 
+/// Width of the overlay panel, in pixels.
+pub const PANEL_W: u32 = 400;
+
 /// Debug overlay for register display, disassembly, memory view
 pub struct DebugOverlay {
     pub visible: bool,
@@ -86,7 +89,7 @@ impl DebugOverlay {
         }
 
         let (win_w, win_h) = canvas.output_size()?;
-        let panel_w = 400;
+        let panel_w = PANEL_W as i32;
         let panel_x = win_w as i32 - panel_w;
         let panel_y = 0;
         let panel_h = win_h as i32;

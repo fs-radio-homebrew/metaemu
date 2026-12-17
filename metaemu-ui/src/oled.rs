@@ -135,6 +135,7 @@ impl OledDisplay {
     }
 
     /// Render to canvas directly (no texture needed)
+    #[allow(dead_code)]
     pub fn render(&mut self, canvas: &mut Canvas<Window>, x: i32, y: i32) -> anyhow::Result<()> {
         self.update_pixel_buffer();
 
@@ -187,7 +188,10 @@ impl OledDisplay {
         use sdl3::surface::Surface;
         // Build an RGBA surface at native 128x64 from the framebuffer.
         let color_on = if self.inverted { (0u8, 0u8, 0u8, 255) } else { (255u8, 255u8, 255u8, 255) };
-        let color_off = if self.inverted { (255u8, 255u8, 255u8, 255) } else { (0u8, 0u8, 0u8, 255) };
+        // RGBA8888 is a packed format (alpha is the first byte here): unlit
+        // pixels are transparent white, so they show what is underneath and
+        // filtering neither tints nor dims the lit ones.
+        let color_off = if self.inverted { (255u8, 255u8, 255u8, 255) } else { (0u8, 255u8, 255u8, 255) };
         let mut rgba = vec![0u8; (OLED_WIDTH * OLED_HEIGHT * 4) as usize];
         for y in 0..OLED_HEIGHT {
             for x in 0..OLED_WIDTH {
@@ -201,7 +205,12 @@ impl OledDisplay {
         }
         let surface = Surface::from_data(&mut rgba, OLED_WIDTH, OLED_HEIGHT, OLED_WIDTH * 4, sdl3::pixels::PixelFormatEnum::RGBA8888.into())?;
         let creator = canvas.texture_creator();
-        let texture = creator.create_texture_from_surface(&surface)?;
+        let mut texture = creator.create_texture_from_surface(&surface)?;
+        // Crisp pixels when enlarged; close to 1:1 nearest would make uneven
+        // columns, so leave the default filter there.
+        if dst.width() >= 3 * OLED_WIDTH {
+            texture.set_scale_mode(sdl3::render::ScaleMode::Nearest);
+        }
         canvas.copy(&texture, None, Some(sdl3::render::FRect::new(dst.x() as f32, dst.y() as f32, dst.width() as f32, dst.height() as f32)))?;
         Ok(())
     }
