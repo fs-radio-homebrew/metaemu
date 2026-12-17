@@ -43,11 +43,15 @@ pub struct St7565 {
     addr_mode: u8,
     col_range: (usize, usize),
     page_range: (usize, usize),
+    /// First RAM column shown on the glass: 0 for 128-column controllers,
+    /// 2 for the SSD1305 (132-column RAM) of 0052, whose driver writes pages
+    /// starting at column 2.
+    pub col_offset: usize,
 }
 
 impl Default for St7565 {
     fn default() -> Self {
-        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0, ssd: false, ssd_cmd: 0, ssd_args: 0, ssd_arg0: 0, addr_mode: 2, col_range: (0, LCD_W - 1), page_range: (0, LCD_PAGES - 1) }
+        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0, ssd: false, ssd_cmd: 0, ssd_args: 0, ssd_arg0: 0, addr_mode: 2, col_range: (0, LCD_W - 1), page_range: (0, LCD_PAGES - 1), col_offset: 0 }
     }
 }
 
@@ -59,7 +63,9 @@ impl St7565 {
         if !self.ssd && matches!(c, 0xFD | 0xD5 | 0xA8 | 0xD3 | 0xDA | 0xD9 | 0xDB | 0x8D) { self.ssd = true; }
         if self.ssd {
             // Commands with arguments (SSD1309 datasheet).
-            let n = match c { 0x21 | 0x22 => 2, 0x20 | 0x81 | 0x8D | 0xA8 | 0xD3 | 0xD5 | 0xD8 | 0xD9 | 0xDA | 0xDB | 0xFD => 1, _ => 0 };
+            // SSD1305 adds 0x91 (look-up table, 4 args), 0x82 (colour-bank
+            // contrast) and 0xAD (master configuration).
+            let n = match c { 0x91 => 4, 0x21 | 0x22 => 2, 0x20 | 0x81 | 0x82 | 0x8D | 0xA8 | 0xAD | 0xD3 | 0xD5 | 0xD8 | 0xD9 | 0xDA | 0xDB | 0xFD => 1, _ => 0 };
             if n > 0 { self.ssd_cmd = c; self.ssd_args = n; return; }
             // 0x26..0x2F scroll/0xE3 NOP: no visible state here.
             if matches!(c, 0x23..=0x3F) || c == 0xE3 { return; }
@@ -87,7 +93,7 @@ impl St7565 {
             (0x20, _) => self.addr_mode = a & 3,
             (0x21, false) | (0x22, false) => self.ssd_arg0 = a,
             (0x21, true) => {
-                self.col_range = ((self.ssd_arg0 as usize) % LCD_W, (a as usize) % LCD_W);
+                self.col_range = (self.ssd_arg0 as usize, a as usize);
                 self.col = self.col_range.0;
             }
             (0x22, true) => {
@@ -98,7 +104,8 @@ impl St7565 {
         }
     }
     pub fn data(&mut self, d: u8) {
-        if self.col < LCD_W { self.fb[self.page * LCD_W + self.col] = d; }
+        let x = self.col.wrapping_sub(self.col_offset);
+        if x < LCD_W { self.fb[self.page * LCD_W + x] = d; }
         self.frames += 1;
         if !self.ssd { self.col += 1; return; }
         match self.addr_mode {

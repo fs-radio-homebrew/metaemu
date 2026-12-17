@@ -1,142 +1,49 @@
-# config/0052.yaml — TechniSat DigitRadio 580 (customisation 0052)
+# config/0052.yaml — Argon Audio iNet3+ (customisation 0052)
 #
-# Same radio as 0286 (frontier-silicon-firmwares README: FS2026-0500-0052 =
-# Technisat DigitRadio 580); copied from config/0286.yaml. Firmwares:
-# V2.6.17 (old 0x4000_0000 layout), V2.9.10, V2.11.12 (same build as 0286).
-#
-# Only the delta of this product:
+# The Frontier model registry (and frontier-silicon-firmwares/README.md) lists
+# 0052 as "TechniSat DigitRadio 580", but the binary says Argon: vendor host
+# argon{,2}.wifiradiofrontier.com, "Argon iNet3+", "UNDOK Argon iNet3",
+# "inet3plus" (see sdk/docs/SIBLINGS_EX65933.md). Firmwares: V2.6.17 (SDK
+# <= 2.6, core linked at 0x4000_0000), V2.9.10, V2.11.12.
 #
 #   soc.model  → config/fs1230.yaml          the die
 #   soc.module → config/fs2026-5-WEB.yaml    Wi-Fi + Ethernet + DAB + FM
 #
-# Everything below is either a board device (new window) or an amendment of a
-# die device (same window: flags are unioned, I2C slaves appended).
+# Display (V2.11.12, Ghidra project fs0052_ram):
+#   boot FUN_b03ef248 -> b0428ff4 -> splash FUN_b042d83c ("STARTING ....")
+#     -> b042db50 -> panel init FUN_b04310e8
+#   panel init opens I2C bus 2 (FUN_b03f006c: 9 SCL clocks + STOP recovery)
+#   and writes to address 0x7A (7-bit 0x3D) an SSD1305 init:
+#     00 D5 A0 A8 3F D3 00 40 AD 8E D8 05 20 02 A1 C8 DA 12 91 3F 3F 3F 3F
+#     81 6F 82 6F D9 D2 DB 34 A4 A6 ..., then 00 21 00 83, 00 A1, 00 C8,
+#     00 21 04 83, 00 AF
+#   page write FUN_b0430f84: 00 B0+page 1x 0x (column + 2) then 40 + data in
+#   0x30-byte chunks; display task entry 0xb04289a0 (created by b0428fa8).
+#   Observed in metaemu: the writes go to SCB 0x02043700 address 0x3D.
+#   The 0x02041200 3-lane engine is not the panel path on this board.
 
 id: "0052"
-product: "TechniSat DigitRadio 580"
+product: "Argon Audio iNet3+"
 
 soc:
   model: fs1230
   module: fs2026-5-WEB
 
-# Audible path, in signal order: the die's serial audio port feeds the PT2314
-# (input select, volume, tone) and its output the STA333 DDX amplifier. Both
-# models are therefore in the PCM path: what the host sink (SDL) plays follows
-# the volume/mute the firmware programs over I2C. `audser` alone would mean a
-# DAC/amplifier outside the emulator; `none` would discard the PCM.
-audio:
-  output: [pt2314, sta333]
-
-# Boot straps: the key-ladder voltages (AUX ADC counts) that select image A
-# (USB DFU) at power-on. imageB reads ch1 and, when it falls in the board's
-# ladder window (450..488 here), soft-resets into the DFU image; ch2 is the
-# 219..257 reference window. Below: window centres. `METAEMU_BOOT_KEYS=dfu`
-# holds them, exactly like pressing the keys on the radio.
-boot:
-  dfu_keys: { ch1: 469, ch2: 238 }
-
 devices:
-  # --- front panel: NE8251 OLED module (SSD1309-compatible, 128x64) -------
-  # Driven through the SPI1 master (0x02043300) with chip-select on GPIO
-  # bank1 pin7 and D/C on bank8 pin10, not through the 0x02041200 3-lane
-  # engine: a 300M-instruction watch shows zero accesses in
-  # 0x02040000..0x02041FFF while 0x020433xx carries the SSD1309 init
-  # (fd 12 ae d5 a0 a8 3f d3 00 40 d8 04 20 02 a0 c0 da 12 81 ff d9 82
-  # db 34 a4 a6 af) and the frame writes. `lcd_panel` mirrors the controller
-  # RAM so both the UI and the CLI can read the framebuffer back.
+  # --- front panel: SSD1305 128x64 OLED on I2C (SCB2, 0x7A) ---------------
+  # `lcd_panel` mirrors the panel controller for the UI and the CLI trace.
   - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
-  - { kind: adc,         base: 0x02047000, name: adc }   # key ladders + FS1230 audio clock/PLL
-  # UART0 (class-12) used for the CD mechanism MCU is the die component from
-  # fs1230.yaml (Fpmcu model, word-stride 16550); 0286 speaks its CD-MCU
-  # framing, so no additional UART device is declared here.
+  - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0x7A, dev: ssd1305 } ] }
+  - { kind: adc,         base: 0x02047000, name: adc }   # key ladders
 
-  # --- FSB ports this board uses ------------------------------------------
+  # --- audio processor: PT2314 at 0x88 on I2C bus 1 (FUN_b0430cb8) --------
+  - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 } ] }
+
+  # --- FSB ports (DAB/FM front-end) ---------------------------------------
   - { kind: fsb_port,    base: 0x02017000, name: "FSB port 20", irq: 37 }
   - { kind: fsb_port,    base: 0x02019000, name: "FSB port 43", irq: 43 }
 
-  # --- amendments of die devices (I2C devices on this board) --------------
-  - { kind: scb,         base: 0x02043000, slaves: [ { addr: 0x88, dev: pt2314 }, { addr: 0x38, dev: sta333 } ] }
-  - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0xB0, dev: aw9523b } ] }
-
-  # Not used by this product, therefore absent (each one is a real choice, not a
-  # default):
-  #
-  #   front_panel  0x02040000 — the 3-lane streaming engine; the NE8251 here is
-  #                            programmed over SPI1, so this window stays silent.
-  #   display_ctrl 0x02062000 — the SDIO host of the Wi-Fi module, not a display.
-
 declared:
-  - "NE8251 OLED module: SSD1309-compatible 128x64 controller on SPI1 (GPIO CS + D/C)"
-  - "FS1230 audio DSP / MCP path (no model yet)"
-
-skin:
-  source_file: 0286.png
-  display_region: { x0: 0.348, y0: 0.177, x1: 0.647, y1: 0.389 }
-  buttons:
-    - button_id: Preset
-      keycode: 'f1'
-      shape: { cx: 449, cy: 372, r: 22 }
-      #panel: "ladder:2:2"
-      panel: "ladder:1:3"
-    - button_id: Menu
-      keycode: 'm'
-      shape: { cx: 350, cy: 372, r: 22 }
-      panel: "ladder:1:4"
-    - button_id: Up
-      keycode: 'up'
-    - button_id: Down
-      keycode: 'down'
-    - button_id: Info
-      keycode: 'i'
-      shape: { x: 310, y: 284, w: 90, h: 20 }
-    - button_id: Back
-      keycode: 'backspace'
-      shape: { cx: 549, cy: 372, r: 22 }
-    - button_id: Mute
-      keycode: 'mute'
-      shape: { x: 40, y: 284, w: 90, h: 20 }
-    - button_id: alarm
-      keycode: 'f12'
-      shape: { x: 130, y: 284, w: 90, h: 20 }
-    - button_id: sleep
-      keycode: 'end'
-      shape: { x: 220, y: 284, w: 90, h: 20 }
-    - button_id: eject
-      keycode: 'f10'
-      shape: { cx: 694, cy: 252, r: 12 }
-    - button_id: prev
-      keycode: 'f6'
-      shape: { x: 400, y: 284, w: 90, h: 20 }
-    - button_id: next
-      keycode: 'f7'
-      shape: { x: 490, y: 284, w: 90, h: 20 }
-    - button_id: pause
-      keycode: 'f8'
-      shape: { x: 580, y: 284, w: 90, h: 20 }
-    - button_id: stop
-      keycode: 'f9'
-      shape: { x: 670, y: 284, w: 90, h: 20 }
-    - button_id: Mode
-      keycode: 'f11'
-      shape: { cx: 250, cy: 372, r: 22 }
-      panel: ladder:2:0
-      #same function!?
-      #panel: ladder:1:5
-  rotary_buttons:
-    - label: standby-volume
-      cx: 133
-      cy: 376
-      r: 52
-      cw_keycode: '+'
-      ccw_keycode: '-'
-      press_keycode: 'escape'
-      panel_encoder: 0
-    - label: scroll+select-snooze
-      cx: 665
-      cy: 376
-      r: 52
-      cw_keycode: 'pagedown'
-      ccw_keycode: 'pageup'
-      press_keycode: 'insert'
-      panel_press: 'ladder:1:1'
-      panel_encoder: 1
+  - "SSD1305 128x64 OLED on I2C bus 2 (SCB 0x02043700, address 0x7A)"
+  - "PT2314 audio processor on I2C bus 1 (0x88); amplifier not identified"
+  - "DAB/DAB+ and FM/RDS tuner front-end behind the FSB (no model yet)"

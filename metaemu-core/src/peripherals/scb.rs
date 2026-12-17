@@ -332,6 +332,54 @@ pub enum ScbSlave {
     Pt2314,
     Sta333,
     Aw9523b,
+    /// SSD1305-class 128x64 OLED on I2C (attached with [`Scb::attach_oled`]:
+    /// it needs the shared panel controller, so `with_devices` skips it).
+    Ssd1305,
+}
+
+/// SSD1305-class OLED controller on I2C (0052 Argon iNet3+: SCB2 0x02043700,
+/// address 0x3D / 0x7A).
+///
+/// Every write starts with a control byte: bit 6 (D/C#) selects data (1) or
+/// commands (0); bit 7 (Co) = 1 means "one byte follows, then another control
+/// byte", Co = 0 means "all remaining bytes are of this kind". The bytes go
+/// to the same [`St7565`] model the UI mirrors through `lcd_panel`.
+///
+/// Driver evidence (fs0052_ram): init FUN_b04310e8 sends
+/// `00 D5 A0 A8 3F D3 00 40 AD 8E D8 05 20 02 A1 C8 DA 12 91 3F 3F 3F 3F
+/// 81 6F 82 6F D9 D2 DB 34 A4 A6 ..`, then `00 AF`; page writes
+/// FUN_b0430f84 send `00 B0+p 1x 0x` (column + 2: 132-column RAM, 128-pixel
+/// glass) and `40` + 0x30-byte chunks.
+struct Ssd1305 {
+    lcd: Arc<Mutex<crate::peripherals::st7565::St7565>>,
+}
+
+impl I2cSlave for Ssd1305 {
+    fn address(&self) -> u8 { 0x7A }
+    fn write(&mut self, data: &[u8]) -> Result<(), String> {
+        let mut lcd = self.lcd.lock().unwrap();
+        let mut i = 0;
+        while i < data.len() {
+            let ctrl = data[i];
+            i += 1;
+            let is_data = ctrl & 0x40 != 0;
+            let single = ctrl & 0x80 != 0;
+            let end = if single { (i + 1).min(data.len()) } else { data.len() };
+            for &b in &data[i..end] {
+                if is_data { lcd.data(b); } else { lcd.command(b); }
+            }
+            i = end;
+        }
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        // Status byte: bit 6 = display off.
+        let off = !self.lcd.lock().unwrap().on;
+        for b in buf.iter_mut() { *b = if off { 0x40 } else { 0 }; }
+        Ok(buf.len())
+    }
+    fn name(&self) -> &str { "SSD1305 OLED (I2C)" }
+    fn as_any(&self) -> &dyn std::any::Any { self }
 }
 
 pub struct Scb {
@@ -412,6 +460,7 @@ impl Scb {
                     None => Box::new(Sta333::new()),
                 },
                 ScbSlave::Aw9523b => Box::new(Aw9523::new()),
+                ScbSlave::Ssd1305 => continue, // needs the panel: attach_oled
             };
             sl.insert(addr, slave);
         }
@@ -422,6 +471,13 @@ impl Scb {
                trace: crate::env_flag!("METAEMU_TRACE_SCB"),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
                armed: false, pending_count: 0, stages }
+    }
+
+    /// Attach an I2C OLED (SSD1305 class) at the 8-bit address `addr`, drawing
+    /// into the shared panel controller (the one `lcd_panel` mirrors).
+    pub fn attach_oled(&mut self, addr: u8, lcd: Arc<Mutex<crate::peripherals::st7565::St7565>>) {
+        lcd.lock().unwrap().col_offset = 2; // 132-column RAM, 128-pixel glass
+        self.slaves.insert(addr, Box::new(Ssd1305 { lcd }));
     }
 
     /// The gain stage of the audio processor with this model name, when the
@@ -542,6 +598,15 @@ impl Peripheral for Scb {
         if let Some(r) = self.regs.get_mut(off as usize / 4) { *r = val; }
         match off {
             0x2C => self.status &= !val, // write-1-to-clear
+            // The 0052 HAL (FUN_80037870 -> FUN_8003b048) keeps the length in
+            // its own driver struct and leaves +0x38 at 0: its ISR feeds +0x10
+            // on every "TX room" interrupt and, after the last byte, drops the
+            // TX-room bit from the mask and waits for DONE. That is the end of
+            // the write: deliver it now (multi-byte OLED commands/data).
+            0x30 if self.armed && !self.tx_buffer.is_empty()
+                && old & ST_TXROOM != 0 && val & ST_TXROOM == 0 => {
+                self.execute_transfer();
+            }
             // Arming the DONE (0x200) mask with the start armed (+0x6C bit0)
             // begins a (fresh or chained) master transfer. Delivery is deferred
             // until the bytes arrive via +0x10.
@@ -567,7 +632,10 @@ impl Peripheral for Scb {
                 if self.armed { self.status |= ST_TXROOM; }
                 // Some drivers program the length in +0x38 (count - 1) and
                 // expect the end-of-transfer as soon as the last byte is in.
-                if self.armed && self.pending_count > 0 && self.tx_buffer.len() >= self.pending_count {
+                // Only when +0x38 programmed an explicit multi-byte length; a
+                // count of 1 (+0x38 = 0) is also what the 0052 HAL leaves
+                // there for any length, so that case ends on the mask write.
+                if self.armed && self.pending_count > 1 && self.tx_buffer.len() >= self.pending_count {
                     self.execute_transfer();
                 }
             }
@@ -610,14 +678,46 @@ mod tests {
         scb.write32(scb.base + 0x6C, 1).unwrap();
         assert_eq!(scb.status & ST_DONE, 0, "must not complete before TX data arrives");
 
-        // ISR (FUN_8003af28) feeds the single TX byte to +0x10: 00vvvvvv
-        // volume command with value 0x14 (20).
+        // ISR (FUN_8003af28) enables "TX room", feeds the single TX byte to
+        // +0x10 (00vvvvvv volume command, value 0x14 = 20), then drops "TX
+        // room" from the mask and waits for DONE.
+        scb.write32(scb.base + 0x30, ST_DONE | ST_TXROOM).unwrap();
         scb.write32(scb.base + 0x10, 0x14).unwrap();
+        scb.write32(scb.base + 0x30, ST_DONE).unwrap();
 
-        // Expected count (1) reached -> delivered to the 0x88 slave + DONE.
+        // End of the write -> delivered to the 0x88 slave + DONE.
         assert_ne!(scb.status & ST_DONE, 0, "transfer must complete after all TX bytes");
         let pt = scb.slaves.get(&0x88).unwrap().as_any().downcast_ref::<Pt2314>().unwrap();
         assert_eq!(pt.volume, 0x14, "TX data must reach the addressed slave");
+    }
+
+    #[test]
+    fn oled_multibyte_write_ends_on_mask_and_draws() {
+        // 0052 HAL: +0x38 stays 0 whatever the length; the write ends when the
+        // ISR drops "TX room" from the mask. Commands then data to 0x7A.
+        let lcd = Arc::new(Mutex::new(crate::peripherals::st7565::St7565::default()));
+        let mut scb = Scb::with_devices(SCB2_BASE, irq(), 18, &[], &[]);
+        scb.attach_oled(0x7A, lcd.clone());
+        let mut xfer = |scb: &mut Scb, bytes: &[u8]| {
+            scb.write32(scb.base + 0x04, 0x3D).unwrap();
+            scb.write32(scb.base + 0x38, 0).unwrap();
+            scb.write32(scb.base + 0x6C, 0).unwrap();
+            scb.write32(scb.base + 0x6C, 1).unwrap();
+            scb.write32(scb.base + 0x30, ST_DONE | ST_TXROOM).unwrap();
+            for &b in bytes {
+                scb.write32(scb.base + 0x10, b as u32).unwrap();
+                assert_eq!(scb.status & ST_DONE, 0, "no DONE before the ISR finishes");
+            }
+            scb.write32(scb.base + 0x30, ST_DONE).unwrap();
+            assert_ne!(scb.status & ST_DONE, 0);
+        };
+        xfer(&mut scb, &[0x00, 0xD5, 0xA0, 0x91, 0x3F, 0x3F, 0x3F, 0x3F, 0xAF]);
+        xfer(&mut scb, &[0x00, 0xB3, 0x12, 0x02]); // page 3, column 0x22
+        xfer(&mut scb, &[0x40, 0xAA, 0x55]);
+        let l = lcd.lock().unwrap();
+        assert!(l.on, "AF after the 4-argument 0x91 command");
+        // RAM column 0x22 is glass column 0x20 (offset 2).
+        assert_eq!(&l.fb[3 * 128 + 0x20..3 * 128 + 0x22], &[0xAA, 0x55]);
     }
 
     #[test]
@@ -671,7 +771,11 @@ mod tests {
             scb.write32(scb.base + 0x6C, 0).unwrap();
             scb.write32(scb.base + 0x38, 0).unwrap();
             scb.write32(scb.base + 0x6C, 1).unwrap();
+            // ISR: enable "TX room", feed the byte, then drop "TX room" and
+            // wait for DONE (the end of the write, as the firmware HAL does).
+            scb.write32(scb.base + 0x30, ST_DONE | ST_TXROOM).unwrap();
             scb.write32(scb.base + 0x10, cmd).unwrap();
+            scb.write32(scb.base + 0x30, ST_DONE).unwrap();
         }
 
         // Volume command 0x0C: 12 steps x 1.25 dB = -15 dB.

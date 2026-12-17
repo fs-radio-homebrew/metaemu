@@ -91,6 +91,13 @@ pub fn detect(core: &[u8], cust: Option<&str>) -> Vec<(&'static str, &'static st
         Some("0364") => on.push(("LCD_14SEG_V2", "8-char 14-segment LCD (Roberts RS1)")),
         _ => {}
     }
+    // Panel on I2C: the controller init is sent with an 8-bit OLED address
+    // (0x78/0x7A) as the second argument of the transfer call (0052/0035
+    // Argon: FUN_b04310e8 -> FUN_b0430df0(bus, 0x7A, buf, 0x23, ..)).
+    if let Some(a) = oled_i2c_addr(core) {
+        let _ = a;
+        on.push(("OLED_I2C", "graphic OLED controller on I2C"));
+    }
     // TFT excludes every other panel type
     if on.iter().any(|(f, _)| *f == "TFT") {
         on.retain(|(f, _)| !matches!(*f, "OLED_FP_242" | "OLED_IDX_205" | "OLED_SSD1309" | "GFX" | "LCD_14SEG_V1" | "LCD_14SEG_V2"));
@@ -105,22 +112,26 @@ pub fn detect(core: &[u8], cust: Option<&str>) -> Vec<(&'static str, &'static st
 /// Returns (file offset of the routine, command bytes).
 pub fn init_sequences(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
     let mut regs: std::collections::HashMap<(u32, u32), u8> = Default::default();
-    let mut buf: std::collections::BTreeMap<u32, u8> = Default::default();
+    let mut buf: std::collections::BTreeMap<i32, u8> = Default::default();
     let (mut out, mut joined, mut jt, mut js) = (Vec::new(), Vec::<u8>::new(), None::<i64>, 0usize);
     for (i, c) in core.chunks_exact(4).enumerate() {
         let x = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         let top = x >> 24;
         if (top == 2 || top == 3) && x & 5 == 4 {
             regs.insert((top & 1, (x >> 19) & 0x1f), (x >> 3) as u8);           // MOV Dx,#imm16
-        } else if top == 0xa5 && matches!(x & 0x78, 0x68 | 0x70) && (x >> 16) & 7 == 7 {
-            let r = (((x & 0x78) == 0x70) as u32, (x >> 19) & 0x1f);              // SETB [A0StP+#k],Dx
-            if let Some(&v) = regs.get(&r) { buf.insert((x >> 7) & 0x3f, v); }
+        } else if top == 0xa5 && matches!(x & 0x7f, 0x68 | 0x70) && (x >> 16) & 7 == 7 {
+            // SETB only: the low bits also encode the width (0x74 = SETD).
+            let r = (((x & 0x7f) == 0x70) as u32, (x >> 19) & 0x1f);              // SETB [A0StP+#k],Dx
+            // Signed 8-bit offset: 0286 builds the buffer at small positive
+            // offsets, 0052 (I2C OLED driver) at negative ones (A0StP-67..).
+            if let Some(&v) = regs.get(&r) { buf.insert(((x >> 7) & 0xff) as u8 as i8 as i32, v); }
         } else if top == 0xab {                                                   // CALLR
             let mut d = ((x >> 3) & 0x1f_ffff) as i64;
             if d & 0x10_0000 != 0 { d -= 0x20_0000; }
             let t = (i * 4) as i64 + d;
-            let ks: Vec<u32> = buf.keys().copied().collect();
-            let ok = !ks.is_empty() && ks[0] == 0 && ks[ks.len() - 1] as usize + 1 == ks.len();
+            let ks: Vec<i32> = buf.keys().copied().collect();
+            // Contiguous run of stored bytes (wherever the buffer sits).
+            let ok = !ks.is_empty() && (ks[ks.len() - 1] - ks[0]) as usize + 1 == ks.len();
             let s: Vec<u8> = if ok { buf.values().copied().collect() } else { vec![] };
             if !s.is_empty() && Some(t) == jt { joined.extend(s); }
             else {
@@ -138,6 +149,24 @@ pub fn init_sequences(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
 }
 
 /// Identify the panel controller from an init command sequence.
+/// 8-bit I2C address used to send a recognised OLED init sequence: the word
+/// `MOV D0Ar2,#0x78|0x7A` within 0x300 bytes after the routine that builds it.
+pub fn oled_i2c_addr(core: &[u8]) -> Option<u8> {
+    for (off, seq) in init_sequences(core) {
+        if classify_init(&seq).is_none() { continue; }
+        let end = (off + 0x300).min(core.len() & !3);
+        for o in (off..end).step_by(4) {
+            let x = u32::from_le_bytes([core[o], core[o + 1], core[o + 2], core[o + 3]]);
+            // MOV D0Ar2,#imm16: unit D0 (top 0x02), register 3, x & 5 == 4.
+            if x >> 24 == 2 && (x >> 19) & 0x1f == 3 && x & 5 == 4 {
+                let imm = ((x >> 3) & 0xffff) as u8;
+                if imm == 0x78 || imm == 0x7A { return Some(imm); }
+            }
+        }
+    }
+    None
+}
+
 pub fn classify_init(s: &[u8]) -> Option<String> {
     let has = |p: &[u8]| s.windows(p.len()).any(|w| w == p);
     let any = |b: u8| s.contains(&b);
@@ -145,6 +174,11 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
     if any(0xd5) && (has(&[0xa8, 0x3f]) || has(&[0xa8, 0x1f])) && any(0xd9) {
         let rows = if has(&[0xa8, 0x1f]) { "128x32" } else { "128x64" };
         if has(&[0xad, 0x8b]) { return Some(format!("SH1106 {} OLED", rows)); }
+        // SSD1305: pulse-width look-up table (0x91, 4 args), colour-bank
+        // contrast (0x82) and master configuration (0xAD 0x8E): 132-column RAM.
+        if any(0x91) && (has(&[0xad, 0x8e]) || any(0x82)) {
+            return Some(format!("SSD1305 {} OLED (132-column RAM)", rows));
+        }
         if has(&[0x8d, 0x14]) { return Some(format!("SSD1306 {} OLED (internal charge pump)", rows)); }
         let d8 = if any(0xd8) { ", D8 area-colour cmd (SSD1305-compatible)" } else { "" };
         return Some(format!("SSD1309 {} OLED (external VCC, no charge pump{})", rows, d8));
@@ -161,13 +195,14 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
 /// occurs in builds whose panel is an SPI SSD1309 (0286, 0513), so it must lose
 /// against a decoded init sequence plus an SPI master.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PanelTransport { Lcdc, Seg, BitBang, Spi, ThreeLane, Unknown }
+pub enum PanelTransport { Lcdc, Seg, BitBang, Spi, I2c, ThreeLane, Unknown }
 
 pub fn transport(feats: &[(&str, &str)], ctrl_found: bool) -> PanelTransport {
     let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
     if has("TFT") { PanelTransport::Lcdc }
     else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { PanelTransport::Seg }
     else if has("OLED_IDX_205") { PanelTransport::BitBang }
+    else if ctrl_found && has("OLED_I2C") { PanelTransport::I2c }
     else if ctrl_found && has("SPI") { PanelTransport::Spi }
     else if has("OLED_FP_242") { PanelTransport::ThreeLane }
     else { PanelTransport::Unknown }
@@ -180,6 +215,7 @@ pub fn display_transport(feats: &[(&str, &str)], ctrl_found: bool) -> &'static s
         PanelTransport::Seg => "segment LCD driver",
         PanelTransport::BitBang => "bit-bang, indexed cmd/data regs at 0x02058000",
         PanelTransport::Spi => "SPI master, D/C on write-masked GPIO bank",
+        PanelTransport::I2c => "I2C (SCB), control byte 0x00 commands / 0x40 data",
         PanelTransport::ThreeLane => "0x02041200 3-lane streaming engine",
         PanelTransport::Unknown => "unknown",
     }

@@ -49,6 +49,18 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
                 ctrl.as_deref().unwrap_or("SSD1309-compatible 128x64 OLED")
             ));
         }
+        crate::hwdetect::PanelTransport::I2c => {
+            // 0052/0035 (Argon): bus 2 = SCB 0x02043700 (FUN_b03f006c opens
+            // bus 2 for the panel; observed in metaemu at 0x02043700).
+            let addr = core.and_then(crate::hwdetect::oled_i2c_addr).unwrap_or(0x7A) as u32;
+            devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
+            devices.push(DevCfg::new(DevKind::Scb, 0x0204_3700).with_slaves(&[(addr, ScbDevice::Ssd1305)]));
+            declared.push(format!(
+                "{} on I2C (SCB 0x02043700, address {:#04x})",
+                ctrl.as_deref().unwrap_or("SSD1305-compatible 128x64 OLED"),
+                addr
+            ));
+        }
         crate::hwdetect::PanelTransport::BitBang => {
             devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
             declared.push("graphic OLED on the bit-bang cmd/data registers at 0x02058000".into());

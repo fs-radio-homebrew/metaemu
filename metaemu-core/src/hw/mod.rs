@@ -307,6 +307,8 @@ pub enum ScbDevice {
     Pt2314,
     Sta333,
     Aw9523b,
+    /// SSD1305-class 128x64 OLED on I2C; draws into the `lcd_panel` mirror.
+    Ssd1305,
 }
 
 impl ScbDevice {
@@ -316,6 +318,7 @@ impl ScbDevice {
             ScbDevice::Pt2314 => "pt2314",
             ScbDevice::Sta333 => "sta333",
             ScbDevice::Aw9523b => "aw9523b",
+            ScbDevice::Ssd1305 => "ssd1305",
         }
     }
 }
@@ -326,6 +329,7 @@ impl From<ScbDevice> for scb::ScbSlave {
             ScbDevice::Pt2314 => scb::ScbSlave::Pt2314,
             ScbDevice::Sta333 => scb::ScbSlave::Sta333,
             ScbDevice::Aw9523b => scb::ScbSlave::Aw9523b,
+            ScbDevice::Ssd1305 => scb::ScbSlave::Ssd1305,
         }
     }
 }
@@ -1068,7 +1072,14 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
                     })
                 })
                 .collect();
-            Arc::new(Mutex::new(scb::Scb::with_devices(base, ctx.irq.clone(), irq, &slaves, &audio)))
+            let mut port = scb::Scb::with_devices(base, ctx.irq.clone(), irq, &slaves, &audio);
+            // An I2C OLED draws into the panel controller that `lcd_panel`
+            // mirrors (the SPI1 model owns it), so the UI shows it unchanged.
+            for s in d.slaves.iter().filter(|s| s.dev == ScbDevice::Ssd1305) {
+                let lcd = ctx.spi1(0x0200_1000).lock().unwrap().lcd.clone();
+                port.attach_oled(s.addr as u8, lcd);
+            }
+            Arc::new(Mutex::new(port))
         }
         DevKind::Sdio => {
             let mut mmc = dw_mmc::DwMmc::new(base);
