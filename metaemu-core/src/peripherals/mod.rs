@@ -35,6 +35,7 @@ mod debug_uart;
 mod fsfs;
 mod usb;
 pub mod emu_strap;
+pub mod lcdc;
 pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
@@ -79,6 +80,7 @@ pub use emu_strap::*;
 pub use fpmcu::*;
 pub use spdif::*;
 pub use audser::*;
+pub use lcdc::*;
 
 use std::sync::{Arc, Mutex};
 

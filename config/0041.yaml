@@ -4,9 +4,9 @@ soc:
   model: fs1230
   module: fs2026-5-WEB
 devices:
-- kind: display_ctrl
+- kind: lcd_controller
   base: '0x04000000'
-  name: display_ctrl
+  name: lcd_controller
 - kind: adc
   base: '0x02047000'
   name: adc

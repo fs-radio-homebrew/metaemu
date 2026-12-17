@@ -341,13 +341,45 @@ impl EmulatorApp {
             }
 
             if let Some((w, h)) = self.tft {
-                if let Some(fb) = cpu.tft_framebuffer(w, h) {
-                    for (i, &v) in fb.iter().enumerate() {
-                        let o = i * 4;
-                        self.tft_rgba[o] = ((v >> 11 & 31) * 255 / 31) as u8;
-                        self.tft_rgba[o + 1] = ((v >> 5 & 63) * 255 / 63) as u8;
-                        self.tft_rgba[o + 2] = ((v & 31) * 255 / 31) as u8;
-                        self.tft_rgba[o + 3] = 255;
+                // LLE path: if an LCDC controller is present at 0x04000000,
+                // push the latest RAM framebuffer into it and render from there.
+                let lcdc_fb = cpu.memory.get_peripheral(0x0400_0000).and_then(|p| {
+                    let mut guard = p.lock().unwrap();
+                    if let Some(lcdc) = guard.as_any_mut().downcast_mut::<
+                        metaemu_core::peripherals::lcdc::LcdController,
+                    >() {
+                        if let Some(fb) = cpu.tft_framebuffer(w, h) {
+                            lcdc.set_framebuffer(&fb);
+                        }
+                        Some(lcdc.framebuffer().to_vec())
+                    } else {
+                        None
+                    }
+                });
+                match lcdc_fb {
+                    Some(fb) => {
+                        for (i, &v) in fb.iter().enumerate() {
+                            if i >= (w * h) as usize {
+                                break;
+                            }
+                            let o = i * 4;
+                            self.tft_rgba[o] = ((v >> 11 & 31) * 255 / 31) as u8;
+                            self.tft_rgba[o + 1] = ((v >> 5 & 63) * 255 / 63) as u8;
+                            self.tft_rgba[o + 2] = ((v & 31) * 255 / 31) as u8;
+                            self.tft_rgba[o + 3] = 255;
+                        }
+                    }
+                    None => {
+                        // HLE fallback: read directly from RAM.
+                        if let Some(fb) = cpu.tft_framebuffer(w, h) {
+                            for (i, &v) in fb.iter().enumerate() {
+                                let o = i * 4;
+                                self.tft_rgba[o] = ((v >> 11 & 31) * 255 / 31) as u8;
+                                self.tft_rgba[o + 1] = ((v >> 5 & 63) * 255 / 63) as u8;
+                                self.tft_rgba[o + 2] = ((v & 31) * 255 / 31) as u8;
+                                self.tft_rgba[o + 3] = 255;
+                            }
+                        }
                     }
                 }
             }
