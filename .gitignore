@@ -43,3 +43,5 @@ out.sap.bin
 
 # Hardware suggestions written by --autodetect-hw (adopt by renaming to <id>.yaml)
 /config/*_autodetect.yaml
+# local API keys
+skin/.config/
