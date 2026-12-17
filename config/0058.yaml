@@ -1,5 +1,5 @@
 id: 0058
-product: customisation 0058 (autodetected)
+product: "Soundmaster IR3000DAB (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -22,3 +22,68 @@ meta:
   source: ir-mmi-FS2026-0500-0058_V2.9.10c.EX63922-1RC14.flash.bin
   friendly_name: Custom 0058
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0058.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0058.png
+  display_region: { x0: 0.495, y0: 0.355, x1: 0.655, y1: 0.665 }
+  buttons:
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Power
+      keycode: 'escape'
+      shape: { cx: 90, cy: 216, r: 20 }
+    - button_id: sleep
+      keycode: 'end'
+      shape: { cx: 171, cy: 216, r: 20 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { cx: 252, cy: 216, r: 20 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { cx: 333, cy: 216, r: 20 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { cx: 414, cy: 216, r: 20 }
+    - button_id: VolumeDown
+      keycode: '-'
+      shape: { cx: 83, cy: 308, r: 20 }
+    - button_id: VolumeUp
+      keycode: 'equals'
+      shape: { cx: 164, cy: 308, r: 20 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { cx: 244, cy: 308, r: 20 }
+    - button_id: Preset
+      keycode: 'f1'
+      shape: { cx: 325, cy: 308, r: 20 }
+    - button_id: alarm
+      keycode: 'f12'
+      shape: { cx: 406, cy: 308, r: 20 }
+  rotary_buttons:
+    - label: tuning-select
+      cx: 913
+      cy: 270
+      r: 86
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

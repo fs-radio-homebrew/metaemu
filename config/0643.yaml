@@ -1,5 +1,5 @@
 id: '0643'
-product: customisation 0643 (autodetected)
+product: "Ruark Audio MRx (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -18,3 +18,42 @@ meta:
   source: ir-mmi-FS2026-0500-0643_V2.14.35.EX86156-1A45.flash.bin
   friendly_name: Custom 0643
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0643.png) ---
+skin:
+  source_file: 0643.png
+  # Nessun display sul frontale: area ridotta al minimo.
+  display_region: { x0: 0.0, y0: 0.0, x1: 0.003, y1: 0.005 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Menu
+      keycode: 'm'
+    - button_id: Info
+      keycode: 'i'
+    - button_id: Back
+      keycode: 'backspace'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'

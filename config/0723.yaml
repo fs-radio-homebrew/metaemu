@@ -1,5 +1,5 @@
 id: '0723'
-product: customisation 0723 (autodetected)
+product: "Hama DIR3605MSBT (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -22,3 +22,65 @@ meta:
   source: ir-mmi-FS2026-0500-0723_V2.14.20c.EX73804-1A19.flash.bin
   friendly_name: Custom 0723
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0723.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0723.png
+  display_region: { x0: 0.42, y0: 0.225, x1: 0.578, y1: 0.385 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Menu
+      keycode: 'm'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: key1
+      keycode: ''
+      shape: { x: 244, y: 326, w: 20, h: 9 }
+    - button_id: alarm
+      keycode: 'f12'
+      shape: { x: 265, y: 326, w: 20, h: 9 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { x: 286, y: 326, w: 20, h: 9 }
+    - button_id: Memory
+      keycode: 'f1'
+      shape: { x: 308, y: 326, w: 20, h: 9 }
+    - button_id: Home
+      keycode: 'home'
+      shape: { x: 329, y: 326, w: 20, h: 9 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 350, y: 326, w: 20, h: 9 }
+  rotary_buttons:
+    - label: volume-select
+      cx: 308
+      cy: 284
+      r: 30
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'
+      panel_encoder: 0

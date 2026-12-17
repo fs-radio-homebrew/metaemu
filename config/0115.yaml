@@ -1,5 +1,5 @@
 id: '0115'
-product: customisation 0115 (autodetected)
+product: "Hama DIT2000 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WF
@@ -20,3 +20,77 @@ meta:
   source: ir-mmi-FS2026-0500-0115_V2.6.17c4.EX52741-1A11.flash.bin
   friendly_name: Custom 0115
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0115.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0115.png
+  display_region: { x0: 0.436, y0: 0.35, x1: 0.59, y1: 0.64 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Info
+      keycode: 'i'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Memory
+      keycode: 'f1'
+      shape: { x: 122, y: 86, w: 40, h: 6 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { x: 163, y: 86, w: 40, h: 6 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { x: 122, y: 99, w: 40, h: 7 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 163, y: 99, w: 40, h: 7 }
+    - button_id: play-pause
+      keycode: 'f8'
+      shape: { x: 331, y: 86, w: 40, h: 6 }
+    - button_id: stop
+      keycode: 'f9'
+      shape: { x: 373, y: 86, w: 40, h: 6 }
+    - button_id: prev
+      keycode: 'f6'
+      shape: { x: 331, y: 99, w: 40, h: 7 }
+    - button_id: next
+      keycode: 'f7'
+      shape: { x: 373, y: 99, w: 40, h: 7 }
+  rotary_buttons:
+    - label: navigate-select
+      cx: 88
+      cy: 96
+      r: 25
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'
+    - label: volume-standby
+      cx: 453
+      cy: 96
+      r: 24
+      cw_keycode: '+'
+      ccw_keycode: '-'
+      press_keycode: 'escape'

@@ -1,5 +1,5 @@
 id: 0802
-product: customisation 0802 (autodetected)
+product: "TechniSat DigitRadio 631 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WB
@@ -27,3 +27,88 @@ meta:
   source: ir-mmi-FS2026-0500-0802_V2.14.22.EX76158-1RC9.flash.bin
   friendly_name: Custom 0802
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0802.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0802.png
+  display_region: { x0: 0.42, y0: 0.24, x1: 0.578, y1: 0.405 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: eject
+      keycode: 'f10'
+      shape: { cx: 748, cy: 237, r: 13 }
+    - button_id: prev
+      keycode: 'f6'
+      shape: { x: 415, y: 286, w: 90, h: 20 }
+    - button_id: play-pause
+      keycode: 'f8'
+      shape: { x: 509, y: 286, w: 90, h: 20 }
+    - button_id: next
+      keycode: 'f7'
+      shape: { x: 605, y: 286, w: 90, h: 20 }
+    - button_id: stop
+      keycode: 'f9'
+      shape: { x: 699, y: 286, w: 90, h: 20 }
+    - button_id: Mute
+      keycode: 'mute'
+      shape: { x: 415, y: 312, w: 90, h: 19 }
+    - button_id: alarm
+      keycode: 'f12'
+      shape: { x: 509, y: 312, w: 90, h: 19 }
+    - button_id: sleep
+      keycode: 'end'
+      shape: { x: 605, y: 312, w: 90, h: 19 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { x: 699, y: 312, w: 90, h: 19 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { x: 415, y: 338, w: 90, h: 19 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { x: 509, y: 338, w: 90, h: 19 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 605, y: 338, w: 90, h: 19 }
+    - button_id: Preset
+      keycode: 'f1'
+      shape: { x: 699, y: 338, w: 90, h: 19 }
+  rotary_buttons:
+    - label: volume-standby
+      cx: 508
+      cy: 430
+      r: 55
+      cw_keycode: '+'
+      ccw_keycode: '-'
+      press_keycode: 'escape'
+    - label: scroll-select-snooze
+      cx: 694
+      cy: 430
+      r: 55
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

@@ -1,5 +1,5 @@
 id: '0240'
-product: customisation 0240 (autodetected)
+product: "TechniSat DigitRadio 520 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -23,3 +23,74 @@ meta:
   source: ir-mmi-FS2026-0500-0240_V2.9.10.EX62910-2RC4.flash.bin
   friendly_name: TechniSat DigitRadio 520
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0240.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0240.png
+  display_region: { x0: 0.405, y0: 0.655, x1: 0.588, y1: 0.825 }
+  buttons:
+    - button_id: Info
+      keycode: 'i'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Power
+      keycode: 'escape'
+      shape: { x: 75, y: 265, w: 76, h: 15 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { x: 156, y: 265, w: 76, h: 15 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { x: 237, y: 265, w: 76, h: 15 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 319, y: 265, w: 76, h: 15 }
+    - button_id: Preset
+      keycode: 'f1'
+      shape: { x: 399, y: 265, w: 76, h: 15 }
+    - button_id: prev
+      keycode: 'f6'
+      shape: { x: 480, y: 265, w: 76, h: 15 }
+    - button_id: play-pause
+      keycode: 'f8'
+      shape: { x: 561, y: 265, w: 76, h: 15 }
+    - button_id: next
+      keycode: 'f7'
+      shape: { x: 642, y: 265, w: 76, h: 15 }
+  rotary_buttons:
+    - label: volume-info
+      cx: 194
+      cy: 336
+      r: 37
+      cw_keycode: '+'
+      ccw_keycode: '-'
+    - label: scroll-select-snooze
+      cx: 599
+      cy: 336
+      r: 37
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

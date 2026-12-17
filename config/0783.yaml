@@ -1,5 +1,5 @@
 id: 0783
-product: customisation 0783 (autodetected)
+product: "Teufel Radio 3sixty (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WB
@@ -22,3 +22,89 @@ meta:
   source: ir-mmi-FS2026-0500-0783_V2.14.34c.EX85836-1A25.flash.bin
   friendly_name: Custom 0783
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0783.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0783.png
+  display_region: { x0: 0.375, y0: 0.63, x1: 0.593, y1: 0.747 }
+  buttons:
+    - button_id: Info
+      keycode: 'i'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Menu
+      keycode: 'm'
+      shape: { x: 417, y: 447, w: 47, h: 21 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 417, y: 484, w: 47, h: 21 }
+    - button_id: Power
+      keycode: 'escape'
+      shape: { x: 83, y: 572, w: 44, h: 20 }
+    - button_id: Source
+      keycode: 'f11'
+      shape: { x: 127, y: 572, w: 44, h: 20 }
+    - button_id: link
+      keycode: ''
+      shape: { x: 172, y: 572, w: 44, h: 20 }
+    - button_id: Preset1
+      keycode: 'f1'
+      shape: { x: 217, y: 572, w: 44, h: 20 }
+    - button_id: Preset2
+      keycode: 'f2'
+      shape: { x: 262, y: 572, w: 44, h: 20 }
+    - button_id: Preset3
+      keycode: 'f3'
+      shape: { x: 307, y: 572, w: 44, h: 20 }
+    - button_id: Preset4
+      keycode: 'f4'
+      shape: { x: 351, y: 572, w: 44, h: 20 }
+    - button_id: Preset5
+      keycode: 'f5'
+      shape: { x: 396, y: 572, w: 44, h: 20 }
+    - button_id: alarm
+      keycode: 'f12'
+      shape: { x: 441, y: 572, w: 44, h: 20 }
+    - button_id: prev
+      keycode: 'f6'
+      shape: { x: 486, y: 572, w: 44, h: 20 }
+    - button_id: next
+      keycode: 'f7'
+      shape: { x: 531, y: 572, w: 44, h: 20 }
+  rotary_buttons:
+    - label: volume-play-snooze
+      cx: 148
+      cy: 478
+      r: 39
+      cw_keycode: '+'
+      ccw_keycode: '-'
+    - label: navigate-select
+      cx: 509
+      cy: 478
+      r: 38
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

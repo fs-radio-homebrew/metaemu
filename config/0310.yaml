@@ -1,5 +1,5 @@
 id: '0310'
-product: customisation 0310 (autodetected)
+product: "Hama DIT2010 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -22,3 +22,75 @@ meta:
   source: ir-mmi-FS2026-0500-0310_V2.11.12c.EX65964-2A3.flash.bin
   friendly_name: Custom 0310
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0310.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0310.png
+  display_region: { x0: 0.435, y0: 0.14, x1: 0.568, y1: 0.9 }
+  buttons:
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Power
+      keycode: 'escape'
+      shape: { cx: 22, cy: 17, r: 7 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { x: 144, y: 31, w: 24, h: 7 }
+    - button_id: alarm
+      keycode: 'f12'
+      shape: { x: 169, y: 31, w: 24, h: 7 }
+    - button_id: key3
+      keycode: ''
+      shape: { x: 193, y: 31, w: 24, h: 7 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { x: 332, y: 31, w: 24, h: 7 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { x: 356, y: 31, w: 24, h: 7 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { x: 381, y: 31, w: 24, h: 7 }
+  rotary_buttons:
+    - label: volume
+      cx: 55
+      cy: 37
+      r: 17
+      cw_keycode: '+'
+      ccw_keycode: '-'
+    - label: preset
+      cx: 104
+      cy: 37
+      r: 17
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+    - label: tuning-select
+      cx: 474
+      cy: 36
+      r: 23
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

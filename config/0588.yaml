@@ -1,5 +1,5 @@
 id: 0588
-product: customisation 0588 (autodetected)
+product: "Auna Worldwide ST (10031866) (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WB
@@ -22,3 +22,59 @@ meta:
   source: ir-mmi-FS2026-0500-0588_V2.12.20.EX69600-1A6.flash.bin
   friendly_name: Custom 0588
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0588.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0588.png
+  display_region: { x0: 0.4, y0: 0.245, x1: 0.6, y1: 0.45 }
+  buttons:
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Info
+      keycode: 'i'
+      shape: { cx: 220, cy: 148, r: 7 }
+    - button_id: VolumeUp
+      keycode: 'equals'
+      shape: { cx: 280, cy: 148, r: 7 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { cx: 215, cy: 166, r: 6 }
+    - button_id: VolumeDown
+      keycode: '-'
+      shape: { cx: 284, cy: 166, r: 6 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { cx: 220, cy: 186, r: 7 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { cx: 280, cy: 186, r: 7 }
+    - button_id: Power
+      keycode: 'escape'
+      shape: { cx: 250, cy: 200, r: 7 }
+  rotary_buttons:
+    - label: navigate-select
+      cx: 249
+      cy: 166
+      r: 27
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

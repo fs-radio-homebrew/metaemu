@@ -1,5 +1,5 @@
 id: 0138
-product: customisation 0138 (autodetected)
+product: "Sangean WFR-28 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WF
@@ -20,3 +20,78 @@ meta:
   source: ir-mmi-FS2026-0500-0138_V2.6.17c4.EX53330-1RC6.flash.bin
   friendly_name: Custom 0138
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0138.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0138.png
+  display_region: { x0: 0.51, y0: 0.195, x1: 0.75, y1: 0.41 }
+  buttons:
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Power
+      keycode: 'escape'
+      shape: { cx: 1024, cy: 179, r: 30 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { cx: 599, cy: 423, r: 29 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { cx: 678, cy: 423, r: 29 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { cx: 756, cy: 423, r: 29 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { cx: 834, cy: 423, r: 29 }
+    - button_id: forward
+      keycode: ''
+      shape: { cx: 914, cy: 423, r: 29 }
+    - button_id: Preset1
+      keycode: 'f1'
+      shape: { cx: 599, cy: 542, r: 29 }
+    - button_id: Preset2
+      keycode: 'f2'
+      shape: { cx: 678, cy: 542, r: 29 }
+    - button_id: Preset3
+      keycode: 'f3'
+      shape: { cx: 756, cy: 542, r: 29 }
+    - button_id: Preset4
+      keycode: 'f4'
+      shape: { cx: 834, cy: 542, r: 29 }
+    - button_id: Preset5
+      keycode: 'f5'
+      shape: { cx: 914, cy: 542, r: 29 }
+    - button_id: Mute
+      keycode: 'mute'
+      shape: { cx: 977, cy: 484, r: 22 }
+    - button_id: VolumeUp
+      keycode: 'equals'
+      shape: { x: 992, y: 412, w: 80, h: 65 }
+    - button_id: VolumeDown
+      keycode: '-'
+      shape: { x: 992, y: 495, w: 80, h: 62 }
+  rotary_buttons:
+    - label: tuning-select
+      cx: 1152
+      cy: 224
+      r: 36
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

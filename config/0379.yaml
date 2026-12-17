@@ -1,5 +1,5 @@
 id: 0379
-product: customisation 0379 (autodetected)
+product: "Medion P85105 (MD 87505) (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -22,3 +22,63 @@ meta:
   source: ir-mmi-FS2026-0500-0379_V2.11.12.EX65933-1A34T.flash.bin
   friendly_name: MEDION P85035
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0379.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0379.png
+  display_region: { x0: 0.097, y0: 0.21, x1: 0.416, y1: 0.58 }
+  buttons:
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Power
+      keycode: 'escape'
+      shape: { cx: 94, cy: 503, r: 21 }
+    - button_id: Favourite
+      keycode: 'f1'
+      shape: { cx: 201, cy: 503, r: 21 }
+    - button_id: Mute
+      keycode: 'mute'
+      shape: { cx: 305, cy: 503, r: 21 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { cx: 408, cy: 503, r: 21 }
+    - button_id: Info
+      keycode: 'i'
+      shape: { cx: 509, cy: 503, r: 21 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { cx: 609, cy: 503, r: 21 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { cx: 710, cy: 503, r: 21 }
+    - button_id: VolumeDown
+      keycode: '-'
+      shape: { x: 784, y: 473, w: 57, h: 48 }
+    - button_id: VolumeUp
+      keycode: 'equals'
+      shape: { x: 842, y: 473, w: 60, h: 48 }
+  rotary_buttons:
+    - label: navigate-select
+      cx: 796
+      cy: 235
+      r: 93
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'

@@ -1,5 +1,5 @@
 id: '0265'
-product: customisation 0265 (autodetected)
+product: "SilverCrest SIRD 14 C1 (autodetected)"
 soc:
   model: fs1230
   module: fs2026-5-WEB
@@ -21,3 +21,66 @@ meta:
   source: ir-mmi-FS2026-0500-0265_V2.8.37c1.EX59414-1A9.flash.bin
   friendly_name: Custom 0265
   generated_by: autodetect
+
+# --- skin (coordinate in pixel di skin/0265.png) ---
+# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+skin:
+  source_file: 0265.png
+  display_region: { x0: 0.395, y0: 0.105, x1: 0.632, y1: 0.43 }
+  buttons:
+    - button_id: Power
+      keycode: 'escape'
+    - button_id: Up
+      keycode: 'up'
+    - button_id: Down
+      keycode: 'down'
+    - button_id: Left
+      keycode: 'left'
+    - button_id: Right
+      keycode: 'right'
+    - button_id: Select
+      keycode: 'return'
+    - button_id: Select
+      keycode: 'space'
+    - button_id: VolumeUp
+      keycode: 'equals'
+    - button_id: VolumeDown
+      keycode: '-'
+    - button_id: Mute
+      keycode: 'mute'
+    - button_id: EncoderCw
+      keycode: 'pageup'
+    - button_id: EncoderCcw
+      keycode: 'pagedown'
+    - button_id: EncoderPress
+      keycode: 'insert'
+    - button_id: Info
+      keycode: 'i'
+      shape: { cx: 150, cy: 146, r: 9 }
+    - button_id: Mode
+      keycode: 'f11'
+      shape: { cx: 192, cy: 146, r: 9 }
+    - button_id: Favourite
+      keycode: 'f1'
+      shape: { cx: 234, cy: 146, r: 9 }
+    - button_id: Menu
+      keycode: 'm'
+      shape: { cx: 275, cy: 146, r: 9 }
+    - button_id: Back
+      keycode: 'backspace'
+      shape: { cx: 316, cy: 146, r: 9 }
+  rotary_buttons:
+    - label: volume-standby
+      cx: 128
+      cy: 207
+      r: 31
+      cw_keycode: '+'
+      ccw_keycode: '-'
+      press_keycode: 'escape'
+    - label: navigate-select
+      cx: 327
+      cy: 207
+      r: 31
+      cw_keycode: 'pageup'
+      ccw_keycode: 'pagedown'
+      press_keycode: 'insert'
