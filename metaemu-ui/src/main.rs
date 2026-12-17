@@ -223,7 +223,7 @@ impl EmulatorApp {
         let win_h = oled_h.max(600);
 
         let window = video
-            .window("metaemu - Frontier Silicon FS2026 Emulator", win_w, win_h)
+            .window(WINDOW_TITLE, win_w, win_h)
             .position_centered()
             .resizable()
             .build()?;
@@ -884,6 +884,8 @@ fn main() -> anyhow::Result<()> {
         None => {}
     }
 
+    let product = product_name(boot_mode == BootMode::FlashDump, &path, hw_path.as_deref(), product_id.as_deref());
+
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale, hw_path.clone(), product_id.clone())?,
         BootMode::FlashDump => {
@@ -896,6 +898,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
     };
+    app.canvas.window_mut().set_title(&window_title(product.as_deref()))?;
     if net {
         let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
         let st = lock_emu(&app.emu);
@@ -987,6 +990,35 @@ fn detect_skin_id(flash: &std::path::Path) -> Option<String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) { return None; }
     println!("  Firmware: {name} -> skin '{id}'");
     Some(id.to_string())
+}
+
+/// Base text of the window title bar.
+const WINDOW_TITLE: &str = "metaemu - Frontier Silicon FS2026 Emulator";
+
+/// Window title: the base text followed by the product name, when known.
+fn window_title(product: Option<&str>) -> String {
+    match product.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => format!("{WINDOW_TITLE} - {p}"),
+        None => WINDOW_TITLE.to_string(),
+    }
+}
+
+/// `product:` of the config this machine boots with (the same lookup as the
+/// boot itself: --hw / METAEMU_HW_CONFIG first, then config/<id>.yaml).
+fn product_name(
+    flash: bool,
+    image: &std::path::Path,
+    hw: Option<&std::path::Path>,
+    id: Option<&str>,
+) -> Option<String> {
+    use metaemu_core::hw;
+    let cfg = if flash {
+        let raw = std::fs::read(image).ok()?;
+        hw::resolve(hw::product_id_from_flash(&raw)?)?.1
+    } else {
+        hw::select(hw, id).ok()?.1
+    };
+    Some(cfg.product)
 }
 
 /// Resolve a skin id to its <id>.json metadata path. An explicitly requested
