@@ -277,6 +277,24 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] Workflow GitHub Actions Windows/Linux corretto (espressioni `.replace()` non
       valide in Actions; sanitizzazione target spostata in bash).
 
+## IR4
+- [ ] Missing remote
+
+## KEYPANEL
+- [ ] fix keypanel on some radio
+
+## DAC
+- [ ] implement custom dac
+
+## DAB/FM
+- [ ] emulate dab fm
+
+## TFT
+- [ ] make tft to render on sdl
+
+## lcd
+- [ ] emulate lcd (difficult)
+
 ---
 
 ## Note
