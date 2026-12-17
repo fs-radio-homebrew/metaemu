@@ -191,7 +191,14 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
 ///
 /// The order matters: a byte signature only proves that the driver *can* drive
 /// that transport, while a controller init sequence proves what the panel is.
-/// `OLED_FP_242` (`"\x20\x90\x00\x02"` …) is a four-byte pattern that also
+///
+/// `OLED_IDX_205` (`"\x00\x80\x05\x02"`) is a four-byte pattern that also fires
+/// on builds whose panel is actually driven through the SPI1 master with GPIO
+/// chip-select + D/C (e.g. 0084). When the firmware also carries an SPI master
+/// driver (`SPI`), the panel is on SPI1, not on the bit-bang registers at
+/// `0x02058000` — the signature is just GPIO toggling the LCD CS/DC lines.
+///
+/// `OLED_FP_242` (`"\x20\x90\x00\x02"` …) is another four-byte pattern that also
 /// occurs in builds whose panel is an SPI SSD1309 (0286, 0513), so it must lose
 /// against a decoded init sequence plus an SPI master.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,9 +208,14 @@ pub fn transport(feats: &[(&str, &str)], ctrl_found: bool) -> PanelTransport {
     let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
     if has("TFT") { PanelTransport::Lcdc }
     else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { PanelTransport::Seg }
-    else if has("OLED_IDX_205") { PanelTransport::BitBang }
+    // I2C OLED (0035/0052 Argon): SCB2 + SSD1305 slave at 0x7A.
     else if ctrl_found && has("OLED_I2C") { PanelTransport::I2c }
+    // SPI1 LCD passthrough: SPI master driver + decoded SSD1309 init sequence
+    // (0286, 0513, …), or SPI master + OLED_IDX_205 bit-bang signature that is
+    // really GPIO toggling SPI1 LCD CS/DC (0084).
     else if ctrl_found && has("SPI") { PanelTransport::Spi }
+    else if has("SPI") && has("OLED_IDX_205") && !has("OLED_I2C") { PanelTransport::Spi }
+    else if has("OLED_IDX_205") { PanelTransport::BitBang }
     else if has("OLED_FP_242") { PanelTransport::ThreeLane }
     else { PanelTransport::Unknown }
 }
