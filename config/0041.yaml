@@ -1,0 +1,24 @@
+id: '0041'
+product: customisation 0041 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0041'
+  version: 2.10.13c
+  source: ir-mmi-FS2026-0500-0041-RD93i_V2.10.13c.EX65649-V1.22.flash.bin
+  friendly_name: RD93i
+  generated_by: autodetect

@@ -1,0 +1,20 @@
+id: '0364'
+product: customisation 0364 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0364'
+  version: 2.11.12.
+  source: ir-mmi-FS2026-0500-0364-RS1_V2.11.12.EX68122-V1.05.flash.bin
+  friendly_name: RS1
+  generated_by: autodetect
