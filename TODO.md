@@ -282,6 +282,29 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 ## KEYPANEL
 - [ ] fix keypanel on some radio
+- [x] Tabella statica bit → keycode del pannello trovata nel core.bin (davanti
+      alle soglie ladder raddoppiate; prima c'è la tabella IR, stesso enum).
+      `tools/keymap/fpkeys.py` la estrae, `tools/keymap/apply_ladders.py` la
+      scrive in `config/<id>.yaml` (commento + `panel`/`panel_press`).
+      Corretto `sdk/docs/KEYMAP.md` §5b/§7.
+- [x] Tutti i 144 core decompressi in `unpack/core/<id>_<ver>/core.bin`
+      (`extra-tools/extract_all_versions.py`).
+- [x] Ladder applicati a 64 config; corretti 0037, 0286 (Back 2:4, alarm 1:6,
+      standby 1:2, select 1:1) e 0020 (valori copiati da 0037).
+- [x] Sezione `panel.encoders` nello YAML (`ladder:<ch>:<idx>` / `gpio:<bank>:<pin>`,
+      `invert`), default = cablaggio 0037. 0286: volume ladder 1:8/2:7, scroll
+      GPIO 7 pin 9/8 (letti dal blocco keypad del kernel a runtime). Volume 0286
+      funzionante; verso degli encoder dalla config, non più fisso nella UI.
+- [x] CLI `METAEMU_PANEL`: azioni `v+`/`v-` (encoder 1), `ladder:<ch>:<idx>`, `rel`.
+- [ ] Dare un nome ai keycode specifici di prodotto (noti solo 0x00 Menu,
+      0x01 Select, 0x02 Standby, 0x03 Back, 0x0D Alarm, 0x0F Mode; 0x26 Preset
+      e 0x3C Mode sulla famiglia 0286/0309/0802): un controllo emulatore per famiglia.
+- [ ] 0286: verificare il verso dello scroll (`invert` encoder 1) nella UI.
+- [ ] Cablaggio encoder statico per le radio senza flash (struct cfg di `keypad_open`).
+- [ ] `ladder_value()` assume le soglie standard 77..967: renderlo per-board
+      (0084, 0240, 0203, 0259/0260 a 8 livelli, 0310/0723 a 6).
+- [ ] Radio senza tabella: 0015 (nessuna soglia), 0027/0289 (nessun firmware);
+      0802 `1RC9B` ha la seconda copia soglie danneggiata (usato `1RC9`).
 
 ## DAC
 - [ ] implement custom dac
