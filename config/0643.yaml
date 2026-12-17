@@ -1,0 +1,20 @@
+id: '0643'
+product: customisation 0643 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0643'
+  version: 2.14.35
+  source: ir-mmi-FS2026-0500-0643_V2.14.35.EX86156-1A45.flash.bin
+  friendly_name: Custom 0643
+  generated_by: autodetect

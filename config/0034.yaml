@@ -1,0 +1,24 @@
+id: '0034'
+product: customisation 0034 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+devices:
+- kind: lcd_panel
+  base: '0x03FFE000'
+  name: lcd_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- SSD1309 128x64 OLED (external VCC, no charge pump, D8 area-colour cmd (SSD1305-compatible))
+  on the SPI1 master (GPIO chip-select + D/C)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0034'
+  version: 2.5.15
+  source: ir-mmi-FS2026-0500-0034_V2.5.15.EX51267-1BS8.flash.bin
+  friendly_name: Custom 0034
+  generated_by: autodetect

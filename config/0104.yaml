@@ -1,0 +1,19 @@
+id: '0104'
+product: customisation 0104 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+devices:
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0104'
+  version: 2.6.20
+  source: ir-mmi-FS2026-0500-0104_V2.6.20.EX63089-1B11.flash.bin
+  friendly_name: Custom 0104
+  generated_by: autodetect

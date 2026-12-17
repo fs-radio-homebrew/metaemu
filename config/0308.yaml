@@ -1,0 +1,28 @@
+id: 0308
+product: customisation 0308 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+- kind: fpmcu
+  base: '0x02043100'
+  irq: 17
+  name: fpmcu
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0308
+  version: '2.9'
+  source: ir-mmi-FS2026-0500-0308_V2.9.10c.EX61883-1A41.flash.bin
+  friendly_name: Custom 0308
+  generated_by: autodetect

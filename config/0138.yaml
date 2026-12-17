@@ -1,0 +1,22 @@
+id: 0138
+product: customisation 0138 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0138
+  version: '2.6'
+  source: ir-mmi-FS2026-0500-0138_V2.6.17c4.EX53330-1RC6.flash.bin
+  friendly_name: Custom 0138
+  generated_by: autodetect

@@ -1,0 +1,20 @@
+id: 0289
+product: customisation 0289 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+devices:
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0289
+  version: 2.9.10
+  source: ir-fsccp-scb-FS2026-0500-0289_V2.9.10.EX62910-1A6.flash.bin
+  friendly_name: Custom 0289
+  generated_by: autodetect

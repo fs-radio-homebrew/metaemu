@@ -1,0 +1,24 @@
+id: '0650'
+product: customisation 0650 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+devices:
+- kind: front_panel
+  base: '0x02040000'
+  name: front_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0650'
+  version: 2.12.20
+  source: ir-mmi-FS2026-0500-0650_V2.12.20.EX69600-1A4.flash.bin
+  friendly_name: Custom 0650
+  generated_by: autodetect

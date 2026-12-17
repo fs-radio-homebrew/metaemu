@@ -1,0 +1,28 @@
+id: '0563'
+product: customisation 0563 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+- kind: fpmcu
+  base: '0x02043100'
+  irq: 17
+  name: fpmcu
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0563'
+  version: '2.12'
+  source: ir-mmi-FS2026-0500-0563_V2.12.18c.EX69082-1A13.flash.bin
+  friendly_name: Custom 0563
+  generated_by: autodetect

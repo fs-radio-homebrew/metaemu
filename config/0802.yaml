@@ -1,0 +1,29 @@
+id: 0802
+product: customisation 0802 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+devices:
+- kind: lcd_panel
+  base: '0x03FFE000'
+  name: lcd_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+- kind: fpmcu
+  base: '0x02043100'
+  irq: 17
+  name: fpmcu
+declared:
+- SSD1309 128x64 OLED (external VCC, no charge pump, D8 area-colour cmd (SSD1305-compatible))
+  on the SPI1 master (GPIO chip-select + D/C)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0802
+  version: 2.14.22
+  source: ir-mmi-FS2026-0500-0802_V2.14.22.EX76158-1RC9.flash.bin
+  friendly_name: Custom 0802
+  generated_by: autodetect

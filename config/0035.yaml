@@ -1,0 +1,28 @@
+id: '0035'
+product: customisation 0035 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WB
+devices:
+- kind: lcd_panel
+  base: '0x03FFE000'
+  name: lcd_panel
+- kind: scb
+  base: '0x02043700'
+  slaves:
+  - addr: '0x7A'
+    dev: ssd1305
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- SSD1305 128x64 OLED (132-column RAM) on I2C (SCB 0x02043700, address 0x7a)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0035'
+  version: 2.11.12
+  source: ir-mmi-FS2026-0500-0035_V2.11.12.EX65933-4RC2.flash.bin
+  friendly_name: Argon Audio iNet2+
+  generated_by: autodetect

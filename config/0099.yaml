@@ -1,0 +1,22 @@
+id: 0099
+product: customisation 0099 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0099
+  version: '2.6'
+  source: ir-mmi-FS2026-0500-0099_V2.6.19c4.EX56879-1A16.flash.bin
+  friendly_name: Custom 0099
+  generated_by: autodetect

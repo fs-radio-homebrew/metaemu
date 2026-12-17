@@ -1,0 +1,24 @@
+id: 0084
+product: customisation 0084 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: lcd_panel
+  base: '0x03FFE000'
+  name: lcd_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- graphic OLED on the bit-bang cmd/data registers at 0x02058000
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0084
+  version: 2.11.16
+  source: ir-mmi-FS2026-0500-0084_V2.11.16.EX69632-2A10.flash.bin
+  friendly_name: TechniSat DigitRadio (bit-bang OLED)
+  generated_by: autodetect

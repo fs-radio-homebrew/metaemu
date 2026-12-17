@@ -1,0 +1,24 @@
+id: '0277'
+product: customisation 0277 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: display_ctrl
+  base: '0x04000000'
+  name: display_ctrl
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0277'
+  version: '2.11'
+  source: ir-mmi-FS2026-0500-0277_V2.11.13c.EX68399-1RC10.flash.bin
+  friendly_name: Custom 0277
+  generated_by: autodetect

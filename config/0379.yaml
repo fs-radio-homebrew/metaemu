@@ -1,0 +1,24 @@
+id: 0379
+product: customisation 0379 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WEB
+devices:
+- kind: front_panel
+  base: '0x02040000'
+  name: front_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine
+- S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- Bluetooth A2DP stack
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: 0379
+  version: 2.11.12
+  source: ir-mmi-FS2026-0500-0379_V2.11.12.EX65933-1A34T.flash.bin
+  friendly_name: MEDION P85035
+  generated_by: autodetect

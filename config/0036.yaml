@@ -1,0 +1,22 @@
+id: '0036'
+product: customisation 0036 (autodetected)
+soc:
+  model: fs1230
+  module: fs2026-5-WF
+devices:
+- kind: front_panel
+  base: '0x02040000'
+  name: front_panel
+- kind: adc
+  base: '0x02047000'
+  name: adc
+declared:
+- NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine
+- DAB/DAB+ and FM/RDS tuner front-end (FSB)
+- streaming services (Spotify/DLNA/multiroom)
+meta:
+  customisation: '0036'
+  version: 2.5.15
+  source: ir-mmi-FS2026-0500-0036_V2.5.15.EX51267-4RC2.flash.bin
+  friendly_name: Custom 0036
+  generated_by: autodetect
