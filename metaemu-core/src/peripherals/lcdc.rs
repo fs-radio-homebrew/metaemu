@@ -1,53 +1,56 @@
-//! LCDC (LCD Controller) for colour TFT panels (e.g. 0041 RD93i, 0054 Numan One).
+//! LCDC (LCD Controller) for colour TFT panels (e.g. 0041 RD93i, 0067, 0080).
 //!
-//! The LCDC sits at MMIO 0x04000000 and scans a RAM framebuffer (RGB565,
-//! row-major) out to the panel.  Register layout per `sdk/docs/DISPLAY.md`:
+//! Register layout per `sdk/oem/display/tft/include/tft.h`:
 //!
 //!   - 0x04000100 : data/command register
-//!   - 0x04000200..0x04000238 : config block (timing, framebuffer base,
-//!     enable, …)
+//!   - 0x04000200..0x04000238 : config block
+//!       +0x00 timing
+//!       +0x04 framebuffer base lo
+//!       +0x08 framebuffer base hi
+//!       +0x0c width
+//!       +0x10 height
+//!       +0x14 enable/control
+//!   - 0x0400022c : framebuffer base (inferred alias)
+//!   - 0x0400022d : enable/control (inferred alias)
 //!
-//! The firmware programmes the framebuffer base address, resolution and
-//! timing, then enables the controller.  Metaemu models the register block
-//! and mirrors the RAM framebuffer into the emulated controller so the UI can
-//! render it.
+//! Metaemu models the register block and mirrors the RAM framebuffer so the
+//! UI can render it.  No timing semantics, VBlank generation, or IRQ wiring
+//! are assumed — those are panel-specific and must be verified against the
+//! real datasheet / Ghidra decompilation.
 
 use crate::peripherals::{trace_mmio, Peripheral};
-use log::{debug, trace, warn};
 use std::sync::{Arc, Mutex};
 
 const LCDC_BASE: u32 = 0x0400_0000;
 
-/// LCDC register offsets (all 32-bit), per DISPLAY.md.
+/// LCDC register offsets (all 32-bit), per sdk/oem/display/tft/include/tft.h.
 mod reg {
     /// Data/command register (0x04000100).
     pub const DATA_CMD: u32 = 0x100;
     /// Config block base (0x04000200).
     pub const CONFIG_BASE: u32 = 0x200;
-    /// Config block size (0x200..0x0238 = 56 bytes).
-    pub const CONFIG_SIZE: u32 = 0x38;
-    /// Known offsets within the config block (tentative, verify with Ghidra).
+    /// Config block offsets within the block.
     pub const CFG_TIMING: u32 = 0x00;
     pub const CFG_FB_BASE_LO: u32 = 0x04;
     pub const CFG_FB_BASE_HI: u32 = 0x08;
     pub const CFG_WIDTH: u32 = 0x0C;
     pub const CFG_HEIGHT: u32 = 0x10;
     pub const CFG_ENABLE: u32 = 0x14;
+    /// Inferred aliases (per tft.h).
+    pub const CFG_FB_ALIAS: u32 = 0x22c;
+    pub const CFG_CTRL_ALIAS: u32 = 0x22d;
+    /// Config block size (0x200..0x0238 = 56 bytes).
+    pub const CONFIG_SIZE: u32 = 0x38;
 }
 
 pub struct LcdController {
     base: u32,
     /// Data/command register.
     data_cmd: u32,
-    /// Config block (56 bytes).
+    /// Config block (56 bytes, raw u32 array).
     config: [u32; reg::CONFIG_SIZE as usize / 4],
     /// Last-scanned framebuffer (RGB565, row-major).
     framebuffer: Vec<u16>,
-    /// Frame counter for VBlank generation.
-    frame: u64,
-    /// Interrupt line (wired to the system IRQ controller by the bus layer).
-    irq: Option<Arc<Mutex<crate::peripherals::SystemIrqController>>>,
-    irq_num: u32,
 }
 
 impl LcdController {
@@ -57,26 +60,6 @@ impl LcdController {
             data_cmd: 0,
             config: [0; reg::CONFIG_SIZE as usize / 4],
             framebuffer: vec![0u16; 320 * 240],
-            frame: 0,
-            irq: None,
-            irq_num: 0,
-        }
-    }
-
-    /// Called once per emulated frame (approx. 60 Hz).  Asserts VBlank if the
-    /// controller is enabled.
-    pub fn tick(&mut self) {
-        self.frame = self.frame.wrapping_add(1);
-        let enabled = self.config[reg::CFG_ENABLE as usize / 4] & 1 != 0;
-        if enabled {
-            if self.frame % 60 == 0 {
-                self.config[reg::CFG_ENABLE as usize / 4] |= 0x01; // VBlank pending
-                if self.config[reg::CFG_TIMING as usize / 4] & 1 != 0 {
-                    if let Some(irq) = &self.irq {
-                        irq.lock().unwrap().irq_line(self.irq_num);
-                    }
-                }
-            }
         }
     }
 
@@ -103,7 +86,7 @@ impl LcdController {
         self.config[reg::CFG_ENABLE as usize / 4] & 1 != 0
     }
 
-    /// Framebuffer base address from config block.
+    /// Framebuffer base address from config block (lo+hi).
     pub fn fb_base(&self) -> u32 {
         let lo = self.config[reg::CFG_FB_BASE_LO as usize / 4];
         let hi = self.config[reg::CFG_FB_BASE_HI as usize / 4];
@@ -135,12 +118,10 @@ impl Peripheral for LcdController {
         match offset {
             reg::DATA_CMD => {
                 self.data_cmd = val;
-                trace!("[LCDC] data_cmd <- {:#x}", val);
             }
             offset if offset >= reg::CONFIG_BASE && offset < reg::CONFIG_BASE + reg::CONFIG_SIZE => {
                 let idx = (offset - reg::CONFIG_BASE) / 4;
                 self.config[idx as usize] = val;
-                debug!("[LCDC] config[{:#x}] <- {:#x}", offset - reg::CONFIG_BASE, val);
             }
             _ => {}
         }
