@@ -933,7 +933,7 @@ fn tft_from_env() -> Option<(u32, u32)> {
 }
 
 /// Customisations known to drive a colour TFT (320x240 RGB565 framebuffer).
-const TFT_CUSTOMISATIONS: &[&str] = &["0067"];
+const TFT_CUSTOMISATIONS: &[&str] = &["0041", "0067"];
 
 /// Flash offset of the firmware image name (".isu.bin" file name, NUL-terminated).
 const FW_NAME_OFFSET: u64 = 0x10800;
