@@ -22,7 +22,18 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0115.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0115_V2.11.13c.EX68399-1A9, file 0x2A3508) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x0E  ?
+#   bit  2  ladder:1:2   code 0x02  Standby
+#   bit  4  ladder:1:4   code 0x00  Menu
+#   bit  5  ladder:1:5   code 0x0F  Mode
+#   bit  7  ladder:1:7   code 0x20  ?
+#   bit 10  ladder:2:1   code 0x03  Back
+#   bit 11  ladder:2:2   code 0x23  ?
+#   bit 12  ladder:2:3   code 0x24  ?
+#   bit 15  ladder:2:6   code 0x2B  ?
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0115.png
   display_region: { x0: 0.436, y0: 0.35, x1: 0.59, y1: 0.64 }
@@ -41,8 +52,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:7"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:7"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -61,12 +74,15 @@ skin:
     - button_id: Menu
       keycode: 'm'
       shape: { x: 163, y: 86, w: 40, h: 6 }
+      panel: "ladder:1:4"
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 122, y: 99, w: 40, h: 7 }
+      panel: "ladder:1:5"
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 163, y: 99, w: 40, h: 7 }
+      panel: "ladder:2:1"
     - button_id: play-pause
       keycode: 'f8'
       shape: { x: 331, y: 86, w: 40, h: 6 }
@@ -87,6 +103,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:7"
     - label: volume-standby
       cx: 453
       cy: 96
@@ -94,3 +111,4 @@ skin:
       cw_keycode: '+'
       ccw_keycode: '-'
       press_keycode: 'escape'
+      panel_press: "ladder:1:2"

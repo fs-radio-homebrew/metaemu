@@ -161,7 +161,10 @@ pub fn panel_ladder(ch: usize, idx: Option<i32>) {
 }
 /// Queue `steps` detents (+ = one direction) on encoder 0 or 1.
 pub fn panel_encoder(enc: usize, steps: i32) {
-    if enc < 2 { ENC_PENDING[enc].fetch_add(steps, Ordering::Relaxed); }
+    if enc < 2 {
+        let s = if ENC_INVERT[enc].load(Ordering::Relaxed) { -steps } else { steps };
+        ENC_PENDING[enc].fetch_add(s, Ordering::Relaxed);
+    }
 }
 fn phase_ab(p: i32) -> (bool, bool) { match p & 3 { 0 => (false, false), 1 => (true, false), 2 => (true, true), _ => (false, true) } }
 /// Advance the encoders by one phase toward their pending steps (one detent
@@ -190,18 +193,57 @@ pub fn panel_tick() {
         if p & 3 == 0 { ENC_PENDING[e].fetch_sub(d, Ordering::Relaxed); }
     }
 }
+/// Input that carries one encoder phase (board wiring, `panel.encoders`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PhaseSrc { Ladder(usize, i32), Gpio(usize, u32) }
+impl PhaseSrc {
+    /// "ladder:<ch>:<idx>" or "gpio:<bank>:<pin>".
+    pub fn parse(s: &str) -> Option<Self> {
+        let p: Vec<&str> = s.split(':').collect();
+        if p.len() != 3 { return None; }
+        let (x, y) = (p[1].trim().parse().ok()?, p[2].trim().parse().ok()?);
+        match p[0].trim() { "ladder" => Some(Self::Ladder(x, y as i32)), "gpio" if y < 32 => Some(Self::Gpio(x, y)), _ => None }
+    }
+}
+static ENC_WIRING: std::sync::RwLock<[[PhaseSrc; 2]; 2]> = std::sync::RwLock::new([
+    [PhaseSrc::Ladder(1, 4), PhaseSrc::Ladder(2, 4)],
+    [PhaseSrc::Gpio(7, 8), PhaseSrc::Gpio(7, 9)],
+]);
+/// Set the phase inputs of encoder `enc` (0/1).
+pub fn set_encoder(enc: usize, a: PhaseSrc, b: PhaseSrc, invert: bool) {
+    if enc < 2 {
+        ENC_WIRING.write().unwrap()[enc] = [a, b];
+        ENC_INVERT[enc].store(invert, Ordering::Relaxed);
+    }
+}
+static ENC_INVERT: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(true)];
+/// Active encoder phases as (source, level) pairs.
+fn enc_phases() -> [(PhaseSrc, bool); 4] {
+    let w = *ENC_WIRING.read().unwrap();
+    let mut o = [(PhaseSrc::Gpio(99, 0), false); 4];
+    for e in 0..2 {
+        let (a, b) = phase_ab(ENC_PHASE[e].load(Ordering::Relaxed));
+        o[e * 2] = (w[e][0], a);
+        o[e * 2 + 1] = (w[e][1], b);
+    }
+    o
+}
 /// Panel-driven sample for AUX ADC `ch` (None = idle / not a panel channel).
 pub fn panel_adc(ch: usize) -> Option<u16> {
     if !(1..=2).contains(&ch) { return None; }
     let k = LADDER[ch - 1].load(Ordering::Relaxed);
     if k >= 0 { return Some(ladder_value(k)); }
-    let (a, b) = phase_ab(ENC_PHASE[0].load(Ordering::Relaxed));
-    if (ch == 1 && a) || (ch == 2 && b) { return Some(ladder_value(4)); }
+    for (src, on) in enc_phases() {
+        if let (PhaseSrc::Ladder(c, i), true) = (src, on) { if c == ch { return Some(ladder_value(i)); } }
+    }
     None
 }
-/// GPIO input override for bank 7 pins 8/9 (encoder 1). Returns (mask, value).
+/// GPIO input override for encoder lines on `bank`. Returns (mask, value).
 pub fn panel_gpio(bank: usize) -> (u32, u32) {
-    if bank != 7 { return (0, 0); }
-    let (a, b) = phase_ab(ENC_PHASE[1].load(Ordering::Relaxed));
-    (0x300, (a as u32) << 8 | (b as u32) << 9)
+    let (mut m, mut v) = (0u32, 0u32);
+    for (src, on) in enc_phases() {
+        if let PhaseSrc::Gpio(b, pin) = src { if b == bank { m |= 1 << pin; if on { v |= 1 << pin; } } }
+    }
+    (m, v)
 }

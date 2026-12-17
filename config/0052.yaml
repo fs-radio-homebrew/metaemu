@@ -49,7 +49,22 @@ declared:
   - "DAB/DAB+ and FM/RDS tuner front-end behind the FSB (no model yet)"
 
 # --- skin (coordinate in pixel di skin/0052.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0052_V2.11.12.EX65933-4RC2, file 0x25B68C) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  0  ladder:1:0   code 0x0D  Alarm
+#   bit  1  ladder:1:1   code 0x0F  Mode
+#   bit  2  ladder:1:2   code 0x13  ?
+#   bit  3  ladder:1:3   code 0x0E  ?
+#   bit  4  ladder:1:4   code 0x00  Menu
+#   bit  5  ladder:1:5   code 0x21  ?
+#   bit  6  ladder:1:6   code 0x03  Back
+#   bit  7  ladder:1:7   code 0x10  ?
+#   bit 10  ladder:2:1   code 0x25  ?
+#   bit 11  ladder:2:2   code 0x26  ?
+#   bit 12  ladder:2:3   code 0x24  ?
+#   bit 13  ladder:2:4   code 0x17  ?
+#   bit 15  ladder:2:6   code 0x02  Standby
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0052.png
   display_region: { x0: 0.443, y0: 0.295, x1: 0.63, y1: 0.475 }
@@ -64,8 +79,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:7"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:7"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -96,24 +113,29 @@ skin:
     - button_id: Menu
       keycode: 'm'
       shape: { x: 736, y: 353, w: 43, h: 25 }
+      panel: "ladder:1:4"
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 514, y: 413, w: 43, h: 26 }
+      panel: "ladder:1:6"
     - button_id: Info
       keycode: 'i'
       shape: { x: 558, y: 413, w: 43, h: 26 }
     - button_id: alarm
       keycode: 'f12'
       shape: { x: 602, y: 413, w: 43, h: 26 }
+      panel: "ladder:1:0"
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 648, y: 413, w: 43, h: 26 }
+      panel: "ladder:1:1"
     - button_id: sleep
       keycode: 'end'
       shape: { x: 692, y: 413, w: 43, h: 26 }
     - button_id: Power
       keycode: 'escape'
       shape: { x: 736, y: 413, w: 43, h: 26 }
+      panel: "ladder:2:6"
   rotary_buttons:
     - label: tuning-select
       cx: 563
@@ -122,6 +144,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:7"
     - label: volume
       cx: 732
       cy: 497

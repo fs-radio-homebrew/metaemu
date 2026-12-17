@@ -22,7 +22,20 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0077.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0077_V2.6.17.EX53300-1A10, file 0x210CBC) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x0E  ?
+#   bit  2  ladder:1:2   code 0x00  Menu
+#   bit  3  ladder:1:3   code 0x03  Back
+#   bit  4  ladder:1:4   code 0x02  Standby
+#   bit  5  ladder:1:5   code 0x0D  Alarm
+#   bit  6  ladder:1:6   code 0x0F  Mode
+#   bit  7  ladder:1:7   code 0x10  ?
+#   bit 10  ladder:2:1   code 0x1E  ?
+#   bit 11  ladder:2:2   code 0x28  ?
+#   bit 14  ladder:2:5   code 0x20  ?
+#   bit 15  ladder:2:6   code 0x21  ?
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0077.png
   display_region: { x0: 0.41, y0: 0.14, x1: 0.62, y1: 0.39 }
@@ -37,8 +50,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:7"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:7"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -54,6 +69,7 @@ skin:
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 557, cy: 249, r: 12 }
+      panel: "ladder:1:3"
     - button_id: Info
       keycode: 'i'
       shape: { cx: 616, cy: 249, r: 12 }
@@ -63,12 +79,15 @@ skin:
     - button_id: Menu
       keycode: 'm'
       shape: { cx: 616, cy: 304, r: 12 }
+      panel: "ladder:1:2"
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 385, cy: 362, r: 15 }
+      panel: "ladder:1:4"
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 438, cy: 362, r: 15 }
+      panel: "ladder:1:6"
     - button_id: prev
       keycode: 'f6'
       shape: { cx: 498, cy: 362, r: 15 }
@@ -81,6 +100,7 @@ skin:
     - button_id: alarm
       keycode: 'f12'
       shape: { cx: 674, cy: 362, r: 15 }
+      panel: "ladder:1:5"
     - button_id: snooze
       keycode: ''
       shape: { cx: 728, cy: 362, r: 15 }
@@ -92,6 +112,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:7"
     - label: volume-sleep
       cx: 708
       cy: 281

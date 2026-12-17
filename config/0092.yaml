@@ -22,7 +22,13 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0092.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0092_V2.6.19.EX57924-1RC9, file 0x210CA8) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  0  ladder:1:0   code 0x01  Select
+#   bit 10  ladder:2:1   code 0x0E  ?
+#   bit 11  ladder:2:2   code 0x0F  Mode
+#   bit 12  ladder:2:3   code 0x20  ?
+#   bit 15  ladder:2:6   code 0x00  Menu
 skin:
   source_file: 0092.png
   display_region: { x0: 0.71, y0: 0.405, x1: 0.905, y1: 0.58 }
@@ -31,6 +37,7 @@ skin:
       keycode: 'escape'
     - button_id: Menu
       keycode: 'm'
+      panel: "ladder:2:6"
     - button_id: Info
       keycode: 'i'
     - button_id: Back
@@ -45,8 +52,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:1:0"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:1:0"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -68,3 +77,4 @@ skin:
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
       panel_encoder: 0
+      panel_press: "ladder:1:0"

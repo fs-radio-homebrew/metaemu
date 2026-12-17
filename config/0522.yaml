@@ -24,7 +24,13 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0522.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0522_V2.14.26c.EX82863-3A3, file 0x2AEFF0) ---
+# thresholds: 58,188,450,690,840,920,940,960,987; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x00  Menu
+#   bit  3  ladder:1:3   code 0x18  ?
+#   bit  9  ladder:2:0   code 0x2C  ?
+#   bit 11  ladder:2:2   code 0x02  Standby
+# NOTE: non-standard ladder; metaemu ladder_value() assumes 77,188,..967.
 skin:
   source_file: 0522.png
   display_region: { x0: 0.406, y0: 0.33, x1: 0.594, y1: 0.61 }
@@ -64,6 +70,7 @@ skin:
     - button_id: Menu
       keycode: 'm'
       shape: { x: 506, y: 487, w: 94, h: 22 }
+      panel: "ladder:1:1"
     - button_id: alarm
       keycode: 'f12'
       shape: { x: 602, y: 487, w: 94, h: 22 }
@@ -81,6 +88,7 @@ skin:
       cw_keycode: '+'
       ccw_keycode: '-'
       press_keycode: 'escape'
+      panel_press: "ladder:2:2"
     - label: navigate-select
       cx: 774
       cy: 498

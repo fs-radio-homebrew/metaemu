@@ -471,8 +471,7 @@ impl EmulatorApp {
             MouseWheel { y, mouse_x, mouse_y, .. } => {
                 let s = if *y > 0.0 { 1 } else if *y < 0.0 { -1 } else { 0 };
                 let enc = self.skin_control(*mouse_x, *mouse_y).and_then(|c| c.encoder).unwrap_or(0);
-                // Encoder 1 (volume) counts down for "up": wheel up = louder.
-                let s = if enc == 1 { -s } else { s };
+                // Direction per board: `panel.encoders[i].invert` in the config.
                 if s != 0 { metaemu_core::peripherals::panel_encoder(enc, s); }
             }
             MouseButtonDown { mouse_btn: sdl3::mouse::MouseButton::Left, x, y, .. }

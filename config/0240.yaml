@@ -25,7 +25,10 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0240.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0240_V2.11.12.EX65933-3RC1, file 0x26B694) ---
+# thresholds: 74,200,330,430,514,680,830,900,959; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+# (no ladder keys in this core: panel keys are not on the AUX ADC)
+# NOTE: non-standard ladder; metaemu ladder_value() assumes 77,188,..967.
 skin:
   source_file: 0240.png
   display_region: { x0: 0.405, y0: 0.655, x1: 0.588, y1: 0.825 }

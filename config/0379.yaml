@@ -24,7 +24,18 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0379.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0379_V2.11.12.EX65933-1A34T, file 0x1EE398) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x0E  ?
+#   bit  2  ladder:1:2   code 0x0C  ?
+#   bit  3  ladder:1:3   code 0x0F  Mode
+#   bit  4  ladder:1:4   code 0x0B  ?
+#   bit  5  ladder:1:5   code 0x0A  ?
+#   bit 10  ladder:2:1   code 0x01  Select
+#   bit 11  ladder:2:2   code 0x02  Standby
+#   bit 12  ladder:2:3   code 0x00  Menu
+#   bit 13  ladder:2:4   code 0x03  Back
+#   bit 14  ladder:2:5   code 0x21  ?
 skin:
   source_file: 0379.png
   display_region: { x0: 0.097, y0: 0.21, x1: 0.416, y1: 0.58 }
@@ -39,8 +50,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:1"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:1"
     - button_id: EncoderCw
       keycode: 'pageup'
     - button_id: EncoderCcw
@@ -50,6 +63,7 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 94, cy: 503, r: 21 }
+      panel: "ladder:2:2"
     - button_id: Favourite
       keycode: 'f1'
       shape: { cx: 201, cy: 503, r: 21 }
@@ -59,15 +73,18 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 408, cy: 503, r: 21 }
+      panel: "ladder:1:3"
     - button_id: Info
       keycode: 'i'
       shape: { cx: 509, cy: 503, r: 21 }
     - button_id: Menu
       keycode: 'm'
       shape: { cx: 609, cy: 503, r: 21 }
+      panel: "ladder:2:3"
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 710, cy: 503, r: 21 }
+      panel: "ladder:2:4"
     - button_id: VolumeDown
       keycode: '-'
       shape: { x: 784, y: 473, w: 57, h: 48 }
@@ -82,3 +99,4 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:1"

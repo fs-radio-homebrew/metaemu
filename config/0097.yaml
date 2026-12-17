@@ -23,7 +23,20 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0097.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0097_V2.10.13.EX67604-2RC10, file 0x258550) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  0  ladder:1:0   code 0x0D  Alarm
+#   bit  1  ladder:1:1   code 0x0F  Mode
+#   bit  2  ladder:1:2   code 0x13  ?
+#   bit  4  ladder:1:4   code 0x00  Menu
+#   bit  5  ladder:1:5   code 0x22  ?
+#   bit  6  ladder:1:6   code 0x03  Back
+#   bit  7  ladder:1:7   code 0x10  ?
+#   bit 10  ladder:2:1   code 0x25  ?
+#   bit 11  ladder:2:2   code 0x2D  ?
+#   bit 12  ladder:2:3   code 0x26  ?
+#   bit 15  ladder:2:6   code 0x02  Standby
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0097.png
   display_region: { x0: 0.415, y0: 0.255, x1: 0.59, y1: 0.49 }
@@ -32,6 +45,7 @@ skin:
       keycode: 'escape'
     - button_id: Menu
       keycode: 'm'
+      panel: "ladder:1:4"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
@@ -42,8 +56,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:7"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:7"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -72,6 +88,7 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 636, y: 275, w: 55, h: 24 }
+      panel: "ladder:1:1"
     - button_id: Info
       keycode: 'i'
       shape: { x: 700, y: 275, w: 55, h: 24 }
@@ -81,6 +98,7 @@ skin:
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 826, y: 275, w: 55, h: 24 }
+      panel: "ladder:1:6"
   rotary_buttons:
     - label: volume-standby
       cx: 403
@@ -89,6 +107,7 @@ skin:
       cw_keycode: '+'
       ccw_keycode: '-'
       press_keycode: 'escape'
+      panel_press: "ladder:2:6"
     - label: navigate-select
       cx: 800
       cy: 187
@@ -96,3 +115,4 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:7"

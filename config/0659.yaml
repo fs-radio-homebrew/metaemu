@@ -24,7 +24,15 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0659.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0659_V2.14.35c.EX87066-1B1, file 0x2B5800) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x10  ?
+#   bit  2  ladder:1:2   code 0x00  Menu
+#   bit  4  ladder:1:4   code 0x11  ?
+#   bit  5  ladder:1:5   code 0x20  ?
+#   bit 11  ladder:2:2   code 0x06  ?
+#   bit 15  ladder:2:6   code 0x02  Standby
+#   bit 16  ladder:2:7   code 0x05  ?
 skin:
   source_file: 0659.png
   display_region: { x0: 0.188, y0: 0.16, x1: 0.615, y1: 0.385 }
@@ -61,12 +69,14 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { x: 45, y: 138, w: 30, h: 54 }
+      panel: "ladder:2:6"
     - button_id: setup
       keycode: ''
       shape: { x: 255, y: 83, w: 20, h: 36 }
     - button_id: Menu
       keycode: 'm'
       shape: { x: 333, y: 83, w: 33, h: 36 }
+      panel: "ladder:1:2"
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 255, y: 157, w: 20, h: 35 }

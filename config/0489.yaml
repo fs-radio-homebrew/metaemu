@@ -24,7 +24,17 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0489.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0489_V2.14.22c.EX76174-1A43, file 0x34B610) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x16  ?
+#   bit  2  ladder:1:2   code 0x17  ?
+#   bit  3  ladder:1:3   code 0x18  ?
+#   bit  4  ladder:1:4   code 0x19  ?
+#   bit  5  ladder:1:5   code 0x1A  ?
+#   bit  6  ladder:1:6   code 0x1B  ?
+#   bit  9  ladder:2:0   code 0x0F  Mode
+#   bit 11  ladder:2:2   code 0x10  ?
+#   bit 13  ladder:2:4   code 0x01  Select
 skin:
   source_file: 0489.png
   display_region: { x0: 0.337, y0: 0.21, x1: 0.65, y1: 0.365 }
@@ -47,8 +57,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:4"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:4"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -94,6 +106,7 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:4"
     - label: source
       cx: 510
       cy: 496

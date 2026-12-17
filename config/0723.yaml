@@ -24,7 +24,12 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0723.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0723_V2.14.20c.EX73804-1A19, file 0x301224) ---
+# thresholds: 76,180,290,410,497,960; ladder:<ch>:<idx>, bit = idx + 6*(ch-1)
+#   bit  1  ladder:1:1   code 0x2D  ?
+#   bit  3  ladder:1:3   code 0x0F  Mode
+#   bit  7  ladder:2:1   code 0x43  ?
+# NOTE: non-standard ladder; metaemu ladder_value() assumes 77,188,..967.
 skin:
   source_file: 0723.png
   display_region: { x0: 0.42, y0: 0.225, x1: 0.578, y1: 0.385 }

@@ -20,6 +20,10 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0643.png) ---
+# --- front-panel ladder table (firmware 0643_V2.14.35.EX86156-1A45, file 0x29DF58) ---
+# thresholds: 53,190,306,437,581,633,714,829,942; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  9  ladder:2:0   code 0x00  Menu
+# NOTE: non-standard ladder; metaemu ladder_value() assumes 77,188,..967.
 skin:
   source_file: 0643.png
   # Nessun display sul frontale: area ridotta al minimo.
@@ -29,6 +33,7 @@ skin:
       keycode: 'escape'
     - button_id: Menu
       keycode: 'm'
+      panel: "ladder:2:0"
     - button_id: Info
       keycode: 'i'
     - button_id: Back

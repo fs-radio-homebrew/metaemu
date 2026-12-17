@@ -24,7 +24,13 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0310.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0310_V2.11.12c.EX65964-2A3, file 0x2A7654) ---
+# thresholds: 258,418,580,700,820,960; ladder:<ch>:<idx>, bit = idx + 6*(ch-1)
+#   bit  1  ladder:1:1   code 0x03  Back
+#   bit  4  ladder:1:4   code 0x2C  ?
+#   bit  7  ladder:2:1   code 0x0E  ?
+#   bit  9  ladder:2:3   code 0x0F  Mode
+# NOTE: non-standard ladder; metaemu ladder_value() assumes 77,188,..967.
 skin:
   source_file: 0310.png
   display_region: { x0: 0.435, y0: 0.14, x1: 0.568, y1: 0.9 }
@@ -59,6 +65,7 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 144, y: 31, w: 24, h: 7 }
+      panel: "ladder:2:3"
     - button_id: alarm
       keycode: 'f12'
       shape: { x: 169, y: 31, w: 24, h: 7 }
@@ -74,6 +81,7 @@ skin:
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 381, y: 31, w: 24, h: 7 }
+      panel: "ladder:1:1"
   rotary_buttons:
     - label: volume
       cx: 55

@@ -24,7 +24,20 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0267.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0267_R100_V2.11.12c.EX67897-V1.13, file 0x2A32D0) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  0  ladder:1:0   code 0x0A  ?
+#   bit  1  ladder:1:1   code 0x12  ?
+#   bit  2  ladder:1:2   code 0x0F  Mode
+#   bit  3  ladder:1:3   code 0x1E  ?
+#   bit  4  ladder:1:4   code 0x05  ?
+#   bit  5  ladder:1:5   code 0x01  Select
+#   bit  9  ladder:2:0   code 0x0B  ?
+#   bit 10  ladder:2:1   code 0x11  ?
+#   bit 11  ladder:2:2   code 0x14  ?
+#   bit 12  ladder:2:3   code 0x13  ?
+#   bit 13  ladder:2:4   code 0x06  ?
+#   bit 14  ladder:2:5   code 0x02  Standby
 skin:
   source_file: 0267.png
   display_region: { x0: 0.395, y0: 0.21, x1: 0.605, y1: 0.29 }
@@ -41,6 +54,7 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:1:5"
     - button_id: Mute
       keycode: 'mute'
     - button_id: EncoderCw
@@ -67,3 +81,4 @@ skin:
     - button_id: Select
       keycode: 'return'
       shape: { x: 914, y: 205, w: 50, h: 23 }
+      panel: "ladder:1:5"

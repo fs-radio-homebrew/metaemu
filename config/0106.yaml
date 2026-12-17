@@ -22,7 +22,16 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0106.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0106_V2.6.19c7.EX59333-1RC8, file 0x1DC130) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x0E  ?
+#   bit  2  ladder:1:2   code 0x10  ?
+#   bit  3  ladder:1:3   code 0x03  Back
+#   bit  4  ladder:1:4   code 0x0F  Mode
+#   bit  5  ladder:1:5   code 0x20  ?
+#   bit  6  ladder:1:6   code 0x00  Menu
+#   bit  7  ladder:1:7   code 0x02  Standby
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0106.png
   display_region: { x0: 0.378, y0: 0.105, x1: 0.613, y1: 0.43 }
@@ -39,8 +48,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:7"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:7"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -59,15 +70,18 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 188, y: 157, w: 44, h: 20 }
+      panel: "ladder:1:4"
     - button_id: Favourite
       keycode: 'f1'
       shape: { x: 235, y: 157, w: 44, h: 20 }
     - button_id: Menu
       keycode: 'm'
       shape: { x: 282, y: 157, w: 44, h: 20 }
+      panel: "ladder:1:6"
     - button_id: Back
       keycode: 'backspace'
       shape: { x: 329, y: 157, w: 44, h: 20 }
+      panel: "ladder:1:3"
   rotary_buttons:
     - label: volume-standby
       cx: 141
@@ -76,6 +90,7 @@ skin:
       cw_keycode: '+'
       ccw_keycode: '-'
       press_keycode: 'escape'
+      panel_press: "ladder:1:7"
     - label: navigate-select
       cx: 364
       cy: 231
@@ -83,3 +98,4 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:7"

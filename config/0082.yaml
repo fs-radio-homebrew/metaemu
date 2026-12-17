@@ -22,7 +22,9 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0082.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0082_V2.6.17c4.EX53330-1RC10, file 0x21C264) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x0E  ?
 skin:
   source_file: 0082.png
   display_region: { x0: 0.38, y0: 0.37, x1: 0.59, y1: 0.535 }

@@ -22,7 +22,13 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0328.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0328_V2.6.20.EX63089-1A8, file 0x159D38) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  1  ladder:1:1   code 0x17  ?
+#   bit  3  ladder:1:3   code 0x02  Standby
+#   bit 10  ladder:2:1   code 0x16  ?
+#   bit 11  ladder:2:2   code 0x28  ?
+#   bit 13  ladder:2:4   code 0x03  Back
 skin:
   source_file: 0328.png
   display_region: { x0: 0.148, y0: 0.275, x1: 0.456, y1: 0.605 }
@@ -31,6 +37,7 @@ skin:
       keycode: 'i'
     - button_id: Back
       keycode: 'backspace'
+      panel: "ladder:2:4"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
@@ -67,6 +74,7 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 1034, cy: 526, r: 29 }
+      panel: "ladder:1:3"
   rotary_buttons:
     - label: volume-select
       cx: 874

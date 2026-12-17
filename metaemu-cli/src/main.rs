@@ -837,6 +837,15 @@ Reached max instructions ({})", max_instr);
                 match a.as_str() {
                     "e+" => { panel_encoder(0, 1); println!("[PANEL-CLI] e+ @ {}", ic); }
                     "e-" => { panel_encoder(0, -1); println!("[PANEL-CLI] e- @ {}", ic); }
+                    "v+" => { panel_encoder(1, 1); println!("[PANEL-CLI] v+ @ {}", ic); }
+                    "v-" => { panel_encoder(1, -1); println!("[PANEL-CLI] v- @ {}", ic); }
+                    "rel" => { panel_ladder(1, None); panel_ladder(2, None); }
+                    s if s.starts_with("ladder:") => {
+                        let p: Vec<&str> = s.split(':').collect();
+                        if let (Some(c), Some(i)) = (p.get(1).and_then(|x| x.parse().ok()), p.get(2).and_then(|x| x.parse().ok())) {
+                            panel_ladder(c, Some(i)); println!("[PANEL-CLI] {} @ {}", s, ic);
+                        }
+                    }
                     "sel" => { panel_ladder(1, Some(3)); println!("[PANEL-CLI] sel @ {}", ic); }
                     "selrel" => { panel_ladder(1, None); }
                     "menu" => { panel_ladder(1, Some(1)); println!("[PANEL-CLI] menu @ {}", ic); }

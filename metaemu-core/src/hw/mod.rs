@@ -71,6 +71,9 @@ pub struct HwConfig {
     /// Board boot straps the firmware samples at power-on (see [`BootCfg`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<BootCfg>,
+    /// Front-panel encoder wiring (see [`PanelCfg`]); absent = 0037 wiring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<PanelCfg>,
     /// Directory the file was read from; layer files are searched next to it.
     #[serde(skip)]
     pub dir: Option<PathBuf>,
@@ -88,6 +91,31 @@ pub struct BootCfg {
     /// Key-ladder voltages (AUX ADC counts) held to select image A at power-on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dfu_keys: Option<DfuKeys>,
+}
+
+/// Front panel: `panel:` in `config/<id>.yaml`.
+///
+/// The kernel keypad driver (`keypad_open`, runtime block `S+154..165`) gets
+/// the encoder inputs from the board: encoder 0 is a pair of ladder bits,
+/// encoder 1 a pair of GPIO lines. Each phase is `"ladder:<ch>:<idx>"` or
+/// `"gpio:<bank>:<pin>"`.
+///   0037: enc0 ladder:1:4 / ladder:2:4, enc1 gpio:7:8 / gpio:7:9 (default)
+///   0286: enc0 ladder:1:8 / ladder:2:7, enc1 gpio:7:9 / gpio:7:8
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PanelCfg {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoders: Vec<EncoderCfg>,
+}
+
+/// One quadrature encoder: phase A and phase B inputs.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EncoderCfg {
+    pub a: String,
+    pub b: String,
+    /// Reverse the direction so that a positive step (wheel up / clockwise
+    /// in the UI) is "up" for the firmware (louder, next item).
+    #[serde(default)]
+    pub invert: bool,
 }
 
 /// `boot.dfu_keys` — window centres of the DFU key combination.
@@ -912,6 +940,20 @@ pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result
     match cfg.boot.as_ref().and_then(|b| b.dfu_keys) {
         Some(keys) => set_dfu_keys(keys.ch1, keys.ch2),
         None => set_dfu_keys(0, 0),
+    }
+    // Encoder wiring of the front panel (default: 0037).
+    {
+        use crate::peripherals::emu_strap::{set_encoder, PhaseSrc};
+        set_encoder(0, PhaseSrc::Ladder(1, 4), PhaseSrc::Ladder(2, 4), false);
+        set_encoder(1, PhaseSrc::Gpio(7, 8), PhaseSrc::Gpio(7, 9), true);
+        if let Some(p) = cfg.panel.as_ref() {
+            for (i, e) in p.encoders.iter().enumerate().take(2) {
+                match (PhaseSrc::parse(&e.a), PhaseSrc::parse(&e.b)) {
+                    (Some(a), Some(b)) => set_encoder(i, a, b, e.invert),
+                    _ => eprintln!("[HW] {}: bad panel.encoders[{}] {:?}", cfg.id, i, e),
+                }
+            }
+        }
     }
 
     eprintln!(

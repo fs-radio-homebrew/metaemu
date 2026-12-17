@@ -142,6 +142,7 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
         // Board strap voltages cannot be read out of the firmware: the boot
         // key ladder is left for the product file to declare.
         boot: None,
+        panel: None,
         dir: None,
         skin: None,
     };

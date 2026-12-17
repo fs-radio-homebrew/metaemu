@@ -24,7 +24,23 @@ meta:
   generated_by: autodetect
 
 # --- skin (coordinate in pixel di skin/0041.png) ---
-# `panel: "ladder:<ch>:<index>"` non ancora mappato: posizioni da ricavare sul firmware.
+# --- front-panel ladder table (firmware 0041_RD93i.2.10.13c.EX67611-V1.29, file 0x26DC6C) ---
+# thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
+#   bit  0  ladder:1:0   code 0x0C  ?
+#   bit  1  ladder:1:1   code 0x0E  ?
+#   bit  2  ladder:1:2   code 0x0D  Alarm
+#   bit  3  ladder:1:3   code 0x03  Back
+#   bit  4  ladder:1:4   code 0x1E  ?
+#   bit  5  ladder:1:5   code 0x11  ?
+#   bit  6  ladder:1:6   code 0x12  ?
+#   bit  7  ladder:1:7   code 0x13  ?
+#   bit 10  ladder:2:1   code 0x14  ?
+#   bit 11  ladder:2:2   code 0x15  ?
+#   bit 12  ladder:2:3   code 0x0F  Mode
+#   bit 13  ladder:2:4   code 0x00  Menu
+#   bit 14  ladder:2:5   code 0x02  Standby
+#   bit 15  ladder:2:6   code 0x01  Select
+#   bit 16  ladder:2:7   code 0x01  Select
 skin:
   source_file: 0041.png
   display_region: { x0: 0.38, y0: 0.305, x1: 0.62, y1: 0.52 }
@@ -39,8 +55,10 @@ skin:
       keycode: 'right'
     - button_id: Select
       keycode: 'return'
+      panel: "ladder:2:6"
     - button_id: Select
       keycode: 'space'
+      panel: "ladder:2:6"
     - button_id: VolumeUp
       keycode: 'equals'
     - button_id: VolumeDown
@@ -56,9 +74,11 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 130, cy: 597, r: 25 }
+      panel: "ladder:2:5"
     - button_id: alarm
       keycode: 'f12'
       shape: { cx: 208, cy: 597, r: 14 }
+      panel: "ladder:1:2"
     - button_id: Info
       keycode: 'i'
       shape: { cx: 281, cy: 597, r: 14 }
@@ -83,12 +103,15 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 845, cy: 597, r: 14 }
+      panel: "ladder:2:3"
     - button_id: Menu
       keycode: 'm'
       shape: { cx: 919, cy: 597, r: 14 }
+      panel: "ladder:2:4"
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 992, cy: 597, r: 14 }
+      panel: "ladder:1:3"
     - button_id: forward
       keycode: ''
       shape: { cx: 1066, cy: 597, r: 14 }
@@ -106,3 +129,4 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_press: "ladder:2:6"
