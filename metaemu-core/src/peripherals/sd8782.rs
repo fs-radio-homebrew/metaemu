@@ -73,6 +73,8 @@ const CMD_MAC_ADDRESS: u16 = 0x004D;
 const CMD_802_11_RSSI_INFO: u16 = 0x00A4;
 const CMD_802_11_SCAN_EXT: u16 = 0x0107;
 const CMD_SUPPLICANT_PMK: u16 = 0x00C4;
+const CMD_TX_RATE_QUERY: u16 = 0x007F;
+const CMD_RECONFIGURE_TX_BUFF: u16 = 0x00D9;
 
 // Events.
 const EVENT_LINK_SENSED: u32 = 0x0004; // (0x0003 is LINK_LOST)
@@ -250,7 +252,9 @@ impl Sd8782 {
         if self.upld_delay > 0 {
             self.upld_delay -= 1;
             if self.upld_delay == 0 && self.ports.iter().any(|q| !q.is_empty()) {
-                self.f1_regs[REG_HOST_INT_STATUS] |= UP_LD;
+                // All write ports are free in this model: report DN_LD with
+                // every interrupt so MLAN's data_sent flag is released.
+                self.f1_regs[REG_HOST_INT_STATUS] |= UP_LD | DN_LD;
                 self.update_irq();
             }
         }
@@ -497,6 +501,18 @@ impl Sd8782 {
                     }
                 }
             }
+            // HostCmd_DS_TXBUF_CFG {action, buff_size, mp_end_port, reserved}:
+            // MLAN derives its SDIO data-port mask from mp_end_port; echoing
+            // the request's 0 there leaves it with no data port at all.
+            CMD_RECONFIGURE_TX_BUFF => {
+                let mut r = payload.to_vec();
+                r.resize(8, 0);
+                if u16::from_le_bytes([r[2], r[3]]) == 0 { r[2..4].copy_from_slice(&2048u16.to_le_bytes()); }
+                r[4..6].copy_from_slice(&15u16.to_le_bytes());
+                (r, None)
+            }
+            // tx_rate (rate index: 11 = 54 Mbit/s OFDM), ht_info.
+            CMD_TX_RATE_QUERY => (if self.associated { vec![11, 0] } else { vec![0, 0] }, None),
             CMD_802_11_DEAUTHENTICATE => { self.associated = false; (payload.to_vec(), None) }
             CMD_802_11_RSSI_INFO => {
                 let mut r = payload.to_vec();
