@@ -40,6 +40,10 @@ pub struct EmuShared {
     quit: AtomicBool,
     /// Set by the UI while it waits for the lock, so the emu thread yields.
     ui_waiting: AtomicBool,
+    /// Host time (ns) the emulation thread spent running the CPU (lock held).
+    emu_busy_ns: std::sync::atomic::AtomicU64,
+    /// Host time (ns) the emulation thread spent waiting for the state lock.
+    emu_wait_ns: std::sync::atomic::AtomicU64,
 }
 
 /// Lock the emulator state from the UI thread (signals the emu thread to yield).
@@ -66,8 +70,12 @@ fn emu_loop(sh: Arc<EmuShared>) {
     while !sh.quit.load(Ordering::Acquire) {
         let mut ahead_us = 0u64;
         let paused;
+        let t_lock = Instant::now();
         {
             let mut st = sh.state.lock().unwrap_or_else(|e| e.into_inner());
+            let t_run = Instant::now();
+            sh.emu_wait_ns.fetch_add(t_run.duration_since(t_lock).as_nanos() as u64, Ordering::Relaxed);
+            let _busy = BusyGuard(&sh.emu_busy_ns, t_run);
             paused = st.paused;
             if paused {
                 base_emu = None;
@@ -142,6 +150,16 @@ pub struct EmulatorApp {
     thread_prev: [u64; 4],
     /// Text of the CPU-load badge drawn in the top-right corner.
     load_text: String,
+    /// History of the 0.5 s load samples (G toggles the graph).
+    load_hist: std::collections::VecDeque<LoadSample>,
+    show_graph: bool,
+    /// (emu busy ns, emu wait ns, ui busy ns) at the last sample.
+    host_prev: (u64, u64, u64),
+    /// Host time (ns) the UI thread spent working (not sleeping).
+    ui_busy_ns: u64,
+    /// Interface summary (USB/WIFI/ETH/NET), shown in the badge.
+    if_text: String,
+    wifi_assoc: Option<bool>,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
     start: Instant,
@@ -272,6 +290,8 @@ impl EmulatorApp {
                 state: Mutex::new(EmuState { cpu, paused: false }),
                 quit: AtomicBool::new(false),
                 ui_waiting: AtomicBool::new(false),
+                emu_busy_ns: Default::default(),
+                emu_wait_ns: Default::default(),
             }),
             emu_thread: None,
             oled_display,
@@ -287,6 +307,12 @@ impl EmulatorApp {
             load_prev: None,
             thread_prev: [0; 4],
             load_text: String::new(),
+            load_hist: std::collections::VecDeque::with_capacity(HIST_LEN),
+            show_graph: std::env::var_os("METAEMU_UI_GRAPH").is_some(),
+            host_prev: (0, 0, 0),
+            ui_busy_ns: 0,
+            if_text: String::new(),
+            wifi_assoc: None,
             canvas,
             skin,
             leds,
@@ -397,10 +423,38 @@ impl EmulatorApp {
                     let load = if sim > 0.0 { db as f64 * 100.0 / sim } else { 0.0 };
                     let speed = sim / 1e6 / now.duration_since(w0).as_secs_f64();
                     let tb = cpu.thread_busy_us();
-                    let per: Vec<String> = (0..4).map(|i| format!("T{} {:3.0}%", i, tb[i].saturating_sub(self.thread_prev[i]) as f64 * 100.0 / sim.max(1.0))).collect();
+                    let mut th = [0f32; 4];
+                    for i in 0..4 { th[i] = (tb[i].saturating_sub(self.thread_prev[i]) as f64 * 100.0 / sim.max(1.0)) as f32; }
+                    let per: Vec<String> = (0..4).map(|i| format!("T{} {:3.0}%", i, th[i])).collect();
                     self.thread_prev = tb;
-                    self.load_text = format!("CPU {:3.0}%  {:.2}x\n{}", load, speed, per.join("  "));
-                    if crate::load_log() { eprintln!("[LOAD] insn {} {}", cpu.instruction_count, self.load_text.replace('\n', " | ")); }
+                    // Host threads: share of wall time spent working.
+                    let wall_ns = now.duration_since(w0).as_nanos().max(1) as f64;
+                    let (eb, ew) = (self.emu.emu_busy_ns.load(Ordering::Relaxed), self.emu.emu_wait_ns.load(Ordering::Relaxed));
+                    let (pb, pw, pu) = self.host_prev;
+                    let emu_host = (eb.saturating_sub(pb) as f64 * 100.0 / wall_ns) as f32;
+                    let emu_wait = (ew.saturating_sub(pw) as f64 * 100.0 / wall_ns) as f32;
+                    let ui_host = (self.ui_busy_ns.saturating_sub(pu) as f64 * 100.0 / wall_ns) as f32;
+                    self.host_prev = (eb, ew, self.ui_busy_ns);
+                    let t = now.duration_since(self.start).as_secs_f32();
+                    if self.load_hist.len() == HIST_LEN { self.load_hist.pop_front(); }
+                    self.load_hist.push_back(LoadSample { t, load: load as f32, speed: speed as f32, th, emu_host, emu_wait, ui_host });
+                    // Interfaces: WiFi association changes are logged with the time.
+                    let assoc = cpu.memory.get_peripheral(metaemu_core::peripherals::dw_mmc::DW_MMC_BASE).and_then(|p| {
+                        let mut g = p.try_lock().ok()?;
+                        let h = g.as_any_mut().downcast_mut::<metaemu_core::peripherals::dw_mmc::DwMmc>()?;
+                        h.sdio_dev.as_ref().map(|d| d.is_associated())
+                    });
+                    if assoc.is_some() && assoc != self.wifi_assoc {
+                        eprintln!("[IF] {} wifi: {}", fmt_t(t), if assoc == Some(true) { "associated" } else { "not associated" });
+                        self.wifi_assoc = assoc;
+                    }
+                    let wifi_tag = match self.wifi_assoc { Some(true) => " (assoc)", Some(false) => " (no assoc)", None => "" };
+                    self.load_text = format!("{}  CPU {:3.0}%  {:.2}x\n{}\nhost emu {:3.0}% wait {:3.0}% ui {:3.0}%\n{}{}",
+                        fmt_t(t), load, speed, per.join("  "), emu_host, emu_wait, ui_host, self.if_text, wifi_tag);
+                    if crate::load_log() { eprintln!("[LOAD] {} insn {} {}", fmt_t(t), cpu.instruction_count, self.load_text.replace('\n', " | ")); }
+                    else if speed < 0.8 && self.load_hist.len() > 4 {
+                        eprintln!("[SLOW] {} speed {:.2}x CPU {:.0}% {} host emu {:.0}% wait {:.0}% ui {:.0}%", fmt_t(t), speed, load, per.join(" "), emu_host, emu_wait, ui_host);
+                    }
                     self.load_prev = Some((busy, idle, now));
                 }
                 None => self.load_prev = Some((busy, idle, now)),
@@ -418,6 +472,7 @@ impl EmulatorApp {
 
             // Frame timing
             let elapsed = frame_start.elapsed();
+            self.ui_busy_ns += elapsed.as_nanos() as u64;
             if elapsed < self.frame_time {
                 std::thread::sleep(self.frame_time - elapsed);
             }
@@ -495,6 +550,7 @@ impl EmulatorApp {
                     Keycode::Escape => self.running = false,
                     Keycode::Space => { let mut st = lock_emu(&self.emu); st.paused = !st.paused; }
                     Keycode::F12 => self.debug_overlay.toggle(),
+                    Keycode::G => self.show_graph = !self.show_graph,
                     Keycode::R => self.reset(),
                     Keycode::S => self.step_once(),
                     Keycode::F9 => if let Some(a) = self.audio.as_mut() {
@@ -616,6 +672,79 @@ impl EmulatorApp {
         }
     }
 
+    /// CPU-load graph (G): emulated threads T0..T3, total load, emulation
+    /// speed and host threads over the last HIST_LEN samples, with a time
+    /// axis (mm:ss since start, same clock as the [LOAD]/[SLOW]/[IF] log lines).
+    fn draw_load_graph(&mut self) {
+        if !self.show_graph || self.load_hist.len() < 2 { return; }
+        let Ok((ww, wh)) = self.canvas.output_size() else { return };
+        let (ww, wh) = (ww as f32, wh as f32);
+        let gh = (wh * 0.42).clamp(140.0, 320.0);
+        let (x0, y0, gw) = (44.0f32, wh - gh - 8.0, ww - 44.0 - 150.0);
+        if gw < 100.0 { return; }
+        let c = &mut self.canvas;
+        c.set_blend_mode(sdl3::render::BlendMode::Blend);
+        c.set_draw_color(Color::RGBA(0, 0, 0, 215));
+        let _ = c.fill_rect(sdl3::render::FRect::new(0.0, y0 - 22.0, ww, gh + 30.0));
+        let text = |c: &mut sdl3::render::Canvas<sdl3::video::Window>, x: f32, y: f32, s: &str, col: Color| {
+            c.set_draw_color(col);
+            if let Ok(s) = std::ffi::CString::new(s) {
+                unsafe { sdl3::sys::render::SDL_RenderDebugText(c.raw(), x, y, s.as_ptr()); }
+            }
+        };
+        let t_end = self.load_hist.back().unwrap().t;
+        let span = (HIST_LEN as f32 * 0.5).max(1.0);
+        let t_beg = t_end - span;
+        let xt = |t: f32| x0 + (t - t_beg) / span * gw;
+        let yp = |p: f32| y0 + gh - p.clamp(0.0, 100.0) / 100.0 * gh;
+        // Grid: 0/50/100 % and a vertical line every 10 s (label every 30 s).
+        c.set_draw_color(Color::RGBA(90, 90, 90, 255));
+        for p in [0.0, 25.0, 50.0, 75.0, 100.0] {
+            let _ = c.draw_line(sdl3::render::FPoint::new(x0, yp(p)), sdl3::render::FPoint::new(x0 + gw, yp(p)));
+        }
+        for (p, l) in [(0.0, "  0%"), (50.0, " 50%"), (100.0, "100%")] { text(c, 4.0, yp(p) - 4.0, l, Color::RGB(160, 160, 160)); }
+        let mut tk = ((t_beg / 10.0).ceil() * 10.0).max(0.0);
+        while tk <= t_end {
+            let x = xt(tk);
+            let major = (tk as i64) % 30 == 0;
+            c.set_draw_color(if major { Color::RGBA(110, 110, 110, 255) } else { Color::RGBA(55, 55, 55, 255) });
+            let _ = c.draw_line(sdl3::render::FPoint::new(x, y0), sdl3::render::FPoint::new(x, y0 + gh));
+            if major { text(c, x - 20.0, y0 + gh + 4.0, &fmt_t(tk), Color::RGB(200, 200, 200)); }
+            tk += 10.0;
+        }
+        // Slow periods (speed < 0.8x) shaded red behind the lines.
+        let pts: Vec<&LoadSample> = self.load_hist.iter().collect();
+        for w in pts.windows(2) {
+            if w[1].speed < 0.8 {
+                c.set_draw_color(Color::RGBA(160, 30, 30, 90));
+                let _ = c.fill_rect(sdl3::render::FRect::new(xt(w[0].t), y0, (xt(w[1].t) - xt(w[0].t)).max(1.0), gh));
+            }
+        }
+        // Series: (label, colour, value in %). Speed is drawn as 1.00x = 50 %.
+        type F = fn(&LoadSample) -> f32;
+        let series: [(&str, Color, F); 9] = [
+            ("T0", Color::RGB(80, 160, 255), |s| s.th[0]),
+            ("T1", Color::RGB(255, 140, 60), |s| s.th[1]),
+            ("T2", Color::RGB(90, 220, 90), |s| s.th[2]),
+            ("T3", Color::RGB(230, 90, 230), |s| s.th[3]),
+            ("CPU tot", Color::RGB(240, 240, 240), |s| s.load),
+            ("speed(1x=50%)", Color::RGB(255, 230, 0), |s| s.speed * 50.0),
+            ("host emu", Color::RGB(0, 230, 230), |s| s.emu_host),
+            ("host wait", Color::RGB(255, 60, 60), |s| s.emu_wait),
+            ("host ui", Color::RGB(150, 150, 255), |s| s.ui_host),
+        ];
+        for (k, (name, col, f)) in series.iter().enumerate() {
+            c.set_draw_color(*col);
+            for w in pts.windows(2) {
+                let _ = c.draw_line(sdl3::render::FPoint::new(xt(w[0].t), yp(f(w[0]))), sdl3::render::FPoint::new(xt(w[1].t), yp(f(w[1]))));
+            }
+            let last = f(pts[pts.len() - 1]);
+            let v = if k == 5 { format!("{} {:.2}x", name, last / 50.0) } else { format!("{} {:3.0}%", name, last) };
+            text(c, x0 + gw + 10.0, y0 + 2.0 + 13.0 * k as f32, &v, *col);
+        }
+        text(c, x0, y0 - 16.0, &format!("CPU per thread  now {}  (G: hide, red = speed < 0.8x)", fmt_t(t_end)), Color::RGB(230, 230, 230));
+    }
+
     fn render(&mut self) -> anyhow::Result<()> {
         let (win_w, win_h) = self.canvas.output_size()?;
 
@@ -660,6 +789,7 @@ impl EmulatorApp {
 
         // Present (the load badge goes in the status bar, off the display)
         self.draw_load_badge(status_y as f32 + 4.0);
+        self.draw_load_graph();
         self.canvas.present();
         Ok(())
     }
@@ -693,6 +823,7 @@ impl EmulatorApp {
         }
 
         self.draw_load_badge(6.0);
+        self.draw_load_graph();
         self.canvas.present();
         Ok(())
     }
@@ -702,6 +833,33 @@ impl EmulatorApp {
 fn load_log() -> bool {
     static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *L.get_or_init(|| std::env::var_os("METAEMU_UI_LOAD_LOG").is_some())
+}
+
+/// Graph history: 0.5 s samples, 5 minutes.
+const HIST_LEN: usize = 600;
+
+/// One 0.5 s CPU-load sample (all values in %, speed in x real time).
+#[derive(Clone, Copy)]
+struct LoadSample {
+    t: f32,
+    load: f32,
+    speed: f32,
+    th: [f32; 4],
+    emu_host: f32,
+    emu_wait: f32,
+    ui_host: f32,
+}
+
+/// Elapsed time as m:ss.s (UI clock, same as the graph's time axis).
+fn fmt_t(t: f32) -> String {
+    let m = (t / 60.0) as u32;
+    format!("{}:{:04.1}", m, t - m as f32 * 60.0)
+}
+
+/// Adds the time since `.1` to the counter when dropped.
+struct BusyGuard<'a>(&'a std::sync::atomic::AtomicU64, Instant);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) { self.0.fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed); }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -809,6 +967,15 @@ fn main() -> anyhow::Result<()> {
     if no_wifi && wifi { wifi = false; net = false; }
     // Without --wifi, the network is the Ethernet port.
     if no_eth && net && !wifi { net = false; }
+    let usb_on = std::env::var("METAEMU_USB_DIR").ok();
+    let if_text = format!("USB {}  WIFI {}  ETH {}  NET {}",
+        if usb_on.is_some() { "ON" } else { "off" }, if wifi { "ON" } else { "off" },
+        if net && !wifi { "ON" } else { "off" }, if net { "ON" } else { "off" });
+    eprintln!("[IF] 0:00.0 {}", if_text);
+    eprintln!("[IF]   usb : {}", match &usb_on { Some(d) => format!("ON  dir={}{}", d, if std::path::Path::new(d).is_dir() { "" } else { " (missing!)" }), None => "off".into() });
+    eprintln!("[IF]   wifi: {}", if wifi { "ON  (sd8782 SDIO -> host network)" } else { "off" });
+    eprintln!("[IF]   eth : {}", if net && !wifi { "ON  (KSZ8851 -> host network)" } else { "off" });
+    eprintln!("[IF]   net : {}", if net { format!("ON  via {} fwd={:?} verbose={}", if wifi { "wifi" } else { "eth" }, net_fwd, net_verbose) } else { "off (no host network)".into() });
     // A firmware update file given as the image path is converted like --isu
     // (it is not a flash dump: no stage2/imageB, no name field at 0x10800).
     if let Some(first) = positional.first_mut() {
@@ -943,6 +1110,7 @@ fn main() -> anyhow::Result<()> {
         }
     };
     app.canvas.window_mut().set_title(&window_title(product.as_deref()))?;
+    app.if_text = if_text;
     if net {
         let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
         let st = lock_emu(&app.emu);
@@ -1214,6 +1382,9 @@ OPTIONS
   --usb-dir <dir>  serve a local directory as USB mass storage (FAT32)
                 with MP3 files. Default: ./usb. Same as METAEMU_USB_DIR=<dir>
   -h, --help    this help
+
+KEYS (extra)
+  G             CPU graph per thread with time axis (METAEMU_UI_GRAPH=1: on at start)
 
 CONTROLS
   SPACE pause/resume   S single step   R reset CPU   ESC quit

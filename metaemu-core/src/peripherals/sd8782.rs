@@ -260,6 +260,9 @@ impl Sd8782 {
         }
     }
 
+    /// True once the radio has joined the emulated AP.
+    pub fn is_associated(&self) -> bool { self.associated }
+
     /// Pull frames from the backend into the data read ports.
     pub fn poll_net(&mut self) {
         let Some(b) = self.backend.clone() else { return };
