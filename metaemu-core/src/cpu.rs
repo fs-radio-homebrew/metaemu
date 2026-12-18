@@ -3950,12 +3950,14 @@ impl MetaCpu {
         let r = match tp.name {
             "XSDB" | "XSDSB" => s as u8 as i8 as i32 as u32,
             "XSDW" | "XSDSW" => s as u16 as i16 as i32 as u32,
+            // Rotate data word: swap the 16-bit halves (S form sets N/Z).
+            "RTDW" | "RTDSW" => s.rotate_left(16),
             "ABS" => (s as i32).unsigned_abs(),
             "FFB" => if s == 0 { 0xffff_ffff } else { 31 - s.leading_zeros() }, // ASSUME
             "NORM" => norm32(s),
             n => bail!("bit operation {} not implemented", n),
         };
-        if tp.name.starts_with("XSDS") { self.set_nz(r); }
+        if tp.name.starts_with("XSDS") || tp.name == "RTDSW" { self.set_nz(r); }
         // FFB sets Z when the source is zero: the TBI kick handler relies on it
         // (FFB D1Re0,D1Re0 ... MOVEQ PC,A1.3 returns when no event is pending).
         // ASSUME: N reflects the result like the other S operations.

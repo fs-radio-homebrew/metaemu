@@ -94,15 +94,17 @@ const INT_SDIO: u32 = 1 << 16; // SDIO interrupt from card
 // ---- STATUS bits (read-only) ------------------------------------------
 
 const _STATUS_FIFO_COUNT: u32 = 0xFFFF; // bits [15:0] = number of words in FIFO
-const STATUS_FIFO_FULL: u32 = 1 << 17;
-const STATUS_FIFO_EMPTY: u32 = 1 << 18;
-const STATUS_DATA_BUSY: u32 = 1 << 24;
+const STATUS_FIFO_FULL: u32 = 1 << 3;
+const STATUS_FIFO_EMPTY: u32 = 1 << 2;
+const STATUS_DATA_BUSY: u32 = 1 << 9;
 const _STATUS_DMA_REQ: u32 = 1 << 31;
 
 // ---- IDMAC (internal DMA) status bits ----------------------------------
 
 /// IDSTS[0] = TI, transfer complete.
 const IDSTS_TI: u32 = 1 << 0;
+const IDSTS_RI: u32 = 1 << 1;
+const IDSTS_NIS: u32 = 1 << 8;
 
 /// Upper bound on descriptors walked in a single IDMAC chain (a runaway
 /// pointer is treated as the end of the transfer rather than an infinite loop).
@@ -217,14 +219,18 @@ impl DwMmc {
 
     /// Pull frames from the network into the SDIO device's RX queue.
     pub fn poll_net(&mut self) {
-        if let Some(dev) = self.sdio_dev.as_mut() {
-            dev.poll_net();
-            // If the card has an interrupt pending, raise the SDIO interrupt
-            // on the host.
-            if dev.irq.asserted {
-                self.regs[RINTSTS / 4] |= INT_SDIO;
-                self.update_irq();
-            }
+        if let Some(dev) = self.sdio_dev.as_mut() { dev.poll_net(); }
+        self.sync_sdio_irq();
+    }
+
+    /// Level-sensitive card interrupt: while the card asserts it (and the
+    /// function-1 interrupt is enabled in CCCR 0x04), RINTSTS.SDIO is set;
+    /// a driver clear only sticks once the card has dropped the line.
+    fn sync_sdio_irq(&mut self) {
+        let on = self.sdio_dev.as_ref().is_some_and(|d| d.interrupt_pending());
+        if on && self.regs[RINTSTS / 4] & INT_SDIO == 0 {
+            if trace_extra() { eprintln!("[MMC] SDIO card interrupt"); }
+            self.raise_int(INT_SDIO);
         }
     }
 
@@ -255,9 +261,11 @@ impl DwMmc {
             eprintln!("[MMC] execute_cmd: cmd_reg={:#010x} cmd_idx={} arg={:#010x}",
                 cmd_reg, cmd_idx, cmdarg);
         }
-        let data_expected = cmd_reg & 0x80 != 0;
-        let rw = cmd_reg & 0x40 != 0; // 0 = read, 1 = write
-        let resp_type = (cmd_reg >> 21) & 0x7;
+        // DesignWare CMD: [6] response_expect, [7] response_length,
+        // [9] data_expected, [10] read/write (1 = write), [15] send_init.
+        let data_expected = cmd_reg & (1 << 9) != 0;
+        let rw = cmd_reg & (1 << 10) != 0;
+        let resp_type = (cmd_reg >> 6) & 0x3;
 
         if self.trace {
             eprintln!(
@@ -272,7 +280,7 @@ impl DwMmc {
             3 => self.cmd_send_rca(cmdarg),
             7 => self.cmd_select_card(cmdarg),
             52 => self.cmd52(cmdarg),
-            53 => self.cmd53(cmdarg, rw),
+            53 => self.cmd53(cmdarg, rw || cmdarg & 0x8000_0000 != 0),
             _ => {
                 if self.trace {
                     eprintln!("[MMC] CMD{} not modelled", cmd_idx);
@@ -283,14 +291,10 @@ impl DwMmc {
             }
         }
 
-        // Command done interrupt.
+        // Command done interrupt; the driver clears it (RINTSTS write-1).
+        let _ = data_expected;
         self.raise_int(INT_CMD_DONE);
-        // Auto-clear the command done interrupt after a short delay to simulate
-        // the ISR clearing RINTSTS. In real hardware the MMC ISR (b04d0430) reads
-        // RINTSTS and writes 1 to clear bit 2. Since the firmware's trigger 4
-        // dispatcher may not be calling the MMC ISR in our emulation, we auto-clear
-        // after the ISR would have run (next check_triggers cycle).
-        self.cmd_done_pending = true;
+        self.sync_sdio_irq();
     }
 
     fn cmd_go_idle(&mut self) {
@@ -370,8 +374,12 @@ impl DwMmc {
         let addr = (arg >> 9) & 0x1FFFF;
         let count = (arg & 0x1FF) as usize;
 
-        let block_size = if func == 1 { 256usize } else { 1 };
-        let total_bytes = if block_mode { count * block_size } else { count };
+        // Block size from BLKSIZ, byte count as programmed in BYTCNT when set.
+        let blksiz = (self.regs[0x1C / 4] & 0xFFFF) as usize;
+        let block_size = if blksiz != 0 { blksiz } else { 256 };
+        let count = if count == 0 { if block_mode { 0 } else { 512 } } else { count };
+        let bytcnt = self.regs[0x20 / 4] as usize;
+        let total_bytes = if bytcnt != 0 { bytcnt } else if block_mode { count * block_size } else { count };
 
         if self.trace {
             eprintln!(
@@ -480,6 +488,7 @@ impl DwMmc {
         self.data_xfer_active = false;
         self.data_bytes_done = 0;
         self.raise_int(INT_DTO);
+        self.sync_sdio_irq();
     }
 
     /// Walk one IDMAC descriptor chain, moving up to `data_byte_count` bytes
@@ -542,7 +551,10 @@ impl DwMmc {
         }
 
         if done >= total {
-            self.idsts |= IDSTS_TI; // Transfer Interrupt (IDMAC complete)
+            // TI (transmit) or RI (receive), plus NIS (normal interrupt
+            // summary, bit 8) which the 0286 MMC ISR requires before it
+            // completes a data command.
+            self.idsts |= if self.dma_write { IDSTS_TI } else { IDSTS_RI } | IDSTS_NIS;
             self.dma_active = false;
             // Raises INT_DTO and (for a write) delivers the TX data to the
             // chip, or (for a read) consumes the RX frame.
@@ -566,11 +578,13 @@ impl DwMmc {
             BMOD => self.regs[idx] & !0x1, // bit 0 (SWR) self-clears
             RINTSTS | MINTSTS => self.regs[idx],
             STATUS => {
+                // DesignWare STATUS: [2] fifo_empty, [3] fifo_full,
+                // [9] data_busy, [29:17] fifo_count.
                 let fifo_words = self.fifo.len() as u32;
-                let mut s = fifo_words & 0xFFFF;
+                let mut s = (fifo_words & 0x1FFF) << 17;
                 if fifo_words >= 32 { s |= STATUS_FIFO_FULL; }
                 if fifo_words == 0 { s |= STATUS_FIFO_EMPTY; }
-                if self.data_xfer_active { s |= STATUS_DATA_BUSY; }
+                if self.data_xfer_active || self.dma_active { s |= STATUS_DATA_BUSY; }
                 s
             }
             DBADDR => self.dbaddr,
@@ -604,11 +618,10 @@ impl DwMmc {
             }
             CMD => {
                 self.regs[idx] = val;
-                if val & 0x02 != 0 {
-                    // Bit 1 = update clock registers only (no command). Ack so
-                    // the driver does not wait for a response that never comes.
-                    self.raise_int(INT_CMD_DONE);
-                } else if (val & 0x01) != 0 || (val & 0x8000_0000) != 0 {
+                if val & 0x8000_0000 != 0 && val & (1 << 21) != 0 {
+                    // update_clock_registers_only: no bus command, no
+                    // CMD_DONE; start_cmd (read back as 0) completes at once.
+                } else if val & 0x8000_0000 != 0 {
                     // The DesignWare host starts a command on the CMD write
                     // itself. The model's original start bit (bit 0) is one
                     // trigger; but real commands also set the response-interrupt
@@ -624,6 +637,7 @@ impl DwMmc {
                 self.regs[idx] &= !val;
                 self.regs[MINTSTS / 4] &= !val;
                 self.update_irq();
+                if val & INT_SDIO != 0 { self.sync_sdio_irq(); }
             }
             DBADDR => {
                 self.dbaddr = val;
@@ -691,16 +705,8 @@ impl Peripheral for DwMmc {
     fn is_bus_master(&self) -> bool { true }
 
     fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
-        // Auto-clear command done interrupt (simulates ISR clearing RINTSTS bit 2).
-        if self.cmd_done_pending {
-            self.cmd_done_pending = false;
-            self.regs[RINTSTS / 4] &= !INT_CMD_DONE;
-            self.regs[MINTSTS / 4] &= !INT_CMD_DONE;
-            self.update_irq();
-            if self.trace {
-                eprintln!("[MMC] auto-clear CMD_DONE interrupt");
-            }
-        }
+        if let Some(dev) = self.sdio_dev.as_mut() { dev.tick(); }
+        self.sync_sdio_irq();
         if !self.dma_active {
             return;
         }

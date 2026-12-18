@@ -26,7 +26,7 @@ devices:
   - { kind: scb,            base: 0x02045400, name: scb0, irq: 9 }
   - { kind: scb,            base: 0x02043000, name: scb1, irq: 8 }
   - { kind: scb,            base: 0x02043700, name: scb2, irq: 18 }
-  - { kind: sdio,           base: 0x02062000, name: sdio, irq: 38 }   # module 'W' binds the 88W8782
+  - { kind: sdio,           base: 0x02062000, name: sdio, irq: 73 }   # logical IRQ 0x45 (+4); module 'W' binds the 88W8782
   - { kind: usb_ci,         base: 0x0200C000, name: usb }
   - { kind: emu_strap,      base: 0x03FFF000, name: emu_strap }  # stand-in for the BOOT pins
 

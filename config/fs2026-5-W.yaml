@@ -11,4 +11,4 @@ description: FS2026-5 module, Wi-Fi only
 uses: [fs2026-5]
 
 devices:
-  - { kind: sdio, base: 0x02062000, irq: 38, flags: [sd8782] }   # Marvell 88W8782 on the SDIO host
+  - { kind: sdio, base: 0x02062000, irq: 73, flags: [sd8782] }   # Marvell 88W8782 on the SDIO host (logical IRQ 0x45 + 4)
