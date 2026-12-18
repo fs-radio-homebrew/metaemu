@@ -117,6 +117,8 @@ impl RdCell {
 }
 impl RdFifo {
     #[inline] pub fn len(&self) -> usize { self.len as usize }
+    /// Discard every queued entry (MDRD).
+    #[inline] pub fn clear(&mut self) { self.head = 0; self.len = 0; }
     #[inline] pub fn pop_front(&mut self) -> Option<(u32, u32)> {
         if self.len == 0 { return None; }
         let e = self.buf[self.head as usize];
@@ -3011,9 +3013,16 @@ impl MetaCpu {
                 let _ = self.wr(bu, (w >> 19) & 31, r as u32);
                 Ok(Flow::Next)
             }
-            // MDRD: read pipeline flush. Memory reads complete immediately
-            // in the emulator, so there is nothing outstanding to wait for.
-            Enc::Mdrd => Ok(Flow::Next),
+            // MDRD: read pipeline drain. Loads queued with MOVx RA..,[...]
+            // that were never popped through RD are discarded: the firmware
+            // prefetches speculatively and drains before the next use (0286
+            // MP3 Huffman walk at 0xB00F11D8: stale entries made MOVS RD
+            // return an old value, the tree walk ran off the table and T0
+            // spun forever at 100%).
+            Enc::Mdrd => {
+                self.active_regs().rd_fifo.borrow_mut().clear();
+                Ok(Flow::Next)
+            }
             _ => bail!("encoding {:?} not implemented", tp.enc),
         };
         r
