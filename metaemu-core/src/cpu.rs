@@ -117,8 +117,6 @@ impl RdCell {
 }
 impl RdFifo {
     #[inline] pub fn len(&self) -> usize { self.len as usize }
-    /// Discard every queued entry (MDRD).
-    #[inline] pub fn clear(&mut self) { self.head = 0; self.len = 0; }
     #[inline] pub fn pop_front(&mut self) -> Option<(u32, u32)> {
         if self.len == 0 { return None; }
         let e = self.buf[self.head as usize];
@@ -3019,8 +3017,13 @@ impl MetaCpu {
             // MP3 Huffman walk at 0xB00F11D8: stale entries made MOVS RD
             // return an old value, the tree walk ran off the table and T0
             // spun forever at 100%).
+            // The operand is the number of entries to drain (binutils prints
+            // MDRD #n, n = bits 7..8 + 1): the synthesis loop at 0xB012D0AC
+            // primes 4 MOVD RA loads and ends with MDRD #4.
             Enc::Mdrd => {
-                self.active_regs().rd_fifo.borrow_mut().clear();
+                let n = ((w >> 7) & 3) + 1;
+                let f = self.active_regs().rd_fifo.borrow_mut();
+                for _ in 0..n { if f.pop_front().is_none() { break; } }
                 Ok(Flow::Next)
             }
             _ => bail!("encoding {:?} not implemented", tp.enc),
