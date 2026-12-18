@@ -204,6 +204,30 @@ loader), so no consumer has a stale second bus.
 | 34 | 0x02047300 | unidentified |
 | 4/6 | 0x02047000/0x02047100 | pad/pinmux (0x02047150/0x02047160 OR'd in GPIO setup) |
 
+## 0286 USB-MP3 status (2026-12-18)
+
+Reproduce headless: `METAEMU_PANEL` script (Back from the network wizard,
+Menu -> Glowne menu -> Archiwum muzyki -> Odtwarzacz USB -> first file;
+keys: Select `ladder:1:1`, Menu `ladder:1:4`, Back `ladder:2:4`, scroll
+`v-`/`v+`), `METAEMU_FWLOG=1` for the firmware log (pmsPlay, LocalNextRecv
+FSB_TYPE_DATA_MP3, ID3 parse).
+
+- **Fixed: MDRD.** It was a no-op since 7924d34; stale RD entries made the
+  Huffman walk `0xB00F11D8..0xB00F1278` (T0) read an old value, run off the
+  table and spin forever at 100% ("Trwa ladowanie..." for ever). MDRD #n now
+  drains n entries (bits 7..8 + 1). With it the track plays: the time counter
+  advances and the live S/PDIF lists run (ch8, periph 0x5c00, 4 buffers of
+  2304 words at 0xB0275BD8 + n*0x2400).
+- **Open: the PCM is digital silence.** The framer `0xB0101810` only ORs the
+  flag bytes; the samples are written by the filter at `0xB012D0AC`
+  (templates T0..T5 defined at `0xB012CF98`, `TXMODE=0x1E`: 32H + frac +
+  saturate). Its inputs are non-zero but small (`0xFFFF03CE`, 16-bit range)
+  against Q31-sized coefficients (`0xFFDA6FA8`), so every 32H product
+  `((a*b)<<1)>>32` is ~0x50 and the output rounds to 0. Either the stage
+  before it should hand Q31 samples (check the decoder output scaling) or
+  the 32H/MUL semantics differ for this form. `METAEMU_TRACE_SPDIF_CAPTURE=1`
+  shows raw words / OR mask / [LIVE] descriptors.
+
 ## Per-product reality
 - **0037** (Roberts iStream2): DAB/FM radio with real speakers — this is the
   board that should actually produce sound through the serialiser.
