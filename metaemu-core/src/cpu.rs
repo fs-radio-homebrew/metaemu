@@ -3011,6 +3011,9 @@ impl MetaCpu {
                 let _ = self.wr(bu, (w >> 19) & 31, r as u32);
                 Ok(Flow::Next)
             }
+            // MDRD: read pipeline flush. Memory reads complete immediately
+            // in the emulator, so there is nothing outstanding to wait for.
+            Enc::Mdrd => Ok(Flow::Next),
             _ => bail!("encoding {:?} not implemented", tp.enc),
         };
         r
@@ -4280,21 +4283,14 @@ impl MetaCpu {
         let p = self.memory.get_peripheral(crate::peripherals::dw_mmc::DW_MMC_BASE)?;
         let mut mmc = p.lock().unwrap();
         let host = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::DwMmc>()?;
+        let pending = host.net_pending.clone();
         let dev = host.sdio_dev.as_mut()?;
         dev.backend = Some(backend);
-        // Mark firmware as ready so the RX path is active.
         dev.fw_ready = true;
         eprintln!("[WIFI] sd8782 attached to network backend");
-        Some(Arc::new({
-            let p = p.clone();
-            move || {
-                if let Some(mut mmc) = p.lock().ok() {
-                    if let Some(host) = mmc.as_any_mut().downcast_mut::<crate::peripherals::dw_mmc::DwMmc>() {
-                        host.poll_net();
-                    }
-                }
-            }
-        }))
+        // Called from the network thread: only flag the work, the emulation
+        // thread pulls the frames in DwMmc::bus_poll (no cross-thread locking).
+        Some(Arc::new(move || pending.store(true, std::sync::atomic::Ordering::Release)))
     }
 
     /// Write the current flash to `path` if it differs from the file there.

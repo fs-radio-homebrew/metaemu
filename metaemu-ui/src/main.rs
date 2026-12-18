@@ -400,6 +400,7 @@ impl EmulatorApp {
                     let per: Vec<String> = (0..4).map(|i| format!("T{} {:3.0}%", i, tb[i].saturating_sub(self.thread_prev[i]) as f64 * 100.0 / sim.max(1.0))).collect();
                     self.thread_prev = tb;
                     self.load_text = format!("CPU {:3.0}%  {:.2}x\n{}", load, speed, per.join("  "));
+                    if crate::load_log() { eprintln!("[LOAD] insn {} {}", cpu.instruction_count, self.load_text.replace('\n', " | ")); }
                     self.load_prev = Some((busy, idle, now));
                 }
                 None => self.load_prev = Some((busy, idle, now)),
@@ -695,6 +696,12 @@ impl EmulatorApp {
         self.canvas.present();
         Ok(())
     }
+}
+
+/// METAEMU_UI_LOAD_LOG=1: print the window-title load line to stderr.
+fn load_log() -> bool {
+    static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *L.get_or_init(|| std::env::var_os("METAEMU_UI_LOAD_LOG").is_some())
 }
 
 fn main() -> anyhow::Result<()> {

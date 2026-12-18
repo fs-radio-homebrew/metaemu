@@ -209,6 +209,21 @@ char *rom_strchr(const char *s, int c)
 	}
 }
 
+/* 0x150 strstr(haystack, needle) -> first occurrence of needle, or NULL
+ * (an empty needle matches at haystack). Caller 0xB05708B8 (0286), reached
+ * when an internet-radio stream starts: wrapper f(a, b) { return a && b ?
+ * strstr(a, b) : 0; } called with ("/device", "http://") by the URL parser. */
+char *rom_strstr(const char *h, const char *n)
+{
+	if (!*n) return (char *)h;
+	for (; *h; h++) {
+		const char *a = h, *b = n;
+		while (*a && *a == *b) { a++; b++; }
+		if (!*b) return (char *)h;
+	}
+	return 0;
+}
+
 /* 0x148 strrchr(s, c) -> last occurrence of c in s, or NULL (c == 0 finds
  * the terminator). Two callers pin the contract:
  *  - 0xB03CB048: p = strrchr(name, '.'); the result is passed straight to the

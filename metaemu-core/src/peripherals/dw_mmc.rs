@@ -169,6 +169,11 @@ pub struct DwMmc {
     dma_active: bool,
     /// Direction of the active IDMAC transfer: false = card->host (read).
     dma_write: bool,
+    /// Set by the network thread when frames are waiting; consumed on the
+    /// emulation thread in `bus_poll` (the network thread never takes this
+    /// peripheral's lock: that inverted the MMC/IRQ lock order and froze the
+    /// UI under traffic).
+    pub net_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DwMmc {
@@ -191,6 +196,7 @@ impl DwMmc {
             dma_active: false,
             dma_write: false,
             cmd_done_pending: false,
+            net_pending: Default::default(),
         }
     }
 
@@ -706,6 +712,9 @@ impl Peripheral for DwMmc {
 
     fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
         if let Some(dev) = self.sdio_dev.as_mut() { dev.tick(); }
+        if self.net_pending.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            if let Some(dev) = self.sdio_dev.as_mut() { dev.poll_net(); }
+        }
         self.sync_sdio_irq();
         if !self.dma_active {
             return;

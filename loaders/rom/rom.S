@@ -11,7 +11,7 @@
 	.extern _rom_crc16
 	.extern _rom_strncpy, _rom_snprintf, _rom_bus_addr, _rom_cache_range
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
-	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy, _rom_strrchr, _rom_strcasecmp, _rom_get_le16, _rom_get_le32, _rom_put_le16, _rom_put_le32
+	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strlcpy, _rom_strrchr, _rom_strstr, _rom_strcasecmp, _rom_get_le16, _rom_get_le32, _rom_put_le16, _rom_put_le32
 	.extern _rom_divsi3, _rom_udivsi3, _rom_modsi3, _rom_umodsi3
 	.extern ___TBICtxRestore, ___TBICtxSave, _rom_gpio_pin_mode, _rom_gpio_pin_write
 	.extern _rom_boot_trampoline, _rom_src_process
@@ -120,7 +120,7 @@ _rom_start:
 	B	_rom_api_unimpl	/* slot 0x144 */
 	B	_rom_strrchr	/* slot 0x148: last occurrence of a char (extension) */
 	B	_rom_api_unimpl	/* slot 0x14c */
-	B	_rom_api_unimpl	/* slot 0x150 */
+	B	_rom_strstr	/* slot 0x150: substring search (URL parsing) */
 	B	_rom_api_unimpl	/* slot 0x154 */
 	B	_rom_api_unimpl	/* slot 0x158 */
 	B	rom_audio_init_stub	/* slot 0x15c: SRC init (state, 4 bufs, 0x100, {16,2,48000,coef}) - no-op */
