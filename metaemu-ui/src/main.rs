@@ -551,6 +551,7 @@ impl EmulatorApp {
                     Keycode::Space => { let mut st = lock_emu(&self.emu); st.paused = !st.paused; }
                     Keycode::F12 => self.debug_overlay.toggle(),
                     Keycode::G => self.show_graph = !self.show_graph,
+                    Keycode::P => self.dump_hot(),
                     Keycode::R => self.reset(),
                     Keycode::S => self.step_once(),
                     Keycode::F9 => if let Some(a) = self.audio.as_mut() {
@@ -635,6 +636,30 @@ impl EmulatorApp {
         }
     }
 
+    /// P: thread PCs now, and (METAEMU_PROFILE=1) the hottest PCs since the
+    /// last P, to find what a thread is spinning on.
+    fn dump_hot(&mut self) {
+        let t = fmt_t(self.start.elapsed().as_secs_f32());
+        let mut st = lock_emu(&self.emu);
+        let cpu = &mut st.cpu;
+        for (i, th) in cpu.threads.iter().enumerate() {
+            eprintln!("[HOT] {} T{} running={} pc={:08X} rtp={:08X} waiting={} txmaski={:08X}", t, i, th.running, th.regs.pc, th.regs.d1[4], th.regs.waiting, th.regs.tr[3]);
+        }
+        let Some(p) = cpu.profile.take() else {
+            eprintln!("[HOT] (start with METAEMU_PROFILE=1 for the hottest PCs)");
+            return;
+        };
+        let mut v: Vec<_> = p.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        let tot: u64 = v.iter().map(|e| e.1).sum::<u64>().max(1);
+        for ((th, pc), n) in v.iter().take(30) {
+            let w = cpu.memory.read32(*pc).unwrap_or(0);
+            let name = metaemu_core::isa::lookup(w).map(|x| x.name).unwrap_or("?");
+            eprintln!("[HOT]   T{} {:08X} {:>10} {:5.1}%  {:08X} {}", th, pc, n, *n as f64 * 100.0 / tot as f64, w, name);
+        }
+        cpu.profile = Some(Default::default());
+    }
+
     fn reset(&mut self) {
         // Restart from the reset state captured after loading
         {
@@ -680,12 +705,12 @@ impl EmulatorApp {
         let Ok((ww, wh)) = self.canvas.output_size() else { return };
         let (ww, wh) = (ww as f32, wh as f32);
         let gh = (wh * 0.42).clamp(140.0, 320.0);
-        let (x0, y0, gw) = (44.0f32, wh - gh - 8.0, ww - 44.0 - 150.0);
+        let (x0, y0, gw) = (44.0f32, wh - gh - 22.0, ww - 44.0 - 200.0);
         if gw < 100.0 { return; }
         let c = &mut self.canvas;
         c.set_blend_mode(sdl3::render::BlendMode::Blend);
         c.set_draw_color(Color::RGBA(0, 0, 0, 215));
-        let _ = c.fill_rect(sdl3::render::FRect::new(0.0, y0 - 22.0, ww, gh + 30.0));
+        let _ = c.fill_rect(sdl3::render::FRect::new(0.0, y0 - 22.0, ww, gh + 44.0));
         let text = |c: &mut sdl3::render::Canvas<sdl3::video::Window>, x: f32, y: f32, s: &str, col: Color| {
             c.set_draw_color(col);
             if let Ok(s) = std::ffi::CString::new(s) {
@@ -852,8 +877,8 @@ struct LoadSample {
 
 /// Elapsed time as m:ss.s (UI clock, same as the graph's time axis).
 fn fmt_t(t: f32) -> String {
-    let m = (t / 60.0) as u32;
-    format!("{}:{:04.1}", m, t - m as f32 * 60.0)
+    let ds = (t.max(0.0) * 10.0).round() as u32;
+    format!("{}:{:02}.{}", ds / 600, ds / 10 % 60, ds % 10)
 }
 
 /// Adds the time since `.1` to the counter when dropped.
@@ -1385,6 +1410,7 @@ OPTIONS
 
 KEYS (extra)
   G             CPU graph per thread with time axis (METAEMU_UI_GRAPH=1: on at start)
+  P             log thread PCs; with METAEMU_PROFILE=1 also the hottest PCs since the last P
 
 CONTROLS
   SPACE pause/resume   S single step   R reset CPU   ESC quit
