@@ -86,6 +86,14 @@ impl SystemIrqController {
         self.sync();
     }
 
+    /// Enabled lines that are active now: (irq, latched pending, level asserted,
+    /// level-sensitive, target trigger). For diagnostics (UI key P).
+    pub fn active_lines(&self) -> Vec<(u32, bool, bool, bool, u32)> {
+        let m = (self.pending | self.level) & self.enabled;
+        (0..128u32).filter(|i| m >> i & 1 != 0).map(|i| (i, self.pending >> i & 1 != 0,
+            self.level >> i & 1 != 0, self.level_sense >> i & 1 != 0, self.vector[i as usize] & 0xF)).collect()
+    }
+
     pub fn selftest_ready(&self) -> bool {
         self.enabled & (1u128 << 33) != 0 && self.vector[33] & 0xF != 0
     }

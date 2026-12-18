@@ -645,6 +645,14 @@ impl EmulatorApp {
         for (i, th) in cpu.threads.iter().enumerate() {
             eprintln!("[HOT] {} T{} running={} pc={:08X} rtp={:08X} waiting={} txmaski={:08X}", t, i, th.running, th.regs.pc, th.regs.d1[4], th.regs.waiting, th.regs.tr[3]);
         }
+        let irqs = cpu.irq_controller.try_lock().ok().map(|c| c.active_lines());
+        match irqs {
+            Some(v) if v.is_empty() => eprintln!("[HOT] {} IRQ: no active line", t),
+            Some(v) => for (i, p, l, s, tr) in v {
+                eprintln!("[HOT] {} IRQ {:3} active: pending={} level={} {} -> trigger {}", t, i, p as u8, l as u8, if s { "level-sensitive" } else { "edge" }, tr);
+            },
+            None => eprintln!("[HOT] {} IRQ: controller not reachable", t),
+        }
         let Some(p) = cpu.profile.take() else {
             eprintln!("[HOT] (start with METAEMU_PROFILE=1 for the hottest PCs)");
             return;
