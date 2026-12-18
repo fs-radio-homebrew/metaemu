@@ -711,7 +711,8 @@ impl Peripheral for DwMmc {
     fn is_bus_master(&self) -> bool { true }
 
     fn bus_poll(&mut self, mem: &mut crate::memory::Memory) {
-        if let Some(dev) = self.sdio_dev.as_mut() { dev.tick(); }
+        let now = mem.now_us;
+        if let Some(dev) = self.sdio_dev.as_mut() { dev.tick(now); }
         if self.net_pending.swap(false, std::sync::atomic::Ordering::AcqRel) {
             if let Some(dev) = self.sdio_dev.as_mut() { dev.poll_net(); }
         }

@@ -133,8 +133,12 @@ pub struct Sd8782 {
     wpa2: bool,
     /// TLVs of the last SUPPLICANT_PMK "set" (SSID, passphrase, ...).
     supp_profile: Vec<u8>,
-    /// Bus polls left before a queued packet raises UP_LD (firmware latency).
-    upld_delay: u32,
+    /// Emulated time (µs) at which a queued packet raises UP_LD (the chip's
+    /// processing latency). Time-based: counting bus polls made every reply
+    /// wait ~20M instructions, i.e. seconds once the firmware idles.
+    upld_deadline: Option<u64>,
+    /// Emulated time of the last host bus poll.
+    now_us: u64,
     pub tx_frames: u64,
     pub rx_frames: u64,
 }
@@ -161,7 +165,8 @@ impl Sd8782 {
             ssid: ssid[..ssid.len().min(32)].to_vec(),
             wpa2: !std::env::var("METAEMU_WIFI_SECURITY").map(|v| v.eq_ignore_ascii_case("open")).unwrap_or(false),
             supp_profile: Vec::new(),
-            upld_delay: 0,
+            upld_deadline: None,
+            now_us: 0,
             tx_frames: 0,
             rx_frames: 0,
         };
@@ -244,14 +249,15 @@ impl Sd8782 {
         self.update_rd_regs();
         // The real chip answers after its own processing time; asserting the
         // card interrupt inside the host's transfer confuses the driver.
-        if self.upld_delay == 0 { self.upld_delay = upld_latency(); }
+        if self.upld_deadline.is_none() { self.upld_deadline = Some(self.now_us + upld_latency_us()); }
     }
 
     /// Advance the card's clock by one host bus poll.
-    pub fn tick(&mut self) {
-        if self.upld_delay > 0 {
-            self.upld_delay -= 1;
-            if self.upld_delay == 0 && self.ports.iter().any(|q| !q.is_empty()) {
+    pub fn tick(&mut self, now_us: u64) {
+        self.now_us = now_us;
+        if self.upld_deadline.is_some_and(|d| now_us >= d) {
+            self.upld_deadline = None;
+            if self.ports.iter().any(|q| !q.is_empty()) {
                 // All write ports are free in this model: report DN_LD with
                 // every interrupt so MLAN's data_sent flag is released.
                 self.f1_regs[REG_HOST_INT_STATUS] |= UP_LD | DN_LD;
@@ -365,9 +371,9 @@ impl Sd8782 {
                 self.update_rd_regs();
                 if self.ports.iter().all(|q| q.is_empty()) {
                     self.f1_regs[REG_HOST_INT_STATUS] &= !UP_LD;
-                } else if self.upld_delay == 0 {
+                } else if self.upld_deadline.is_none() {
                     // More packets queued: interrupt again for the next one.
-                    self.upld_delay = upld_latency();
+                    self.upld_deadline = Some(self.now_us + upld_latency_us());
                 }
                 self.update_irq();
                 return out;
@@ -630,10 +636,10 @@ impl Sd8782 {
 trait Tap: Sized { fn tap(self, f: impl FnOnce(&Self)) -> Self { f(&self); self } }
 impl<T> Tap for T {}
 
-/// UP_LD latency in host bus polls (`METAEMU_SD8782_LATENCY`, default 20000).
-fn upld_latency() -> u32 {
-    static L: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *L.get_or_init(|| std::env::var("METAEMU_SD8782_LATENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(20000).max(1))
+/// Card reply latency in emulated µs (METAEMU_SD8782_LATENCY_US, default 200).
+fn upld_latency_us() -> u64 {
+    static L: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *L.get_or_init(|| std::env::var("METAEMU_SD8782_LATENCY_US").ok().and_then(|v| v.parse().ok()).unwrap_or(200).max(1))
 }
 
 fn trace() -> bool {
