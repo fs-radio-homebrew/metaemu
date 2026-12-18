@@ -895,8 +895,40 @@ impl Drop for BusyGuard<'_> {
     fn drop(&mut self) { self.0.fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed); }
 }
 
+mod build_config { include!(concat!(env!("OUT_DIR"), "/config_hashes.rs")); }
+
+/// Same hash as build.rs (FNV-1a 64, '\r' skipped).
+fn cfg_hash(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data.iter().filter(|&&b| b != b'\r') { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    h
+}
+
+/// Warn when ./config differs from the config/ the executable was built with
+/// (e.g. an exe copied into dist/ next to an old config: wrong IRQ lines).
+fn check_config_dir() {
+    let dir = std::path::Path::new("config");
+    if !dir.is_dir() { return; }
+    let mut stale = Vec::new();
+    let mut missing = Vec::new();
+    for (name, h) in build_config::CONFIG_HASHES {
+        match std::fs::read(dir.join(name)) {
+            Ok(d) if cfg_hash(&d) != *h => stale.push(*name),
+            Ok(_) => {}
+            Err(_) => missing.push(*name),
+        }
+    }
+    if stale.is_empty() && missing.is_empty() { return; }
+    let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+    eprintln!("[CONFIG] WARNING: {}{}config differs from the config/ this executable was built with", cwd, std::path::MAIN_SEPARATOR);
+    if !stale.is_empty() { eprintln!("[CONFIG]   changed: {}", stale.join(", ")); }
+    if !missing.is_empty() { eprintln!("[CONFIG]   missing: {}", missing.join(", ")); }
+    eprintln!("[CONFIG]   copy the repository config/ here (build_windows.sh does it for dist/)");
+}
+
 fn main() -> anyhow::Result<()> {
     env_logger::init();
+    check_config_dir();
 
     let args: Vec<String> = std::env::args().collect();
 

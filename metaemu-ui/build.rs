@@ -1,6 +1,30 @@
 // build.rs for metaemu-ui - sets up SDL3 library paths for Windows cross-compilation
 
+/// Hash of a config file, line endings normalised (CRLF checkouts match).
+fn cfg_hash(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in data.iter().filter(|&&b| b != b'\r') { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    h
+}
+
+/// Embed the hashes of config/*.yaml so the UI can warn when it runs with a
+/// different (stale) config directory than the one it was built with.
+fn embed_config_hashes() {
+    let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..").join("config");
+    let mut v: Vec<(String, u64)> = std::fs::read_dir(&dir).into_iter().flatten().flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "yaml"))
+        .filter_map(|e| Some((e.file_name().to_str()?.to_string(), cfg_hash(&std::fs::read(e.path()).ok()?))))
+        .collect();
+    v.sort();
+    let body: String = v.iter().map(|(n, h)| format!("    ({:?}, {:#x}),\n", n, h)).collect();
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("config_hashes.rs");
+    std::fs::write(out, format!("pub const CONFIG_HASHES: &[(&str, u64)] = &[\n{}];\n", body)).unwrap();
+    println!("cargo:rerun-if-changed=../config");
+    println!("cargo:rerun-if-changed=build.rs");
+}
+
 fn main() {
+    embed_config_hashes();
     let target = std::env::var("TARGET").unwrap_or_default();
     let profile = std::env::var("PROFILE").unwrap_or_default();
 
