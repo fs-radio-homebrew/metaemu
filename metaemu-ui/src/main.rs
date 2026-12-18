@@ -716,6 +716,9 @@ fn main() -> anyhow::Result<()> {
     let mut net_verbose = false;
     let mut net_fwd: Vec<String> = Vec::new();
     let mut wifi = false;
+    let mut no_usb = false;
+    let mut no_wifi = false;
+    let mut no_eth = false;
     let mut hw_path: Option<PathBuf> = None;
     let mut autodetect_hw = false;
     let mut product_id: Option<String> = None;
@@ -766,6 +769,12 @@ fn main() -> anyhow::Result<()> {
             let cfg = MetaemuConfig::load(None)?;
             let flash = metaemu_core::isu_to_flash(&isu, &cfg)?;
             positional.insert(0, flash.to_string_lossy().into_owned());
+        } else if a == "--no-usb" {
+            no_usb = true;
+        } else if a == "--no-wifi" {
+            no_wifi = true;
+        } else if a == "--no-eth" {
+            no_eth = true;
         } else if a == "--usb-dir" {
             // USB Host Mass Storage: serve files from a local directory
             match it.next() {
@@ -776,6 +785,23 @@ fn main() -> anyhow::Result<()> {
             positional.push(a.clone());
         }
     }
+    // config/metaemu.yaml defaults (command-line flags take precedence):
+    // usb.enable/dir -> USB mass storage, wifi.enable / eth.enable -> network,
+    // network.forwards/verbose -> port forwards and logging.
+    if let Ok(cfg) = MetaemuConfig::load(None) {
+        if !no_usb && std::env::var_os("METAEMU_USB_DIR").is_none() && cfg.usb.enable {
+            std::env::set_var("METAEMU_USB_DIR", &cfg.usb.dir);
+        }
+        if !net {
+            if cfg.wifi.enable && !no_wifi { wifi = true; net = true; } else if cfg.eth.enable && !no_eth { net = true; }
+            if net && net_fwd.is_empty() { net_fwd = cfg.network.forwards.clone(); }
+        }
+        net_verbose |= cfg.network.verbose;
+    }
+    if no_usb { std::env::remove_var("METAEMU_USB_DIR"); }
+    if no_wifi && wifi { wifi = false; net = false; }
+    // Without --wifi, the network is the Ethernet port.
+    if no_eth && net && !wifi { net = false; }
     // A firmware update file given as the image path is converted like --isu
     // (it is not a flash dump: no stage2/imageB, no name field at 0x10800).
     if let Some(first) = positional.first_mut() {
@@ -1175,6 +1201,9 @@ OPTIONS
                 [tcp|udp:][hostaddr:]hostport:radioport (hostaddr default 127.0.0.1)
                 e.g. --net-fwd 8080:80 -> http://127.0.0.1:8080/ is the radio's port 80
   --net-verbose log network connections, DHCP and DNS
+  --no-usb      no USB stick (overrides usb.enable in config/metaemu.yaml)
+  --no-wifi     no WiFi network (overrides wifi.enable; --net still uses Ethernet)
+  --no-eth      no Ethernet network (overrides eth.enable and --net)
   --usb-dir <dir>  serve a local directory as USB mass storage (FAT32)
                 with MP3 files. Default: ./usb. Same as METAEMU_USB_DIR=<dir>
   -h, --help    this help

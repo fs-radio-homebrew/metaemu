@@ -305,6 +305,18 @@ enum Commands {
         #[arg(long, value_name = "DIR")]
         usb_dir: Option<PathBuf>,
 
+        /// No USB stick, even if config/metaemu.yaml enables it
+        #[arg(long)]
+        no_usb: bool,
+
+        /// No WiFi network (overrides --wifi)
+        #[arg(long)]
+        no_wifi: bool,
+
+        /// No Ethernet network (overrides --net / --net-fwd)
+        #[arg(long)]
+        no_eth: bool,
+
         /// Hardware description YAML (default: config/<id>.yaml, id taken
         /// from the flash name field)
         #[arg(long, value_name = "FILE")]
@@ -400,8 +412,10 @@ fn main() -> anyhow::Result<()> {
         Commands::RunFlash { flash, max_instr, step, breakpoint, dump_regs, audio_wav } => {
             run_flash(&flash, max_instr, step, breakpoint, dump_regs, audio_wav)
         }
-        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir, hw, autodetect_hw, dump_hw, audio_wav } => {
-            let net = if net || !net_fwd.is_empty() || wifi {
+        Commands::RunFlashRom { flash, max_instr, step, breakpoint, dump_regs, save_flash, net, net_fwd, net_verbose, wifi, usb_dir, no_usb, no_wifi, no_eth, hw, autodetect_hw, dump_hw, audio_wav } => {
+            if no_usb { std::env::set_var("METAEMU_NO_USB", "1"); std::env::remove_var("METAEMU_USB_DIR"); }
+            let wifi = wifi && !no_wifi;
+            let net = if (net || !net_fwd.is_empty()) && !no_eth || wifi {
                 let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
                 Some(metaemu_netbridge::NetConfig { forwards, verbose: net_verbose })
             } else { None };
@@ -773,6 +787,11 @@ fn run_flash_rom(
         if let Ok(raw) = std::fs::read(flash_path) { metaemu_core::hwdetect::report_flash(&raw); }
     }
     prepare_hw(flash_path, hw, autodetect_hw, dump_hw)?;
+    // config/metaemu.yaml: usb.enable/dir when --usb-dir is not given.
+    let no_usb = std::env::var_os("METAEMU_NO_USB").is_some();
+    let usb_dir = if no_usb { None } else { usb_dir }.or_else(|| std::env::var_os("METAEMU_USB_DIR").filter(|_| !no_usb).map(PathBuf::from)).or_else(|| {
+        metaemu_core::MetaemuConfig::load(None).ok().filter(|c| c.usb.enable && !no_usb).map(|c| c.usb.dir)
+    });
     if let Some(ref dir) = usb_dir {
         eprintln!("[CLI] USB Host Mass Storage: serving files from {}", dir.display());
     }
