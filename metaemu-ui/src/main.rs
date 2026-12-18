@@ -344,8 +344,10 @@ impl EmulatorApp {
             self.input_handler.frame_end();
 
             let emu = self.emu.clone();
+            let paused;
             {
             let st = lock_emu(&emu);
+            paused = st.paused;
             let cpu = &st.cpu;
             // Sync OLED from shared state
             if self.shared_oled.is_dirty() {
@@ -473,8 +475,11 @@ impl EmulatorApp {
             // Frame timing
             let elapsed = frame_start.elapsed();
             self.ui_busy_ns += elapsed.as_nanos() as u64;
-            if elapsed < self.frame_time {
-                std::thread::sleep(self.frame_time - elapsed);
+            // Paused: nothing changes on the display, so redraw at ~10 fps
+            // (was a full 60 fps skin render, ~50% of a host core for nothing).
+            let frame = if paused { Duration::from_millis(100) } else { self.frame_time };
+            if elapsed < frame {
+                std::thread::sleep(frame - elapsed);
             }
 
             self.last_frame = frame_start;
