@@ -436,6 +436,7 @@ pub enum DevKind {
     FsbPort,
     Audser,
     McpHostPort,
+    IrRemote,
     IrqSelfTest,
 }
 
@@ -470,6 +471,7 @@ impl DevKind {
             DevKind::Fpmcu => "front MCU UART",
             DevKind::FsbPort => "FSB port",
             DevKind::McpHostPort => "MCP host access port (DAB/FM DSP)",
+            DevKind::IrRemote => "IR remote receiver",
             DevKind::IrqSelfTest => "IRQ self test",
         }
     }
@@ -1163,6 +1165,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             Arc::new(Mutex::new(FsbPort::new(base, name, ctx.irq.clone(), irq)))
         }
         DevKind::McpHostPort => Arc::new(Mutex::new(McpHostPort::new(base))),
+        DevKind::IrRemote => Arc::new(Mutex::new(IrRemote::new(base))),
         DevKind::IrqSelfTest => Arc::new(Mutex::new(IrqSelfTest::new())),
     };
     Ok(Some(dev))

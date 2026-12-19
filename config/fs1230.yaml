@@ -61,6 +61,12 @@ devices:
   # Every board that runs the DAB/FM DSP uses this port, so it is die silicon.
   - { kind: mcp_host_port,  base: 0x02041000, name: mcp_host }
 
+  # --- infrared remote receiver (die) ---------------------------------------
+  # Window polled by the FW keypad/IR sampler; no dedicated driver exists in
+  # the SDK yet. Modelled as a silent stub: reads return 0 (no key), writes
+  # are discarded, polling never produces an MMIO error.
+  - { kind: ir_remote,      base: 0x04840000, name: ir_remote }
+
 declared:
   # Block on the die, but every core seen so far reaches the dataflash through
   # FSB/SPI1, so the window stays unmapped rather than claiming a model.
