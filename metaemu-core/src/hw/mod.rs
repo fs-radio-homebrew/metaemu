@@ -435,6 +435,7 @@ pub enum DevKind {
     Fpmcu,
     FsbPort,
     Audser,
+    McpHostPort,
     IrqSelfTest,
 }
 
@@ -468,6 +469,7 @@ impl DevKind {
             DevKind::Audser => "serial audio port (class 38)",
             DevKind::Fpmcu => "front MCU UART",
             DevKind::FsbPort => "FSB port",
+            DevKind::McpHostPort => "MCP host access port (DAB/FM DSP)",
             DevKind::IrqSelfTest => "IRQ self test",
         }
     }
@@ -1025,6 +1027,7 @@ pub fn window(kind: DevKind) -> u32 {
         DevKind::Fsb | DevKind::Fsfs | DevKind::LcdPanel => 0x1000,
         DevKind::DisplayCtrl => 0x100,
         DevKind::LcdController => 0x1000,
+        DevKind::McpHostPort => 0x1000,
         DevKind::DebugUart => 0x8,
         DevKind::EmuStrap => 0x4,
         _ => 0x100,
@@ -1159,6 +1162,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             );
             Arc::new(Mutex::new(FsbPort::new(base, name, ctx.irq.clone(), irq)))
         }
+        DevKind::McpHostPort => Arc::new(Mutex::new(McpHostPort::new(base))),
         DevKind::IrqSelfTest => Arc::new(Mutex::new(IrqSelfTest::new())),
     };
     Ok(Some(dev))

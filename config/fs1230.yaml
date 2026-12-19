@@ -50,6 +50,17 @@ devices:
   # boot-ROM log when METAEMU_DEBUG_UART is set.
   - { kind: fpmcu,          base: 0x02043100, name: uart0, irq: 17 }
 
+  # --- MCP host access port (die) -------------------------------------------
+  # The META core reads/writes the MCP/DSP address space through the host port
+  # at 0x02041000 (sdk fs1230/mcp, window base 0x02040000). It is the DAB/FM
+  # physical-layer interface (dabfm_phy_* on hardware thread 1) and the audio
+  # DSP control path: mcp_init/read/write/write16/fill/burst + the indirect
+  # config-register accessors. It carries no interrupt of its own. The window
+  # (0x02041000..0x02042000) nests inside the front-panel 0x02040000 block on
+  # products that own an FP engine; the deeper base wins the MMIO lookup.
+  # Every board that runs the DAB/FM DSP uses this port, so it is die silicon.
+  - { kind: mcp_host_port,  base: 0x02041000, name: mcp_host }
+
 declared:
   # Block on the die, but every core seen so far reaches the dataflash through
   # FSB/SPI1, so the window stays unmapped rather than claiming a model.
