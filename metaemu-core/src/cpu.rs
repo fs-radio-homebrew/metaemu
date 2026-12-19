@@ -3011,9 +3011,21 @@ impl MetaCpu {
                 let _ = self.wr(bu, (w >> 19) & 31, r as u32);
                 Ok(Flow::Next)
             }
-            // MDRD: read pipeline flush. Memory reads complete immediately
-            // in the emulator, so there is nothing outstanding to wait for.
-            Enc::Mdrd => Ok(Flow::Next),
+            // MDRD: read pipeline drain. Loads queued with MOVx RA..,[...]
+            // that were never popped through RD are discarded: the firmware
+            // prefetches speculatively and drains before the next use (0286
+            // MP3 Huffman walk at 0xB00F11D8: stale entries made MOVS RD
+            // return an old value, the tree walk ran off the table and T0
+            // spun forever at 100%).
+            // The operand is the number of entries to drain (binutils prints
+            // MDRD #n, n = bits 7..8 + 1): the synthesis loop at 0xB012D0AC
+            // primes 4 MOVD RA loads and ends with MDRD #4.
+            Enc::Mdrd => {
+                let n = ((w >> 7) & 3) + 1;
+                let f = self.active_regs().rd_fifo.borrow_mut();
+                for _ in 0..n { if f.pop_front().is_none() { break; } }
+                Ok(Flow::Next)
+            }
             _ => bail!("encoding {:?} not implemented", tp.enc),
         };
         r

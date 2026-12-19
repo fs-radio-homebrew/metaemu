@@ -492,3 +492,18 @@ char *rom_strcat(char *dst, const char *src)
 		;
 	return dst;
 }
+
+/* 0x138 strncat(dst, src, n) -> dst. Caller 0xB044C580 (0286, after the
+ * network wizard joins an AP): builds a string into a 0x84-byte buffer
+ * from a NULL-terminated table of fragments, passing n = space left and
+ * subtracting strlen (slot 0x12c) of each fragment after the call, i.e.
+ * C strncat: append at most n chars, always NUL-terminate. Unimplemented,
+ * the slot trap spun T2 at 100%. */
+char *rom_strncat(char *dst, const char *src, unsigned n)
+{
+	char *d = dst;
+	while (*d) d++;
+	while (n && *src) { *d++ = *src++; n--; }
+	*d = 0;
+	return dst;
+}

@@ -250,6 +250,11 @@ impl Memory {
         let len = (cnt & 0xFFFF) as usize * if words { 4 } else { 1 };
         let tx: Vec<u8> = (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect();
         if periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
+        if crate::env_flag!("METAEMU_TRACE_SPDIF_CAPTURE") {
+            let raw: Vec<u32> = tx.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let nz = raw.iter().filter(|&&w| w & !0xff != 0).count();
+            eprintln!("[LIVE] ch{} periph={:#x} mem={:#x} {} words nonzero_hi={} raw0={:08x?}", ch, periph, mem, raw.len(), nz, &raw[..raw.len().min(8)]);
+        }
         let _ = p.lock().unwrap().dma_list_exchange(periph, true, &tx, len);
         // Pace at the output stream's own rate (the audio bus format, the rate
         // the host plays it at): pacing at 44.1 kHz a 48 kHz stream made the
@@ -925,7 +930,10 @@ impl Memory {
         if samples.is_empty() { return; }
         if crate::env_flag!("METAEMU_TRACE_SPDIF_CAPTURE") {
             let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-            eprintln!("[SPDIF-OUT] {} samples, peak {}", samples.len(), peak);
+            let raw: Vec<u32> = tx.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+            let nz = raw.iter().filter(|&&w| w & !0xff != 0).count();
+            let ormask = raw.iter().fold(0u32, |a, &w| a | w);
+            eprintln!("[SPDIF-OUT] {} samples, peak {} nonzero_hi={} or={:#010x} raw0={:08x?}", samples.len(), peak, nz, ormask, &raw[..raw.len().min(6)]);
         }
         self.audio_path.push(&samples);
     }

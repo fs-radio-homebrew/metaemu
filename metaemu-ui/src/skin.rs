@@ -36,6 +36,9 @@ pub struct SkinView {
     pub leds: Vec<LedDef>,
     /// Clickable buttons and knobs.
     pub controls: Vec<SkinControl>,
+    /// Background texture, uploaded once on the first draw (re-uploading the
+    /// whole photo every frame cost 30-50% of a host core at 60 fps).
+    bg_tex: std::cell::RefCell<Option<sdl3::render::Texture<'static>>>,
 }
 
 impl SkinView {
@@ -108,7 +111,7 @@ impl SkinView {
             ((x1 - x0) * tex_w as f32) as i32,
             ((y1 - y0) * tex_h as f32) as i32,
         );
-        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new() })
+        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new(), bg_tex: Default::default() })
     }
 
     /// Draw the background letterboxed into the canvas, preserving aspect ratio.
@@ -121,12 +124,17 @@ impl SkinView {
         let dy = (win_h.saturating_sub(dh) / 2) as i32;
         let dst = Rect::new(dx, dy, dw, dh);
 
-        let mut data = self.rgba.clone();
-        let surface = sdl3::surface::Surface::from_data(
-            &mut data, self.tex_w, self.tex_h, self.tex_w * 4, PixelFormatEnum::RGBA8888.into())?;
-        let creator = canvas.texture_creator();
-        let texture = creator.create_texture_from_surface(&surface)?;
-        canvas.copy(&texture, None, Some(FRect::new(dx as f32, dy as f32, dw as f32, dh as f32)))?;
+        let mut cache = self.bg_tex.borrow_mut();
+        if cache.is_none() {
+            let mut data = self.rgba.clone();
+            let surface = sdl3::surface::Surface::from_data(
+                &mut data, self.tex_w, self.tex_h, self.tex_w * 4, PixelFormatEnum::RGBA8888.into())?;
+            // One creator for the life of the window: leaked so the cached
+            // texture can outlive this call.
+            let creator: &'static _ = Box::leak(Box::new(canvas.texture_creator()));
+            *cache = Some(creator.create_texture_from_surface(&surface)?);
+        }
+        canvas.copy(cache.as_ref().unwrap(), None, Some(FRect::new(dx as f32, dy as f32, dw as f32, dh as f32)))?;
         Ok(dst)
     }
 
