@@ -3,6 +3,7 @@ use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;
 use sdl3::rect::Rect;
+use sdl3::render::Texture;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -137,6 +138,9 @@ pub struct EmulatorApp {
     /// Colour TFT mode (TFT cores, e.g. 0067): (width, height) of the RGB565 panel.
     tft: Option<(u32, u32)>,
     tft_rgba: Vec<u8>,
+    /// Persistent SDL texture for the TFT panel (uploaded once, updated with
+    /// update_texture instead of being re-created every frame).
+    tft_texture: Option<Texture<'static>>,
     shared_oled: SharedOled,
     shared_input: SharedInput,
     input_handler: InputHandler,
@@ -297,6 +301,7 @@ impl EmulatorApp {
             oled_display,
             tft,
             tft_rgba: tft.map(|(w, h)| vec![0u8; (w * h * 4) as usize]).unwrap_or_default(),
+            tft_texture: None,
             shared_oled,
             shared_input,
             input_handler,
@@ -790,6 +795,19 @@ impl EmulatorApp {
             return self.render_skin(win_w, win_h);
         }
 
+        let oled_dirty = self.oled_display.is_dirty();
+        let debug_visible = self.debug_overlay.is_visible();
+
+        // Fast path: nothing changed on the display, no debug overlay. Skip
+        // the clear+display redraw entirely; only refresh the status bar
+        // (badge/graph) and present.
+        if !oled_dirty && self.tft.is_none() && !debug_visible {
+            self.draw_load_badge(win_h as f32 - STATUS_H as f32 + 4.0);
+            self.draw_load_graph();
+            self.canvas.present();
+            return Ok(());
+        }
+
         // Clear background
         self.canvas.set_draw_color(Color::RGB(30, 30, 40));
         self.canvas.clear();
@@ -833,12 +851,34 @@ impl EmulatorApp {
     }
 
     /// Draw the RGB565-converted TFT framebuffer scaled into `dst`.
+    /// Uses a persistent streaming texture: created once, updated with
+    /// update_texture each frame instead of re-creating Surface+Texture.
     fn render_tft(&mut self, dst: Rect) -> anyhow::Result<()> {
         let (w, h) = self.tft.unwrap();
-        let surface = sdl3::surface::Surface::from_data(&mut self.tft_rgba, w, h, w * 4, sdl3::pixels::PixelFormatEnum::ABGR8888.into())?;
-        let creator = self.canvas.texture_creator();
-        let texture = creator.create_texture_from_surface(&surface)?;
-        self.canvas.copy(&texture, None, Some(sdl3::render::FRect::new(dst.x() as f32, dst.y() as f32, dst.width() as f32, dst.height() as f32)))?;
+        let creator: &'static _ = Box::leak(Box::new(self.canvas.texture_creator()));
+        if self.tft_texture.is_none() {
+            let raw_fmt = sdl3::pixels::PixelFormatEnum::ABGR8888.to_ll();
+            let format = unsafe { sdl3::pixels::PixelFormat::from_ll(raw_fmt) };
+            let tex = creator.create_texture(
+                format,
+                sdl3::render::TextureAccess::Streaming,
+                w,
+                h,
+            )?;
+            self.tft_texture = Some(tex);
+        }
+        let tex = self.tft_texture.as_mut().unwrap();
+        tex.update(None, &self.tft_rgba, w as usize * 4)?;
+        self.canvas.copy(
+            tex,
+            None,
+            Some(sdl3::render::FRect::new(
+                dst.x() as f32,
+                dst.y() as f32,
+                dst.width() as f32,
+                dst.height() as f32,
+            )),
+        )?;
         Ok(())
     }
 
@@ -851,7 +891,15 @@ impl EmulatorApp {
         let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
         self.last_bg = Some(bg);
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
-        if self.tft.is_some() { self.render_tft(dst)?; } else { self.oled_display.render_into(&mut self.canvas, dst)?; }
+
+        let oled_dirty = self.oled_display.is_dirty();
+        if !oled_dirty && self.tft.is_none() {
+            // Nothing changed on the display; keep the previous frame.
+        } else if self.tft.is_some() {
+            self.render_tft(dst)?;
+        } else {
+            self.oled_display.render_into(&mut self.canvas, dst)?;
+        }
         let lit: Vec<bool> = self.leds.iter().map(|l| l.lit).collect();
         self.skin.as_ref().unwrap().draw_leds(&mut self.canvas, bg, &lit)?;
 
