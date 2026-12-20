@@ -91,7 +91,7 @@ declared:
 #   bit 11  ladder:2:2   code 0x29  ?
 #   bit 12  ladder:2:3   code 0x2A  ?
 #   bit 13  ladder:2:4   code 0x03  Back
-#   bit 14  ladder:2:5   code 0x16  ?
+#   bit 14  ladder:2:5   code 0x16  Sleep
 #   bit 15  ladder:2:6   code 0x0B  ?
 skin:
   source_file: 0286.png
@@ -127,6 +127,7 @@ skin:
     - button_id: sleep
       keycode: 'end'
       shape: { x: 220, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:5"
     - button_id: eject
       keycode: 'f10'
       shape: { cx: 694, cy: 252, r: 12 }
