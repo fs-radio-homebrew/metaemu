@@ -263,7 +263,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Usare screenshot + manuale 0037 in `doc/roberts_istream2/` per la prima UI.
 - [x] Tool `metaemu-skinmap` (map button→surface, genera `<nnnn>.json`).
 - [x] `build_windows.sh`, `build_windows_full.sh`.
-- [ ] Build script Linux (SDL3 non linkabile senza sudo su questo host — bloccato).
+- [x] `build_linux.sh` (build Linux con SDL3).
 - [ ] Tradurre tutti i Markdown e i commenti del codice in inglese.
 
 ---
