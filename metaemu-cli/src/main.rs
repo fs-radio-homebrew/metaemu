@@ -1133,6 +1133,25 @@ fn dump_mem_env(cpu: &MetaCpu) {
 /// display without the SDL UI.
 fn dump_panel_pbm(cpu: &metaemu_core::cpu::MetaCpu) {
     let Some(path) = std::env::var_os("METAEMU_PANEL_PBM") else { return };
+    // Colour TFT mirror: written as a binary PPM (P6) instead.
+    use metaemu_core::peripherals::tft_gpio::{TFT_PANEL_BASE, TFT_W, TFT_H};
+    if let Some(p) = cpu.memory.get_peripheral(TFT_PANEL_BASE) {
+        let mut p = p.lock().unwrap();
+        let n = p.read32(TFT_PANEL_BASE + 4).unwrap_or(0);
+        let fb = p.framebuffer_copy().unwrap_or_default();
+        let mut out = format!("P6\n{} {}\n255\n", TFT_W, TFT_H).into_bytes();
+        let mut lit = 0;
+        for c in fb.chunks_exact(2) {
+            let v = u16::from_le_bytes([c[0], c[1]]);
+            lit += (v != 0) as usize;
+            out.extend_from_slice(&[((v >> 11 & 31) * 255 / 31) as u8, ((v >> 5 & 63) * 255 / 63) as u8, ((v & 31) * 255 / 31) as u8]);
+        }
+        match std::fs::write(&path, out) {
+            Ok(()) => eprintln!("[PANEL] tft_panel {}x{} RGB565, {} pixel bytes received, {} non-black pixels -> {:?}", TFT_W, TFT_H, n, lit, path),
+            Err(e) => eprintln!("[PANEL] write {:?}: {}", path, e),
+        }
+        return;
+    }
     let fb = [metaemu_core::peripherals::st7565::LCD_PANEL_BASE, 0x0204_0000]
         .iter()
         .find_map(|&b| cpu.memory.get_peripheral(b).and_then(|p| p.lock().unwrap().framebuffer_copy()));

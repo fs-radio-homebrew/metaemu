@@ -120,6 +120,7 @@ impl Peripheral for GpioBanks {
                 if crate::env_flag!("METAEMU_TRACE_LCDCS") { eprintln!("[GPIOTR] b{} +{:#x} <- {:#x} lcd_cs={} dc={}", b, r, val, !self.level(LCD_CS), self.level(LCD_DC)); }
                 spi.lcd_cs = !self.level(LCD_CS);
                 spi.lcd_dc = self.level(LCD_DC);
+                spi.tft.lock().unwrap().bank_write(b, self.out[b]);
                 drop(spi);
                 if b == ETH_CS.0 && eth_before != self.level(ETH_CS) {
                     if let Some(s0) = &self.spim0 {

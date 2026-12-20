@@ -52,7 +52,7 @@ mod spdif;
 
 pub use uart::*;
 pub use display::*;
-pub use display::{lcdc, st7565};
+pub use display::{lcdc, st7565, tft_gpio};
 pub use spi1::*;
 pub use fsb::*;
 pub use fsb_port::*;

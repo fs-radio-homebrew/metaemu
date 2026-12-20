@@ -37,6 +37,8 @@ pub struct Spi1Bus {
     pub lcd_dc: bool,
     /// Front-panel LCD slave.
     pub lcd: Arc<Mutex<crate::peripherals::st7565::St7565>>,
+    /// Colour TFT on bit-banged GPIO SPI (enabled by a `tft_panel` device).
+    pub tft: Arc<Mutex<crate::peripherals::tft_gpio::TftGpio>>,
     /// AT45 contents (SPIM slave).
     pub flash: Vec<u8>,
     /// Bytes left in the transfer started by +0x08 (count from +0x04 low 16).

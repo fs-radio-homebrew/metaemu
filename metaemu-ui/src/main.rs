@@ -377,7 +377,22 @@ impl EmulatorApp {
                 if dst.len() == fb.len() { dst.copy_from_slice(&fb); }
             }
 
-            if let Some((w, h)) = self.tft {
+            // Colour TFT on bit-banged GPIO SPI (0041): the panel mirror holds the
+            // controller RAM, so render it directly.
+            let tft_panel = self.tft.and_then(|_| {
+                cpu.memory.get_peripheral(metaemu_core::peripherals::tft_gpio::TFT_PANEL_BASE)
+                    .and_then(|p| p.lock().unwrap().framebuffer_copy())
+            });
+            if let (Some((w, h)), Some(fb)) = (self.tft, tft_panel.as_ref()) {
+                for (i, c) in fb.chunks_exact(2).enumerate().take((w * h) as usize) {
+                    let v = u16::from_le_bytes([c[0], c[1]]) as u32;
+                    let o = i * 4;
+                    self.tft_rgba[o] = ((v >> 11 & 31) * 255 / 31) as u8;
+                    self.tft_rgba[o + 1] = ((v >> 5 & 63) * 255 / 63) as u8;
+                    self.tft_rgba[o + 2] = ((v & 31) * 255 / 31) as u8;
+                    self.tft_rgba[o + 3] = 255;
+                }
+            } else if let Some((w, h)) = self.tft {
                 // LLE path: if an LCDC controller is present at 0x04000000,
                 // push the latest RAM framebuffer into it and render from there.
                 let lcdc_fb = cpu.memory.get_peripheral(0x0400_0000).and_then(|p| {

@@ -429,6 +429,7 @@ pub enum DevKind {
     // --- product / board ---
     FrontPanel,
     LcdPanel,
+    TftPanel,
     DisplayCtrl,
     LcdController,
     Adc,
@@ -464,6 +465,7 @@ impl DevKind {
             DevKind::SchedulerKick => "scheduler kick",
             DevKind::FrontPanel => "front panel serial engine",
             DevKind::LcdPanel => "LCD panel mirror",
+            DevKind::TftPanel => "TFT panel mirror (GPIO bit-bang SPI)",
             DevKind::DisplayCtrl => "display controller (OLED stub)",
             DevKind::LcdController => "LCD controller (colour TFT)",
             DevKind::Adc => "ADC/aux inputs",
@@ -1026,7 +1028,7 @@ pub fn window(kind: DevKind) -> u32 {
         DevKind::GpioInputStatus => 0x1000,
         DevKind::Adc => 0x1000,
         DevKind::Audser => 0x1000,
-        DevKind::Fsb | DevKind::Fsfs | DevKind::LcdPanel => 0x1000,
+        DevKind::Fsb | DevKind::Fsfs | DevKind::LcdPanel | DevKind::TftPanel => 0x1000,
         DevKind::DisplayCtrl => 0x100,
         DevKind::LcdController => 0x1000,
         DevKind::McpHostPort => 0x1000,
@@ -1152,6 +1154,12 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             let spi = ctx.spi1(0x0200_1000);
             let lcd = spi.lock().unwrap().lcd.clone();
             Arc::new(Mutex::new(st7565::LcdPanel(lcd)))
+        }
+        DevKind::TftPanel => {
+            let spi = ctx.spi1(0x0200_1000);
+            let tft = spi.lock().unwrap().tft.clone();
+            tft.lock().unwrap().enabled = true;
+            Arc::new(Mutex::new(crate::peripherals::tft_gpio::TftPanel(tft)))
         }
         DevKind::DisplayCtrl => Arc::new(Mutex::new(DisplayController::new(base))),
         DevKind::LcdController => Arc::new(Mutex::new(lcdc::LcdController::new(base))),
