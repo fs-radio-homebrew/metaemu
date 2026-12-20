@@ -795,19 +795,6 @@ impl EmulatorApp {
             return self.render_skin(win_w, win_h);
         }
 
-        let oled_dirty = self.oled_display.is_dirty();
-        let debug_visible = self.debug_overlay.is_visible();
-
-        // Fast path: nothing changed on the display, no debug overlay. Skip
-        // the clear+display redraw entirely; only refresh the status bar
-        // (badge/graph) and present.
-        if !oled_dirty && self.tft.is_none() && !debug_visible {
-            self.draw_load_badge(win_h as f32 - STATUS_H as f32 + 4.0);
-            self.draw_load_graph();
-            self.canvas.present();
-            return Ok(());
-        }
-
         // Clear background
         self.canvas.set_draw_color(Color::RGB(30, 30, 40));
         self.canvas.clear();
@@ -855,8 +842,9 @@ impl EmulatorApp {
     /// update_texture each frame instead of re-creating Surface+Texture.
     fn render_tft(&mut self, dst: Rect) -> anyhow::Result<()> {
         let (w, h) = self.tft.unwrap();
-        let creator: &'static _ = Box::leak(Box::new(self.canvas.texture_creator()));
         if self.tft_texture.is_none() {
+            // One creator leaked for the window lifetime (once, not per frame).
+            let creator: &'static _ = Box::leak(Box::new(self.canvas.texture_creator()));
             let raw_fmt = sdl3::pixels::PixelFormatEnum::ABGR8888.to_ll();
             let format = unsafe { sdl3::pixels::PixelFormat::from_ll(raw_fmt) };
             let tex = creator.create_texture(
@@ -892,10 +880,9 @@ impl EmulatorApp {
         self.last_bg = Some(bg);
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
 
-        let oled_dirty = self.oled_display.is_dirty();
-        if !oled_dirty && self.tft.is_none() {
-            // Nothing changed on the display; keep the previous frame.
-        } else if self.tft.is_some() {
+        // The background was just redrawn: the display must be drawn every
+        // frame (render_into re-uploads the texture only when it changed).
+        if self.tft.is_some() {
             self.render_tft(dst)?;
         } else {
             self.oled_display.render_into(&mut self.canvas, dst)?;

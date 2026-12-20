@@ -325,9 +325,12 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             if !plain_reg(du, dn) || !plain_reg(su, sn) { return None; }
             Some(Op::Mov { dst: (du, dn), src: (su, sn), cc })
         }
-        Enc::Bitop => {
-            let swap_inst = tp.opc >> 28 == 0xA;
-            let base = if swap_inst { if w & 1 != 0 { U_D1 } else { U_D0 } } else if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+        Enc::Bitop if !crate::env_flag!("METAEMU_JIT_NO_BITOP") => {
+            // Must match MetaCpu::exec_bitop exactly. FFB/NORM (flag and zero
+            // semantics) and the SWAP-encoded forms (destination unit swap)
+            // stay interpreted.
+            if tp.opc >> 28 == 0xA { return None; }
+            let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
             let rn = (w >> 14) & 31;
             let dn = (w >> 19) & 31;
             if !plain_reg(base, rn) || !plain_reg(base, dn) { return None; }
@@ -336,18 +339,20 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
                 "XSDW" | "XSDSW" => 1,
                 "RTDW" | "RTDSW" => 2,
                 "ABS" => 3,
-                "FFB" => 4,
-                "NORM" => 5,
                 _ => return None,
             };
-            let setf = kind == 1 || kind == 2 || kind == 4;
-            let dual = if tp.ty == InsnType::Dsp && (w & 0x10) != 0 && !swap_inst {
+            // Flags only for the S forms (set_nz on the result).
+            let setf = tp.name.starts_with("XSDS") || tp.name == "RTDSW";
+            // Dual DSP form: ABS is recomputed on the other unit's source; the
+            // other ops write the same result r to the other unit (interpreter).
+            let dual = if tp.ty == InsnType::Dsp && (w & 0x10) != 0 {
                 let other = pair_unit(base);
-                if plain_reg(other, rn) { Some((Src::Reg(other, rn), (other, dn))) } else { None }
+                if !plain_reg(other, rn) || !plain_reg(other, dn) { return None; }
+                if kind == 3 { Some((Src::Reg(other, rn), (other, dn))) } else { Some((Src::Reg(base, rn), (other, dn))) }
             } else { None };
             Some(Op::Bitop { kind, dst: (base, dn), a: Src::Reg(base, rn), setf, dual })
         }
-        Enc::MinMax => {
+        Enc::MinMax if !crate::env_flag!("METAEMU_JIT_NO_BITOP") => {
             let bu = if (w >> 24) & 0xf != 0 { U_D1 } else { U_D0 };
             let rn_a = (w >> 14) & 31;
             let rn_b = (w >> 9) & 31;

@@ -250,95 +250,54 @@ impl OledDisplay {
     /// rectangle (nearest-neighbour). Used by the skin mode to place the OLED
     /// over the reference photo of the radio.
     ///
-    /// Uses a persistent SDL texture: on the first call it is created once, and
-    /// subsequent calls only re-upload the dirty rectangle via `update_texture`.
+    /// Persistent streaming texture created once; the whole 128x64 frame is
+    /// re-uploaded only when the framebuffer changed, and the full texture is
+    /// always drawn (the caller redraws the background every frame).
     pub fn render_into(&mut self, canvas: &mut Canvas<Window>, dst: Rect) -> anyhow::Result<()> {
-        if !self.dirty && self.texture.is_some() {
-            // Nothing changed: reuse the existing texture.
-            self.draw_texture(canvas, dst, None)?;
-            return Ok(());
-        }
-
-        self.update_pixel_buffer();
-
-        // Determine the dirty rectangle *before* borrowing the texture mutably.
-        let (x0, y0, x1, y1) = if self.full_dirty {
-            (0, 0, OLED_WIDTH - 1, OLED_HEIGHT - 1)
-        } else {
-            self.dirty_rect().unwrap_or((0, 0, OLED_WIDTH - 1, OLED_HEIGHT - 1))
-        };
-        let rect_w = (x1 - x0 + 1) as u32;
-        let rect_h = (y1 - y0 + 1) as u32;
-        let pitch = rect_w * 4;
-
-        let creator: &'static _ = Box::leak(Box::new(canvas.texture_creator()));
         if self.texture.is_none() {
+            // One creator leaked for the window lifetime (once, not per frame).
+            let creator: &'static _ = Box::leak(Box::new(canvas.texture_creator()));
             let raw_fmt = sdl3::pixels::PixelFormatEnum::RGBA8888.to_ll();
             let format = unsafe { sdl3::pixels::PixelFormat::from_ll(raw_fmt) };
-            let tex = creator.create_texture(
+            let mut tex = creator.create_texture(
                 format,
                 sdl3::render::TextureAccess::Streaming,
                 OLED_WIDTH,
                 OLED_HEIGHT,
             )?;
+            // Unlit pixels are transparent: blend like the old surface texture.
+            tex.set_blend_mode(sdl3::render::BlendMode::Blend);
             self.texture = Some(tex);
+            self.dirty = true;
+            self.full_dirty = true;
         }
-        let tex = self.texture.as_mut().unwrap();
-
-        // Build an RGBA slice for just the dirty rect.
-        let color_on = if self.inverted { (0u8, 0u8, 0u8, 255) } else { (255u8, 255u8, 255u8, 255) };
-        let color_off = if self.inverted { (255u8, 255u8, 255u8, 255) } else { (0u8, 255u8, 255u8, 255) };
-        let mut rgba = vec![0u8; (rect_w * rect_h * 4) as usize];
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
-                let bit = (y % 8) as usize;
-                let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
-                let c = if on { color_on } else { color_off };
-                let oy = (y - y0) as usize;
-                let ox = (x - x0) as usize;
-                let o = ((oy * rect_w as usize + ox) * 4) as usize;
-                rgba[o] = c.0; rgba[o + 1] = c.1; rgba[o + 2] = c.2; rgba[o + 3] = c.3;
+        if self.dirty {
+            // RGBA8888 is a packed format (alpha is the first byte here): unlit
+            // pixels are transparent white, so they show what is underneath and
+            // filtering neither tints nor dims the lit ones.
+            let color_on = if self.inverted { (0u8, 0u8, 0u8, 255) } else { (255u8, 255u8, 255u8, 255) };
+            let color_off = if self.inverted { (255u8, 255u8, 255u8, 255) } else { (0u8, 255u8, 255u8, 255) };
+            let mut rgba = vec![0u8; (OLED_WIDTH * OLED_HEIGHT * 4) as usize];
+            for y in 0..OLED_HEIGHT {
+                for x in 0..OLED_WIDTH {
+                    let byte_idx = (y / 8) as usize * OLED_WIDTH as usize + (x as usize);
+                    let bit = (y % 8) as usize; // ST7565 page byte: bit0 = top row
+                    let on = (self.framebuffer[byte_idx] >> bit) & 1 != 0;
+                    let c = if on { color_on } else { color_off };
+                    let o = ((y * OLED_WIDTH + x) * 4) as usize;
+                    rgba[o] = c.0; rgba[o + 1] = c.1; rgba[o + 2] = c.2; rgba[o + 3] = c.3;
+                }
             }
+            self.texture.as_mut().unwrap().update(None, &rgba, (OLED_WIDTH * 4) as usize)?;
+            self.reset_dirty();
         }
-
-        let src_rect = Some(Rect::new(x0 as i32, y0 as i32, rect_w, rect_h));
-        tex.update(src_rect, &rgba, pitch as usize)?;
-
-        self.draw_texture(canvas, dst, src_rect)?;
-        self.dirty = false;
-        Ok(())
-    }
-
-    /// Draw the (already uploaded) texture into `dst`. If `src_rect` is Some,
-    /// only that source rectangle is copied, scaled into `dst`.
-    fn draw_texture(
-        &mut self,
-        canvas: &mut Canvas<Window>,
-        dst: Rect,
-        src_rect: Option<Rect>,
-    ) -> anyhow::Result<()> {
         let tex = self.texture.as_mut().unwrap();
+        // Crisp pixels when enlarged; close to 1:1 nearest would make uneven
+        // columns, so leave the default filter there.
         if dst.width() >= 3 * OLED_WIDTH {
             tex.set_scale_mode(sdl3::render::ScaleMode::Nearest);
         }
-        // Scale the source rect into the destination when only part of the
-        // texture is dirty.
-        let dst_rect = match src_rect {
-            Some(r) => {
-                let sx = dst.width() as f32 / OLED_WIDTH as f32;
-                let sy = dst.height() as f32 / OLED_HEIGHT as f32;
-                Some(sdl3::render::FRect::new(
-                    dst.x() as f32 + r.x() as f32 * sx,
-                    dst.y() as f32 + r.y() as f32 * sy,
-                    r.width() as f32 * sx,
-                    r.height() as f32 * sy,
-                ))
-            }
-            None => None,
-        };
-        let src_frect: Option<sdl3::render::FRect> = src_rect.map(|r| r.into());
-        canvas.copy(tex, src_frect, dst_rect)?;
+        canvas.copy(tex, None, Some(sdl3::render::FRect::new(dst.x() as f32, dst.y() as f32, dst.width() as f32, dst.height() as f32)))?;
         Ok(())
     }
 

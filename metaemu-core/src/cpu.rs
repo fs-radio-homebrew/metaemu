@@ -1702,10 +1702,17 @@ impl MetaCpu {
                         && self.active_regs_ref().tdef_mac[n] && (w >> 24) & 0xf != 3
                     {
                         // MAC fast path.
+                        let dw = self.active_regs_ref().tdef_w[n];
                         crate::jit::Op::TmplMac { n: n as u32, o, dw, w, pc: a, tp: tp as *const Template as usize }
                     } else {
-                        // Generic template.
-                        crate::jit::Op::Tmpl { n: n as u32, o, dw, major, args, shift_kind, w, pc: a, tp: tp as *const Template as usize }
+                        // Generic template. The native Op::Tmpl path is incomplete
+                        // (no tmpl[n] write, memory/DSPRAM forms not guarded): opt-in
+                        // only with METAEMU_JIT_TMPL=1, otherwise interpreted as before.
+                        if crate::env_flag!("METAEMU_JIT_TMPL") && !crate::env_flag!("METAEMU_JIT_NO_TMPL") {
+                            crate::jit::Op::Tmpl { n: n as u32, o, dw, major, args, shift_kind, w, pc: a, tp: tp as *const Template as usize }
+                        } else {
+                            crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize }
+                        }
                     }
                 } else {
                     // No definition yet: interpret.
@@ -1723,6 +1730,13 @@ impl MetaCpu {
                     }
                     None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
                         && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
+                    // Control-register moves/swaps (TXMASKI critical sections, TR/CT
+                    // reads): executed through jit_exec as the LAST op of the trace,
+                    // so anything they change (masks, triggers) is seen by the next
+                    // prologue exactly as after an interpreted instruction.
+                    // (Restored: dropped by 6599da8.)
+                    None if !crate::env_flag!("METAEMU_JIT_NO_TAILEXEC") && k > 0
+                        && (tp.enc == Enc::Swap && ((w >> 10) & 0xf == 7 || (w >> 5) & 0xf == 7)) && (w >> 10) & 0xf != 5 && (w >> 5) & 0xf != 5 => { tail_exec = true; crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize } }
                     None => break,
                 }
             };

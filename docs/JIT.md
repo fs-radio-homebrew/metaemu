@@ -404,3 +404,12 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   gestiti velocemente come `Op::Interp` (chiamata a `exec()` dentro la trace
   senza spezzarla). Il vero salto richiede di estendere `TmplMac` oltre la
   forma MAC dominante o il trace linking diretto.
+
+## 2026-12-20 — correzione regressioni di 6599da8 (audio USB-MP3)
+- Ripristinato il `tail_exec` dei SWAP su TXMASKI/TR/CT (sezioni critiche), rimosso per errore.
+- `Op::Bitop` allineato a `exec_bitop`: flag solo per XSDS*/RTDSW, duale = stesso risultato
+  (ABS ricalcolato), FFB/NORM e forme SWAP interpretate. `METAEMU_JIT_NO_BITOP=1` lo spegne.
+- `Op::Tmpl` nativo incompleto (niente scrittura `tmpl[n]`, forme memoria/DSPRAM non
+  escluse dalla guardia): solo con `METAEMU_JIT_TMPL=1`; di default `Op::Interp`.
+- TmplMac usa di nuovo `tdef_w[n]` come `dw`.
+- Verifica: `/tmp/r6.sh`, 1,2 G insn, WAV e LCD identici byte per byte a b15ecb8.
