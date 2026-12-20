@@ -87,7 +87,7 @@ declared:
 #   bit  6  ladder:1:6   code 0x0D  Alarm
 #   bit  7  ladder:1:7   code 0x10  ?
 #   bit  9  ladder:2:0   code 0x3C  ?
-#   bit 10  ladder:2:1   code 0x2B  Stop (da verificare)
+#   bit 10  ladder:2:1   code 0x2B  Play/Pause (da verificare, poteva essere Stop)
 #   bit 11  ladder:2:2   code 0x29  ?
 #   bit 12  ladder:2:3   code 0x2A  ?
 #   bit 13  ladder:2:4   code 0x03  Back
@@ -144,7 +144,7 @@ skin:
     - button_id: stop
       keycode: 'f9'
       shape: { x: 670, y: 284, w: 90, h: 20 }
-      panel: "ladder:2:1"   # da verificare: premere ladder:2:1 disegna un quadratino, potrebbe essere Stop
+      panel: "ladder:2:1"   # da verificare: premere ladder:2:1 disegna un quadratino, potrebbe essere Play/Pause (non Stop)
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
