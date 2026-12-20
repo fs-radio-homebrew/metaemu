@@ -249,8 +249,8 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] **Selezione profilo periferiche per core nel boot da flash**: id dal nome
   firmware a 0x10800 (`FS2026-0500-<id>`) → set 0286 (base 0037 + blocchi 0286
   senza collisioni), override `METAEMU_CORE`. Prima era sempre 0037.
-- [ ] radio.json potrebbe contenere la configurazione
-- [ ] usare yaml per radio.json, potrebbe risultare più leggibile e manutenibile
+- [x] radio.json non serve: la configurazione è già in `config/<id>.yaml` (sistema hardware a strati: die + module + product delta).
+- [x] usare yaml per radio.json — superato: i file YAML in `config/` sono già la configurazione radio/hardware.
 - [x] Implementare DFU boot mode "just for fun".
 
 ---
