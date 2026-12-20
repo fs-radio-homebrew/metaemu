@@ -90,7 +90,7 @@ declared:
 #   bit 10  ladder:2:1   code 0x2B  ?
 #   bit 11  ladder:2:2   code 0x29  ?
 #   bit 12  ladder:2:3   code 0x2A  ?
-#   bit 13  ladder:2:4   code 0x03  Back
+#   bit 13  ladder:2:4   code 0x03  Info (era Back; Back da rideterminare)
 #   bit 14  ladder:2:5   code 0x16  Sleep
 #   bit 15  ladder:2:6   code 0x0B  ?
 skin:
@@ -113,10 +113,11 @@ skin:
     - button_id: Info
       keycode: 'i'
       shape: { x: 310, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:4"
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 549, cy: 372, r: 22 }
-      panel: "ladder:2:4"
+      # panel: "ladder:2:4"  -> ora Info; Back da rideterminare (candidati: ladder:2:1/2/3/6)
     - button_id: Mute
       keycode: 'mute'
       shape: { x: 40, y: 284, w: 90, h: 20 }
