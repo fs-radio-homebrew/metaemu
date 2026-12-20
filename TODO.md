@@ -156,7 +156,9 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       oppure se lo script va in un altro indirizzo.
 - [x] stage3 → EXEC core: caricamento ed esecuzione del core 0037 (61.29M istr., vedi `docs/IMAGEB_FULL_LLE.md`).
 - [ ] GPIO, clock/reset, IRQ routing completi per activation display/audio.
-- [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi.
+- [x] Front Panel Serial Engine 0x02040000 + OledPanel per 0015: framebuffer OLED 128x64
+      1bpp esposto all'UI (comandi/dati inoltrati al pannello).
+- [ ] DisplayController 0x02062000 + audio DSP/MCP fino a OLED/audio vivi (0286).
 
 ### Boot imageB (boot normale) — avanzamento sessione corrente
 - [x] imageB completa la copia: patch `.data` relocation (D1.5 = 0xE0001D88,
@@ -310,13 +312,30 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] implement custom dac
 
 ## DAB/FM
-- [ ] emulate dab fm
+- [ ] emulate dab fm (LLE sul DSP: PHY demodulatore, FIC/FIG, DAB PHY driver thread-1)
+- [x] RF tuner model (McpHostPort → DabFm): stazione FM {87500,108000,50} kHz,
+      tune/seek con consapevolezza RF (signal/level, RDS PS/RT via FMSTAT),
+      tabella stazioni vuota di default (nessun database preset nel firmware).
 
 ## TFT
 - [ ] make tft to render on sdl
 
-## lcd
-- [ ] emulate lcd (difficult)
+## lcd / OLED
+- [x] OledPanel hardware model per 0015: engine seriale 3-lane (0x02040000),
+      comandi SSD1309-like (display on/off, page/column addressing,
+      addressing mode horizontal/vertical/page, contrasto), framebuffer
+      128x64 1bpp esposto all'UI. Writes su 0x1210 (dati) e 0x1010/0x1300
+      (comandi) inoltrati al pannello.
+- [x] ST7565/SSD1309 su SPI1 per 0286/0037 (st7565.rs + LcdPanel a 0x03FFE000).
+- [ ] TFT LCDC 18-bit RGB su 0x04000000 (ancora da modellare).
+
+## altro
+
+- [ ] creare tabella di riepilogo (HARDWARE_STATUS.md ??)
+      radio code | lcd | wifi | eth 
+      0286       | OK  |....
+
+- [ ] capire come si fa a fare il boot dfu su hardware vero di 0286
 
 ---
 
