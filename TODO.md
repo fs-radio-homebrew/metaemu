@@ -356,7 +356,7 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
       radio code | lcd | wifi | eth 
       0286       | OK  |....
 
-- [x] capire come si fa a fare il boot dfu su hardware vero di 0286 (vedi sezione USB DFU: tasti Menu + `ladder:2:2`, finestre ADC ch1=450..488/ch2=219..257, scratch `0x02000008=0x10`, reset `0x02000004` bit0).
+- [ ] capire come si fa a fare il boot dfu su hardware vero di 0286 (vedi sezione USB DFU: tasti Menu + `ladder:2:2`, finestre ADC ch1=450..488/ch2=219..257, scratch `0x02000008=0x10`, reset `0x02000004` bit0 — da verificare sull'hardware reale).
 
 ---
 
