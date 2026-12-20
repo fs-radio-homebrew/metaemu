@@ -1137,6 +1137,11 @@ fn dump_panel_pbm(cpu: &metaemu_core::cpu::MetaCpu) {
         .iter()
         .find_map(|&b| cpu.memory.get_peripheral(b).and_then(|p| p.lock().unwrap().framebuffer_copy()));
     let Some(fb) = fb else { eprintln!("[PANEL] no display framebuffer"); return };
+    if let Some(p) = cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE) {
+        let mut p = p.lock().unwrap();
+        let b = metaemu_core::peripherals::st7565::LCD_PANEL_BASE;
+        eprintln!("[PANEL] lcd_panel state={:#x} data_bytes={}", p.read32(b).unwrap_or(0), p.read32(b + 4).unwrap_or(0));
+    }
     let (w, h) = (128usize, fb.len() * 8 / 128);
     let mut out = format!("P1\n{} {}\n", w, h).into_bytes();
     let mut lit = 0;

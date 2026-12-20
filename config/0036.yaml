@@ -4,14 +4,17 @@ soc:
   model: fs1230
   module: fs2026-5-WF
 devices:
-- kind: front_panel
-  base: '0x02040000'
-  name: front_panel
+# Front panel: 128x64 mono panel on SPI1 (GPIO CS + D/C), ST7565-style init
+# kept as a rodata table (core+0x180EE5), as on 0015; not the 0x02041200
+# 3-lane engine that the OLED_FP_242 byte pattern suggests.
+- kind: lcd_panel
+  base: 0x03FFE000
+  name: lcd_panel
 - kind: adc
   base: '0x02047000'
   name: adc
 declared:
-- NE8251 OLED module (SSD1309-compatible, 128x64) on the front-panel engine
+- 128x64 mono panel on SPI1 (ST7565-style command set)
 - DAB/DAB+ and FM/RDS tuner front-end (FSB)
 - streaming services (Spotify/DLNA/multiroom)
 meta:

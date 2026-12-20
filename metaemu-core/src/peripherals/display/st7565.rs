@@ -107,6 +107,7 @@ impl St7565 {
         let x = self.col.wrapping_sub(self.col_offset);
         if x < LCD_W { self.fb[self.page * LCD_W + x] = d; }
         self.frames += 1;
+        if crate::env_flag!("METAEMU_TRACE_LCD_DATA") { eprintln!("[LCD] data p{} c{} {:02x}", self.page, self.col, d); }
         if !self.ssd { self.col += 1; return; }
         match self.addr_mode {
             // Horizontal: column wraps inside the range and advances the page.
