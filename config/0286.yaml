@@ -103,7 +103,7 @@ skin:
       #panel: "ladder:2:2"
       panel: "ladder:1:3"
     - button_id: Menu
-      keycode: 'm'
+      keycode: 'f2'
       shape: { cx: 350, cy: 372, r: 22 }
       panel: "ladder:1:4"
     - button_id: Up
