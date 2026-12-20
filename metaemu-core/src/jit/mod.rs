@@ -1510,7 +1510,7 @@ mod native {
                 let base_r = match ret {
                     Some(r) => r,
                     None => {
-                        let e = b.ins().iconst(types::I64, (end as i64) << 32);
+                        let e = b.ins().iconst(types::I32, end as i32 as i64);
                         pack(&mut b, ops.len() as u32, e)
                     }
                 };
@@ -1520,23 +1520,31 @@ mod native {
                 b.ins().store(fl, base_r, sp, 0);
 
                 // Only attempt linking on natural fallthrough (ret == None).
-                let can_link = ret.is_none();
+                // Opt-in: the linked trace runs without the step prologue
+                // (IRQs, scheduler slice), not validated yet.
+                let can_link = ret.is_none() && crate::env_flag!("METAEMU_JIT_LINK");
                 let pc_val = b.ins().ireduce(types::I32, base_r);
 
                 // Call jit_trace_lookup(cpu, next_pc) -> *const u8
-                let call_lookup = b.ins().call(rlk, &[cpu, pc_val]);
-                let trace_ptr = b.inst_results(call_lookup)[0];
-                let null = b.ins().iconst(ptr, 0);
-                let is_valid = b.ins().icmp(IntCC::NotEqual, trace_ptr, null);
-                let link_en = b.ins().iconst(types::I32, if can_link { 1 } else { 0 });
-                let should_link = b.ins().band(is_valid, link_en);
-
                 let link_blk = b.create_block();
                 let ret_blk = b.create_block();
+                let trace_ptr = if can_link {
+                    let call_lookup = b.ins().call(rlk, &[cpu, pc_val]);
+                    let trace_ptr = b.inst_results(call_lookup)[0];
+                    let null = b.ins().iconst(ptr, 0);
+                    // icmp yields i8: branch on it directly (the old band with
+                    // an i32 constant failed the verifier for every trace).
+                    let is_valid = b.ins().icmp(IntCC::NotEqual, trace_ptr, null);
+                    b.ins().brif(is_valid, link_blk, &[], ret_blk, &[]);
+                    trace_ptr
+                } else {
+                    let _ = pc_val;
+                    let z = b.ins().iconst(ptr, 0);
+                    b.ins().jump(ret_blk, &[]);
+                    z
+                };
+                // Seal only after all predecessors exist.
                 b.seal_block(link_blk);
-                b.seal_block(ret_blk);
-
-                b.ins().brif(should_link, link_blk, &[], ret_blk, &[]);
 
                 // Link block: indirect call to the next trace
                 b.switch_to_block(link_blk);
@@ -1553,16 +1561,23 @@ mod native {
                 b.ins().jump(ret_blk, &[]);
 
                 // Return block
+                b.seal_block(ret_blk);
                 b.switch_to_block(ret_blk);
                 let final_val = b.ins().load(types::I64, fl, sp, 0);
                 b.ins().return_(&[final_val]);
 
                 b.finalize(fcfg);
             }
-            let ok = self.module.define_function(id, &mut self.ctx).is_ok();
+            let res = self.module.define_function(id, &mut self.ctx);
+            if let Err(e) = &res {
+                if crate::env_flag!("METAEMU_JIT_ERR") { eprintln!("[JITERR] define t{} @{:08x}: {:?}\n{}", self.n, pc, e, self.ctx.func.display()); }
+            }
             self.module.clear_context(&mut self.ctx);
-            if !ok { return None; }
-            self.module.finalize_definitions().ok()?;
+            if res.is_err() { return None; }
+            if let Err(e) = self.module.finalize_definitions() {
+                if crate::env_flag!("METAEMU_JIT_ERR") { eprintln!("[JITERR] finalize t{} @{:08x}: {:?}", self.n, pc, e); }
+                return None;
+            }
             let code = self.module.get_finalized_function(id);
             Some(unsafe { std::mem::transmute::<*const u8, TraceFn>(code) })
         }
