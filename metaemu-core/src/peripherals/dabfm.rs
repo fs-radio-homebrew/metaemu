@@ -90,6 +90,28 @@ pub struct DabService {
     pub label: [u8; 16],
 }
 
+/// One simulated FM station received by the RF tuner model.
+///
+/// The SDK / 0286 firmware contain no station database: the FM band
+/// configuration is `{87500, 108000, 50}` kHz at DSP image `0xE002C11C`, and
+/// the DSP reports tune state / level / RDS back to the MMI.  There is no
+/// hardcoded preset or station list in the captured code, so the table starts
+/// empty and stations are added with [`DabFm::rf_add_station`] (or by the
+/// firmware's preset handling, which is not yet modelled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RfStation {
+    /// Centre frequency in kHz (FM band: 87500..=108000, step 50).
+    pub freq_khz: u32,
+    /// RDS Programme Service name (8 bytes, NUL-padded).
+    pub rds_ps: [u8; 8],
+    /// RDS RadioText (64 bytes, NUL-padded).
+    pub rds_rt: [u8; 64],
+    /// Signal strength 0..100, as reported in FSB DATA_FMSTAT byte 0.
+    pub signal: u32,
+    /// Signed level estimate, as reported in FMSTAT bytes 1..2 (int16 LE).
+    pub level: i32,
+}
+
 /// A decoded FSB message (header + payload), as `fsb_msg_t` in fsb.h.
 /// Named `DspMsg` to avoid colliding with the transport's `FsbMsg` (fsb_msg.rs).
 #[derive(Debug, Clone)]
@@ -119,6 +141,13 @@ pub struct DabFm {
     fm: [u32; 3], // lower, upper, stepsize
     fm_freq: u32,
     fm_stereo: bool,
+    /// Simulated RF station table (empty by default: no station data in SDK).
+    rf_stations: Vec<RfStation>,
+    /// Index of the currently tuned station in `rf_stations`, if any.
+    rf_current: Option<usize>,
+    /// Last RF signal/level reported to the MMI (FMSTAT / STATUS_FM_LEVEL_EST).
+    rf_signal: u32,
+    rf_level: i32,
     /// Last source selected by a successful tune/select.
     pub last_source: AudioSource,
     /// Traced param posts for diagnostics.
@@ -134,6 +163,10 @@ impl fmt::Debug for DabFm {
             .field("rds_rt", &self.fm_rds_text())
             .field("signal", &self.signal)
             .field("fm_level", &self.fm_level)
+            .field("rf_signal", &self.rf_signal)
+            .field("rf_level", &self.rf_level)
+            .field("rf_current", &self.rf_current)
+            .field("rf_stations", &self.rf_stations.len())
             .field("fm", &self.fm)
             .field("fm_freq", &self.fm_freq)
             .field("fm_stereo", &self.fm_stereo)
@@ -158,6 +191,10 @@ impl DabFm {
             rds_rt: [0; 65],
             signal: 0,
             fm_level: 0,
+            rf_stations: Vec::new(),
+            rf_current: None,
+            rf_signal: 0,
+            rf_level: 0,
             fm: [FM_BAND_LOWER_KHZ, FM_BAND_UPPER_KHZ, FM_BAND_STEP_KHZ],
             fm_freq: FM_BAND_LOWER_KHZ,
             fm_stereo: false,
@@ -194,28 +231,167 @@ impl DabFm {
         self.fm_freq
     }
 
-    /// Tune and select FM audio source; clamps to the band. Returns 0.
+    /// Tune and select FM audio source; clamps to the band.
+    ///
+    /// If a simulated RF station exists at (or within half a step of) the tuned
+    /// frequency, the demodulator reports `Track` with that station's signal
+    /// level and RDS text.  Otherwise it reports `Search` with zero signal —
+    /// matching a real tuner between stations.
     pub fn fm_tune(&mut self, freq_khz: u32) -> i32 {
-        let (lo, hi, _) = (self.fm[0], self.fm[1], self.fm[2]);
+        let (lo, hi, step) = (self.fm[0], self.fm[1], self.fm[2]);
         let f = freq_khz.clamp(lo, hi);
         self.fm_freq = f;
         // The MMI posts the frequency as FMTUNE_SM_UPDATE_INIT; the demodulator
         // then reports frame acquired / tracking.
         self.param_post(DSP_PARAMS_FMTUNE_SM_UPDATE_INIT, f);
-        self.set_tune_state(FmTuneState::Track);
+
+        // RF simulation: look for a station at this frequency.
+        if let Some(idx) = self.rf_station_idx_at(f) {
+            self.rf_current = Some(idx);
+            let st = &self.rf_stations[idx];
+            self.rf_signal = st.signal;
+            self.rf_level = st.level;
+            self.signal = st.signal;
+            self.fm_level = st.level;
+            self.rds_ps[..8].copy_from_slice(&st.rds_ps);
+            self.rds_ps[8] = 0;
+            self.rds_rt[..64].copy_from_slice(&st.rds_rt);
+            self.rds_rt[64] = 0;
+            self.set_tune_state(FmTuneState::Track);
+        } else {
+            self.rf_current = None;
+            self.rf_signal = 0;
+            self.rf_level = 0;
+            self.signal = 0;
+            self.fm_level = 0;
+            self.rds_ps[0] = 0;
+            self.rds_rt[0] = 0;
+            self.set_tune_state(FmTuneState::Search);
+        }
         self.last_source = AudioSource::Fm;
-        self.rds_ps[0] = 0;
-        self.rds_rt[0] = 0;
         0
     }
 
-    /// Seek one step; `up` = direction, wrapping around the band.
+    /// Seek one step in direction `up`, wrapping around the band.
+    ///
+    /// When the RF station table is non-empty, scans for the next station
+    /// (signal > 0) in the given direction instead of stepping blindly.  With
+    /// an empty table this falls back to the original one-step behaviour,
+    /// matching `dabfm_test.c`.
     pub fn fm_seek(&mut self, up: bool) -> i32 {
         let (lo, hi, step) = (self.fm[0], self.fm[1], self.fm[2]);
         let cur = self.fm_freq;
+
+        if !self.rf_stations.is_empty() {
+            if let Some(st) = self.rf_seek_next(up, cur) {
+                return self.fm_tune(st.freq_khz);
+            }
+            // No station found after a full band wrap: stay put.
+            return 0;
+        }
+
         let next = if up { cur + step } else { cur.wrapping_sub(step) };
         let f = if next > hi { lo } else if next < lo { hi } else { next };
         self.fm_tune(f)
+    }
+
+    // ---- RF tuner simulation --------------------------------------------
+
+    /// Add a simulated FM station to the tuner's frequency table.
+    ///
+    /// `signal` is 0..100 (FMSTAT byte 0), `level` is a signed dB-ish
+    /// estimate (FMSTAT bytes 1..2, int16 LE).  The SDK / 0286 firmware contain
+    /// no station database, so this is the only way stations become known to
+    /// the emulator — there is no invented preset list.
+    pub fn rf_add_station(&mut self, freq_khz: u32, rds_ps: &str, signal: u32, level: i32) {
+        let mut ps = [0u8; 8];
+        let mut rt = [0u8; 64];
+        let b = rds_ps.as_bytes();
+        let n = b.len().min(8);
+        ps[..n].copy_from_slice(&b[..n]);
+        self.rf_stations.push(RfStation {
+            freq_khz,
+            rds_ps: ps,
+            rds_rt: rt,
+            signal: signal.min(100),
+            level,
+        });
+        // Keep the table sorted by frequency for deterministic seeking.
+        self.rf_stations.sort_by_key(|s| s.freq_khz);
+    }
+
+    /// Index of the station whose frequency matches `freq_khz` exactly, or the
+    /// nearest station within half a step (tuning tolerance).
+    fn rf_station_idx_at(&self, freq_khz: u32) -> Option<usize> {
+        let (_, _, step) = (self.fm[0], self.fm[1], self.fm[2]);
+        let half = step / 2;
+        let mut best: Option<(usize, u32)> = None;
+        for (i, s) in self.rf_stations.iter().enumerate() {
+            let diff = if s.freq_khz >= freq_khz {
+                s.freq_khz - freq_khz
+            } else {
+                freq_khz - s.freq_khz
+            };
+            if diff <= half {
+                match best {
+                    None => best = Some((i, diff)),
+                    Some((_, bd)) if diff < bd => best = Some((i, diff)),
+                    _ => {}
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// Next station in direction `up` starting after `from_khz`, wrapping
+    /// around the band.  Returns `None` if no station exists in the table.
+    fn rf_seek_next(&self, up: bool, from_khz: u32) -> Option<&RfStation> {
+        if self.rf_stations.is_empty() {
+            return None;
+        }
+        let (lo, hi, step) = (self.fm[0], self.fm[1], self.fm[2]);
+        let mut f = from_khz;
+        let total = ((hi - lo) / step) + 1;
+        for _ in 0..total {
+            f = if up {
+                let n = f + step;
+                if n > hi { lo } else { n }
+            } else {
+                f.checked_sub(step).map_or(hi, |n| if n < lo { hi } else { n })
+            };
+            if let Some(st) = self.rf_stations.iter().find(|s| s.freq_khz == f) {
+                return Some(st);
+            }
+        }
+        None
+    }
+
+    /// Number of simulated RF stations in the table.
+    pub fn rf_station_count(&self) -> usize {
+        self.rf_stations.len()
+    }
+
+    /// Frequency of the currently tuned RF station, if any.
+    pub fn rf_current_freq(&self) -> Option<u32> {
+        self.rf_current.map(|i| self.rf_stations[i].freq_khz)
+    }
+
+    /// Last RF signal strength reported (0..100), as in FSB DATA_FMSTAT byte 0.
+    pub fn rf_signal(&self) -> u32 {
+        self.rf_signal
+    }
+
+    /// Last RF signed level estimate, as in FMSTAT bytes 1..2 (int16 LE).
+    pub fn rf_level(&self) -> i32 {
+        self.rf_level
+    }
+
+    /// Remove all simulated RF stations (resets the tuner to "no station").
+    pub fn rf_clear_stations(&mut self) {
+        self.rf_stations.clear();
+        self.rf_current = None;
+        self.rf_signal = 0;
+        self.rf_level = 0;
     }
 
     pub fn fm_set_stereo(&mut self, on: bool) {
