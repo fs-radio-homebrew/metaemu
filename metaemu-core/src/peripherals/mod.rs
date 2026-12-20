@@ -8,7 +8,7 @@
 //! holds the models and the shared handles they are wired through.
 
 mod uart;
-mod display;
+pub mod display;
 mod spi1;
 pub mod ksz8851;
 mod fsb;
@@ -37,8 +37,6 @@ mod debug_uart;
 mod fsfs;
 mod usb;
 pub mod emu_strap;
-pub mod lcdc;
-pub mod st7565;
 pub mod usb_ci;
 mod sysctl;
 mod audser;
@@ -54,6 +52,7 @@ mod spdif;
 
 pub use uart::*;
 pub use display::*;
+pub use display::{lcdc, st7565};
 pub use spi1::*;
 pub use fsb::*;
 pub use fsb_port::*;
@@ -84,7 +83,6 @@ pub use emu_strap::*;
 pub use fpmcu::*;
 pub use spdif::*;
 pub use audser::*;
-pub use lcdc::*;
 
 use std::sync::{Arc, Mutex};
 

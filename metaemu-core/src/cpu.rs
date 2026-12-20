@@ -2017,6 +2017,47 @@ impl MetaCpu {
                 }
             }
         }
+        // ROM API libgcc soft-float double slots used by SDK <= 2.6 cores
+        // (0015 V2.5.15/V2.6.17, 0052 V2.6.17). Identified from the call
+        // sites (0015 V2.6.17 @0x40074A9C, @0x40351100): a double travels in a
+        // register pair with the HIGH word in D1 (D1Ar1/D1Ar3/D1Re0) and the
+        // LOW word in D0 (D0Ar2/D0Ar4/D0Re0), like the 64-bit integer helpers.
+        //   0x004 __adddf3   0x018 __divdf3   0x024/0x030 compare (<0 if a<b, NaN -> 1)
+        //   0x058 __fixdfsi  0x07c __floatunsidf   0x084 __muldf3
+        //   0x094 __subdf3 (x - n, then clamped at 0 by the caller)
+        //   0x0a4 memmove(dst, src, n) (ring-buffer shift @0x403027FC)
+        // Stubs at 0x80001FFC + slot. METAEMU_NO_ROM_DF=1 disables.
+        if (0x8000_1FFC..0x8000_2100).contains(&pc) && !env_on!("METAEMU_NO_ROM_DF") {
+            let slot = pc - 0x8000_1FFC;
+            if slot == 0x0a4 {
+                let r = self.active_regs_ref();
+                let (dst, src, n, ret) = (r.d1[3], r.d0[3], r.d1[2], r.d1[4]);
+                let buf: Vec<u8> = (0..n).map(|i| self.memory.read8(src.wrapping_add(i)).unwrap_or(0)).collect();
+                for (i, b) in buf.iter().enumerate() { let _ = self.memory.write8(dst.wrapping_add(i as u32), *b); }
+                let r = self.active_regs();
+                r.d0[0] = dst; r.pc = ret;
+                return Ok(StopReason::None);
+            }
+            if matches!(slot, 0x004 | 0x018 | 0x024 | 0x030 | 0x058 | 0x07c | 0x084 | 0x094) {
+                let r = self.active_regs_ref();
+                let ret = r.d1[4];
+                let a = f64::from_bits((r.d1[3] as u64) << 32 | r.d0[3] as u64);
+                let b = f64::from_bits((r.d1[2] as u64) << 32 | r.d0[2] as u64);
+                let ia = r.d1[3];
+                let (lo, hi): (u32, u32) = match slot {
+                    0x018 => { let v = (a / b).to_bits(); (v as u32, (v >> 32) as u32) }
+                    0x084 => { let v = (a * b).to_bits(); (v as u32, (v >> 32) as u32) }
+                    0x004 => { let v = (a + b).to_bits(); (v as u32, (v >> 32) as u32) }
+                    0x094 => { let v = (a - b).to_bits(); (v as u32, (v >> 32) as u32) }
+                    0x07c => { let v = (ia as f64).to_bits(); (v as u32, (v >> 32) as u32) }
+                    0x058 => { let v = if a < 0.0 { a as i32 as u32 } else { a as u32 }; (v, 0) }
+                    _ => { let v: i32 = if a < b { -1 } else if a == b { 0 } else { 1 }; (v as u32, 0) }
+                };
+                let r = self.active_regs();
+                r.d0[0] = lo; r.d1[0] = hi; r.pc = ret;
+                return Ok(StopReason::None);
+            }
+        }
         // ROM API slots 0x2F8 / 0x2FC: UART open(cfg) / write(handle, len,
         // buf, done_cb) (sdk/docs/INPUT_SEARCH.md). The 0286 core uses them
         // for the CD-drive MCU link (UART0, 19200 baud) as soon as the CD

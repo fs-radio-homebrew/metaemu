@@ -18,11 +18,18 @@ soc:
   module: fs2026-5-WF
 
 devices:
-  - { kind: front_panel, base: 0x02040000, name: front_panel }
+  # --- front panel: 128x64 mono OLED -------------------------------------
+  # Driven over the SPI1 master (0x02043300) with GPIO chip-select/D/C, like
+  # 0286, NOT through the 0x02041200 3-lane engine that hwdetect suggests
+  # (OLED_FP_242 is present in the binary but the window stays silent: zero
+  # accesses to 0x02040000..0x02041FFF in 400M instructions). V2.6.17 sends
+  # an ST7565-style init (a2 a0 c8 25 81 1b f8 00 2f af a4 40) and draws the
+  # Pinell splash + "STARTING" bar. `lcd_panel` mirrors the controller RAM.
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
   - { kind: adc,         base: 0x02047000, name: adc }
 
 declared:
-  - "128x64 OLED on the front-panel 3-lane engine (controller init not recovered)"
+  - "128x64 OLED on SPI1 (ST7565-style command set)"
   - "FM/RDS tuner front-end (FSB)"
   - "streaming services (Spotify/DLNA/multiroom)"
 

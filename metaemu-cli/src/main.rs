@@ -518,6 +518,7 @@ fn run_ram(
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    dump_panel_pbm(&cpu);
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
     if let Some((pc, log)) = &cpu.pc_write_log {
         eprintln!("writes at {:08x}: {}", pc, log.len());
@@ -681,6 +682,7 @@ fn run_flash(
     println!("\n\nFinal state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    dump_panel_pbm(&cpu);
     dump_mem_env(&cpu);
     // Simulated time calculation (CPI=1 means 1 instruction per cycle, 166MHz = 166 cycles/us)
     let cycles_per_us = 166; // 166 MHz / 1e6
@@ -933,6 +935,7 @@ Invalid instruction {:08X} at {:08X}", instr, cpu.active_regs_ref().pc);
 Final state (after {} instructions):", executed);
     print_regs(&cpu);
     println!("Cycles: {}", cpu.cycle_count);
+    dump_panel_pbm(&cpu);
     dump_mem_env(&cpu);
     if std::env::var("METAEMU_ROM_TRACE").is_ok() { eprintln!("{}", cpu.uart_report()); }
     if let Some((pc, log)) = &cpu.pc_write_log {
@@ -1122,5 +1125,31 @@ fn dump_mem_env(cpu: &MetaCpu) {
             let buf: Vec<u8> = (0..l).map(|i| cpu.memory.read8(a.wrapping_add(i)).unwrap_or(0)).collect();
             if std::fs::write(p[2], &buf).is_ok() { println!("[DUMP] {:08x}+{:x} -> {}", a, l, p[2]); }
         }
+    }
+}
+
+/// METAEMU_PANEL_PBM=<file>: at exit, write the front-panel framebuffer (the
+/// first display peripheral that has one) as a 1bpp PBM, for checking the
+/// display without the SDL UI.
+fn dump_panel_pbm(cpu: &metaemu_core::cpu::MetaCpu) {
+    let Some(path) = std::env::var_os("METAEMU_PANEL_PBM") else { return };
+    let fb = [metaemu_core::peripherals::st7565::LCD_PANEL_BASE, 0x0204_0000]
+        .iter()
+        .find_map(|&b| cpu.memory.get_peripheral(b).and_then(|p| p.lock().unwrap().framebuffer_copy()));
+    let Some(fb) = fb else { eprintln!("[PANEL] no display framebuffer"); return };
+    let (w, h) = (128usize, fb.len() * 8 / 128);
+    let mut out = format!("P1\n{} {}\n", w, h).into_bytes();
+    let mut lit = 0;
+    for y in 0..h {
+        for x in 0..w {
+            let on = fb[(y / 8) * w + x] >> (y % 8) & 1 == 1;
+            lit += on as usize;
+            out.extend_from_slice(if on { b"1 " } else { b"0 " });
+        }
+        out.push(b'\n');
+    }
+    match std::fs::write(&path, out) {
+        Ok(()) => eprintln!("[PANEL] {}x{} framebuffer, {} pixels lit -> {:?}", w, h, lit, path),
+        Err(e) => eprintln!("[PANEL] write {:?}: {}", path, e),
     }
 }
