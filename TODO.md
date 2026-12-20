@@ -245,7 +245,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] emulate networking to host (wifi) — SDIO host (`dw_mmc.rs`) + Marvell 88W8782 (`sd8782.rs`), `DevKind::Sdio` a `0x02062000` con flag `sd8782` (config `fs2026-5-W*`).
 - [ ] emulate networking to host (eth)
 
-- [ ] Autodetect radio/hardware map
+- [x] Autodetect radio/hardware map — `hwdetect.rs` (signature-based feature detection dal core.bin) e `hw/autodetect.rs` (scrittura `config/<id>_autodetect.yaml` senza sovrascrivere i file scritti a mano).
 - [x] **Selezione profilo periferiche per core nel boot da flash**: id dal nome
   firmware a 0x10800 (`FS2026-0500-<id>`) → set 0286 (base 0037 + blocchi 0286
   senza collisioni), override `METAEMU_CORE`. Prima era sempre 0037.
