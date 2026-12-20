@@ -388,6 +388,24 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   e il ciclo di idle gira in nativo: 0,57×). `METAEMU_JIT_NO_LINK=1` lo disattiva.
 - PCM identico; riproduzione a regime 0,76× → 0,79–0,80× (VM).
 
+## 2026-12-20 — trace linking diretto nel codice generato (`jit_trace_lookup`)
+- Il linking tra trace si sposta dal block runner Rust al codice Cranelift
+  generato. `TraceFn` accetta ora un terzo argomento `lookup_fn`:
+  `jit_trace_lookup(cpu, pc) -> *const u8` restituisce il function pointer
+  della trace compilata a `pc`, o 0 se nessuna / non valida.
+- Alla fine di ogni trace con fallthrough naturale (nessun branch taken,
+  nessun redirect), il codice generato chiama `lookup_fn` con il PC di uscita.
+  Se restituisce un pointer non-nullo, fa un `call_indirect` diretto a quella
+  trace invece di tornare in Rust, accumulando il conteggio istruzioni
+  (`k_totale = k_trace1 + k_trace2 + ...`).
+- `METAEMU_JIT_NO_LINK=1` disabilita il linking (il codice generato non chiama
+  mai `lookup_fn`). `METAEMU_JIT_NO_TMPL=1` esclude i template DSP.
+- Stesse condizioni di validità del linking a livello Rust: `jit_keys` match,
+  `fast_pc_ok`, nessuna fine di loop TXL interna, nessun hardware lock / soft
+  reset / trigger pendente.
+- PCM identico; atteso guadagno modesto perché elimina il ritorno in Rust tra
+  trace consecutive (overhead di `jit_try_native` ~23% del profilo).
+
 ## 2026-12-15 — template DSP generici compilati in Cranelift (`Op::Tmpl`)
 - I template H11 `D Tn o0,o1,o2[,o3]` non-MAC diventano `Op::Tmpl`, compilati
   nativamente per la definizione `dw` corrente. Guardia a runtime:

@@ -428,8 +428,12 @@ mod native {
     use cranelift_jit::{JITBuilder, JITModule};
     use cranelift_module::{Linkage, Module};
 
-    /// Runs the trace: (regs, cpu) -> (executed << 32) | next PC.
-    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile, *mut u8) -> u64;
+    /// Runs the trace: (regs, cpu, lookup_fn) -> (executed << 32) | next PC.
+    /// `lookup_fn(cpu, pc) -> *const u8` returns the native function pointer of
+    /// the compiled trace at `pc`, or 0 if none (not compiled, invalid, or
+    /// needs full per-PC handling). When non-zero, the trace does a direct
+    /// indirect call to the next trace instead of returning to Rust.
+    pub type TraceFn = unsafe extern "C" fn(*mut RegisterFile, *mut u8, *const u8) -> u64;
 
     fn reg_off(unit: u32, n: u32) -> i32 {
         let base = match unit {
@@ -446,7 +450,8 @@ mod native {
 
     impl Compiler {
         /// `ld`/`st`: the memory helpers (see `MetaCpu::jit_ld/jit_st`).
-        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8, drd: *const u8, dwr: *const u8, tmem: *const u8) -> Option<Self> {
+        /// `lookup`: `jit_trace_lookup(cpu, pc) -> *const u8` for trace linking.
+        pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8, drd: *const u8, dwr: *const u8, tmem: *const u8, lookup: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
@@ -459,6 +464,7 @@ mod native {
             jb.symbol("jit_drd", drd);
             jb.symbol("jit_dwr", dwr);
             jb.symbol("jit_tmem", tmem);
+            jb.symbol("jit_trace_lookup", lookup);
             let module = JITModule::new(jb);
             let ctx = module.make_context();
             Some(Self { module, ctx, fctx: FunctionBuilderContext::new(), n: 0 })
@@ -471,6 +477,7 @@ mod native {
             self.ctx.func.signature.returns.clear();
             self.ctx.func.signature.params.push(AbiParam::new(ptr));
             self.ctx.func.signature.params.push(AbiParam::new(ptr));
+            self.ctx.func.signature.params.push(AbiParam::new(ptr)); // lookup_fn
             self.ctx.func.signature.returns.push(AbiParam::new(types::I64));
             // jit_ld(cpu, dst_lo*, dst_hi*, addr, size) -> ok; jit_st(cpu, addr, size, lo, hi) -> ok
             let mut sld = self.module.make_signature();
@@ -510,6 +517,11 @@ mod native {
             for t in [ptr, types::I32, ptr] { stm.params.push(AbiParam::new(t)); }
             stm.returns.push(AbiParam::new(types::I32));
             let ftm = self.module.declare_function("jit_tmem", Linkage::Import, &stm).ok()?;
+            // jit_trace_lookup(cpu, pc) -> *const u8 (next trace fn or 0)
+            let mut slk = self.module.make_signature();
+            for t in [ptr, types::I32] { slk.params.push(AbiParam::new(t)); }
+            slk.returns.push(AbiParam::new(ptr));
+            let flk = self.module.declare_function("jit_trace_lookup", Linkage::Import, &slk).ok()?;
             self.n += 1;
             let id = self.module.declare_function(&format!("t{}", self.n), Linkage::Local, &self.ctx.func.signature).ok()?;
             let fcfg = self.module.target_config();
@@ -521,6 +533,7 @@ mod native {
                 b.seal_block(blk);
                 let regs = b.block_params(blk)[0];
                 let cpu = b.block_params(blk)[1];
+                let lookup_fn_param = b.block_params(blk)[2];
                 let fl = MemFlagsData::trusted();
                 let rld = self.module.declare_func_in_func(fld, b.func);
                 let rst = self.module.declare_func_in_func(fst, b.func);
@@ -530,7 +543,14 @@ mod native {
                 let rdr = self.module.declare_func_in_func(fdr, b.func);
                 let rdw = self.module.declare_func_in_func(fdw, b.func);
                 let rtm = self.module.declare_func_in_func(ftm, b.func);
-                let slot = b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8, 3));
+                let rlk = self.module.declare_func_in_func(flk, b.func);
+                // Signature for indirect call to a trace: (regs, cpu, lookup_fn) -> u64
+                let mut stc = self.module.make_signature();
+                for t in [ptr, ptr, ptr] { stc.params.push(AbiParam::new(t)); }
+                stc.returns.push(AbiParam::new(types::I64));
+                let stc_id = b.func.dfg.signatures.push(stc);
+                let link_slot = b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8, 3));
+                let slot = link_slot;
                 // (executed << 32) | pc
                 let pack = |b: &mut FunctionBuilder, k: u32, pcv: Value| -> Value {
                     let p = b.ins().uextend(types::I64, pcv);
@@ -1484,8 +1504,59 @@ mod native {
                         }
                     }
                 }
-                let r = match ret { Some(r) => r, None => { let e = b.ins().iconst(types::I32, end as i32 as i64); pack(&mut b, ops.len() as u32, e) } };
-                b.ins().return_(&[r]);
+                // ---- Trace linking: at the end of a trace, try to jump
+                // directly to the next compiled trace instead of returning
+                // to Rust. Only when ret == None (natural fallthrough).
+                let base_r = match ret {
+                    Some(r) => r,
+                    None => {
+                        let e = b.ins().iconst(types::I64, (end as i64) << 32);
+                        pack(&mut b, ops.len() as u32, e)
+                    }
+                };
+
+                // Stack slot to pass the return value between blocks.
+                let sp = b.ins().stack_addr(ptr, link_slot, 0);
+                b.ins().store(fl, base_r, sp, 0);
+
+                // Only attempt linking on natural fallthrough (ret == None).
+                let can_link = ret.is_none();
+                let pc_val = b.ins().ireduce(types::I32, base_r);
+
+                // Call jit_trace_lookup(cpu, next_pc) -> *const u8
+                let call_lookup = b.ins().call(rlk, &[cpu, pc_val]);
+                let trace_ptr = b.inst_results(call_lookup)[0];
+                let null = b.ins().iconst(ptr, 0);
+                let is_valid = b.ins().icmp(IntCC::NotEqual, trace_ptr, null);
+                let link_en = b.ins().iconst(types::I32, if can_link { 1 } else { 0 });
+                let should_link = b.ins().band(is_valid, link_en);
+
+                let link_blk = b.create_block();
+                let ret_blk = b.create_block();
+                b.seal_block(link_blk);
+                b.seal_block(ret_blk);
+
+                b.ins().brif(should_link, link_blk, &[], ret_blk, &[]);
+
+                // Link block: indirect call to the next trace
+                b.switch_to_block(link_blk);
+                let k_val = b.ins().ushr_imm(base_r, 32);
+                let call_next = b.ins().call_indirect(stc_id, trace_ptr, &[regs, cpu, lookup_fn_param]);
+                let ret2 = b.inst_results(call_next)[0];
+                let k2 = b.ins().ushr_imm(ret2, 32);
+                let pc2 = b.ins().ireduce(types::I32, ret2);
+                let total_k = b.ins().iadd(k_val, k2);
+                let k_shifted = b.ins().ishl_imm(total_k, 32);
+                let pc2_ext = b.ins().uextend(types::I64, pc2);
+                let result = b.ins().bor(k_shifted, pc2_ext);
+                b.ins().store(fl, result, sp, 0);
+                b.ins().jump(ret_blk, &[]);
+
+                // Return block
+                b.switch_to_block(ret_blk);
+                let final_val = b.ins().load(types::I64, fl, sp, 0);
+                b.ins().return_(&[final_val]);
+
                 b.finalize(fcfg);
             }
             let ok = self.module.define_function(id, &mut self.ctx).is_ok();

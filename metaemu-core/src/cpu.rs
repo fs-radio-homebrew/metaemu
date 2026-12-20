@@ -566,6 +566,27 @@ extern "C" fn jit_range(cpu: *mut MetaCpu, a: u32, len: u32, store: u32) -> u32 
     m.is_plain_mem(last) as u32
 }
 
+/// Trace linking lookup: given a PC, return the native function pointer of
+/// the compiled trace at that PC, or 0 if none / invalid. Called from inside
+/// generated code to chain traces without returning to Rust.
+extern "C" fn jit_trace_lookup(cpu: *mut MetaCpu, pc: u32) -> *const u8 {
+    let cpu = unsafe { &mut *cpu };
+    let jix = jit_idx(pc);
+    let (gen, epoch) = (cpu.memory.code_gen[(pc >> 12) as usize], cpu.memory.code_epoch);
+    if cpu.jit_keys[jix] != (pc, gen, epoch) { return std::ptr::null(); }
+    if !cpu.fast_pc_ok(pc) { return std::ptr::null(); }
+    let Some(nt) = cpu.jit_traces[jix].as_ref() else { return std::ptr::null(); };
+    // No TXL loop end inside the next trace (same rule as jit_chain).
+    let nend = pc.wrapping_add(4 * nt.n);
+    let nlast = nend.wrapping_sub(4);
+    let r = &cpu.threads[cpu.active_thread as usize].regs;
+    let inside = |a: u32| a >= pc && a < nlast;
+    if (r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6])) || (r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9])) {
+        return std::ptr::null();
+    }
+    nt.f as *const u8
+}
+
 /// Native-trace store helper: plain RAM only, no write diagnostics active.
 extern "C" fn jit_st(cpu: *mut MetaCpu, a: u32, size: u32, lo: u32, hi: u32) -> u32 {
     let cpu = unsafe { &mut *cpu };
@@ -1588,7 +1609,7 @@ impl MetaCpu {
         loop {
         let n = tn;
         #[cfg(feature = "jit")]
-        let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me) };
+        let ret = unsafe { (tr.f)(&mut self.threads[t].regs as *mut RegisterFile, me, jit_trace_lookup as *const u8) };
         #[cfg(not(feature = "jit"))]
         return None;
         let (k, mut next) = ((ret >> 32) as u32, ret as u32);
@@ -1770,7 +1791,7 @@ impl MetaCpu {
         if ops.len() < 2 { return None; }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8, jit_drd as *const u8, jit_dwr as *const u8, jit_tmem as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8, jit_drd as *const u8, jit_dwr as *const u8, jit_tmem as *const u8, jit_trace_lookup as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
             return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
