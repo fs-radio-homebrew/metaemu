@@ -4,9 +4,11 @@ soc:
   model: fs1230
   module: fs2026-5-WB
 devices:
-- kind: display_ctrl
-  base: '0x04000000'
-  name: display_ctrl
+# Front panel: 320x240 RGB565 colour TFT (HX8347 or ST7789) on bit-banged
+# GPIO SPI (SCK/MOSI bank1 pins 3/4, D/C bank8 pin10), not on the LCDC.
+- kind: tft_panel
+  base: 0x03FFD000
+  name: tft_panel
 - kind: adc
   base: '0x02047000'
   name: adc
@@ -15,7 +17,7 @@ devices:
   irq: 17
   name: fpmcu
 declared:
-- colour 18-bit RGB TFT on the LCDC (0x04000000)
+- 320x240 RGB565 colour TFT on bit-banged GPIO SPI
 - S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
 - DAB/DAB+ and FM/RDS tuner front-end (FSB)
 - Bluetooth A2DP stack

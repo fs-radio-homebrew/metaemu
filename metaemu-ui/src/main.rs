@@ -1143,7 +1143,11 @@ fn main() -> anyhow::Result<()> {
     };
     if boot_mode == BootMode::FlashDump && std::env::var_os("METAEMU_TFT").is_none() {
         if let Some(id) = detect_skin_id(&path) {
-            if TFT_CUSTOMISATIONS.contains(&id.as_str()) {
+            // A board config that declares a `tft_panel` is a colour TFT too.
+            let tft_cfg = std::fs::read_to_string(format!("config/{id}.yaml"))
+                .map(|s| s.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("kind: tft_panel")))
+                .unwrap_or(false);
+            if tft_cfg || TFT_CUSTOMISATIONS.contains(&id.as_str()) {
                 println!("  Display: colour TFT 320x240 (customisation {id})");
                 std::env::set_var("METAEMU_TFT", "320x240");
             }

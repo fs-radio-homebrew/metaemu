@@ -64,9 +64,9 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
             devices.push(DevCfg::new(DevKind::LcdPanel, 0x03FF_E000).named("lcd_panel"));
             declared.push("graphic OLED on the bit-bang cmd/data registers at 0x02058000".into());
         }
-        crate::hwdetect::PanelTransport::Lcdc => {
-            devices.push(DevCfg::new(DevKind::DisplayCtrl, 0x0400_0000).named("display_ctrl"));
-            declared.push("colour 18-bit RGB TFT on the LCDC (0x04000000)".into());
+        crate::hwdetect::PanelTransport::TftGpio => {
+            devices.push(DevCfg::new(DevKind::TftPanel, 0x03FF_D000).named("tft_panel"));
+            declared.push("320x240 RGB565 colour TFT (HX8347) on bit-banged GPIO SPI".into());
         }
         _ => {}
     }

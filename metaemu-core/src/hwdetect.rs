@@ -18,7 +18,7 @@ enum Mode { Any, All }
 const SIGS: &[(&str, Mode, &[&[u8]], &str)] = &[
     ("OLED_FP_242", Mode::All, &[b"\x20\x90\x00\x02", b"\x40\x90\x00\x03", b"\x60\x90\x08\x03"], "128x64 graphic OLED, 0x02041200 3-lane transport"),
     ("OLED_IDX_205", Mode::Any, &[b"\x00\x80\x05\x02"], "graphic OLED, 0x02058000 bit-bang transport"),
-    ("TFT",       Mode::Any, &[b"_do_rgb_to_gray"], "colour 18-bit RGB TFT (LCDC 0x04000000)"),
+    ("TFT",       Mode::Any, &[b"_do_rgb_to_gray"], "colour TFT (HX8347 on bit-banged GPIO SPI)"),
     ("FONT_6X8",  Mode::Any, &[&[0,0,0,0,0,0,6,0,0,0x5f,0,0,0,6]], "6x8 bitmap font (dot-matrix UI)"),
     ("DAB",       Mode::Any, &[b"FSB_TYPE_DATA_DAB", b"DAB_STATE"], "DAB/DAB+ tuner"),
     ("FM",        Mode::Any, &[b"FM_SWINIT", b"FSB_TYPE_DATA_RDS", b"fmrdspi"], "FM/RDS tuner"),
@@ -244,11 +244,15 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
 /// so it must lose against a recognised controller plus an SPI master. No
 /// board seen so far drives its panel through the 0x02041200 window at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PanelTransport { Lcdc, Seg, BitBang, Spi, I2c, ThreeLane, Unknown }
+pub enum PanelTransport { TftGpio, Seg, BitBang, Spi, I2c, ThreeLane, Unknown }
 
 pub fn transport(feats: &[(&str, &str)], ctrl_found: bool) -> PanelTransport {
     let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
-    if has("TFT") { PanelTransport::Lcdc }
+    // Colour TFT: every TFT core of the corpus that reaches its splash in the
+    // emulator (51 of 58, 300M instructions) bit-bangs an HX8347 over GPIO
+    // (SCK/MOSI bank1 pins 3/4, D/C bank8 pin10); the LCDC at 0x04000000
+    // only sees cache operations.
+    if has("TFT") { PanelTransport::TftGpio }
     else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { PanelTransport::Seg }
     // I2C OLED (0035/0052 Argon): SCB2 + SSD1305 slave at 0x7A.
     else if ctrl_found && has("OLED_I2C") { PanelTransport::I2c }
@@ -265,7 +269,7 @@ pub fn transport(feats: &[(&str, &str)], ctrl_found: bool) -> PanelTransport {
 /// How the panel is driven, from the transport signatures.
 pub fn display_transport(feats: &[(&str, &str)], ctrl_found: bool) -> &'static str {
     match transport(feats, ctrl_found) {
-        PanelTransport::Lcdc => "LCDC 0x04000000 scanning a RAM framebuffer (18-bit RGB)",
+        PanelTransport::TftGpio => "HX8347 on bit-banged GPIO SPI (SCK/MOSI bank1 pins 3/4, D/C bank8 pin10)",
         PanelTransport::Seg => "segment LCD driver",
         PanelTransport::BitBang => "bit-bang, indexed cmd/data regs at 0x02058000",
         PanelTransport::Spi => "SPI master, D/C on write-masked GPIO bank",
@@ -278,7 +282,7 @@ pub fn display_transport(feats: &[(&str, &str)], ctrl_found: bool) -> &'static s
 /// Summarise the display type from the feature set.
 pub fn display_type(feats: &[(&str, &str)]) -> &'static str {
     let has = |n: &str| feats.iter().any(|(f, _)| *f == n);
-    if has("TFT") { "colour TFT (18-bit RGB, LCDC 0x04000000)" }
+    if has("TFT") { "320x240 colour TFT (RGB565)" }
     else if has("LCD_14SEG_V1") || has("LCD_14SEG_V2") { "14-segment LCD (8 chars)" }
     else if has("OLED_SSD1309") { "128x64 mono graphic OLED" }
     else if has("OLED_FP_242") { "128x64 mono graphic OLED" }
