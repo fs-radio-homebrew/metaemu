@@ -148,6 +148,46 @@ pub fn init_sequences(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
     out
 }
 
+/// Display init sequences stored as constant tables in rodata (copied or
+/// streamed byte by byte by the driver) instead of being built on the stack,
+/// which `init_sequences` cannot see. E.g. 0015 V2.5.15 keeps the ST7565-style
+/// `a2 a0 c8 25 81 1b f8 00 2f af a4 40` at core 0x19AD05 (not word-aligned).
+/// A candidate starts with a controller's typical first commands and ends at
+/// display-on (0xAF); it counts only if `classify_init` recognises it.
+/// Returns (file offset of the table, command bytes).
+pub fn init_tables(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    const MAX: usize = 40;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 3 < core.len() {
+        let b = &core[i..];
+        // ST7565/UC1701: LCD bias (A2/A3), ADC select (A0/A1), COM dir (C0/C8).
+        let st = matches!(b[0], 0xa2 | 0xa3) && matches!(b[1], 0xa0 | 0xa1) && matches!(b[2], 0xc0 | 0xc8);
+        // SSD130x/SH1106: display off first, optionally behind the unlock FD 12.
+        let ssd = b[0] == 0xae || (b[0] == 0xfd && b[1] == 0x12 && b[2] == 0xae);
+        if st || ssd {
+            if let Some(end) = b.iter().take(MAX).position(|&c| c == 0xaf) {
+                let seq = b[..=end].to_vec();
+                if seq.len() >= 6 && classify_init(&seq).is_some() {
+                    out.push((i, seq));
+                    i += end + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Panel controller recognised in the core: a stack-built init sequence
+/// first (it is the one the driver really sends), else a rodata init table.
+pub fn controller(core: &[u8]) -> Option<String> {
+    init_sequences(core).into_iter()
+        .chain(init_tables(core))
+        .find_map(|(_, b)| classify_init(&b))
+}
+
 /// Identify the panel controller from an init command sequence.
 /// 8-bit I2C address used to send a recognised OLED init sequence: the word
 /// `MOV D0Ar2,#0x78|0x7A` within 0x300 bytes after the routine that builds it.
@@ -199,8 +239,10 @@ pub fn classify_init(s: &[u8]) -> Option<String> {
 /// `0x02058000` — the signature is just GPIO toggling the LCD CS/DC lines.
 ///
 /// `OLED_FP_242` (`"\x20\x90\x00\x02"` …) is another four-byte pattern that also
-/// occurs in builds whose panel is an SPI SSD1309 (0286, 0513), so it must lose
-/// against a decoded init sequence plus an SPI master.
+/// occurs in builds whose panel is an SPI SSD1309 (0286, 0513) or an SPI
+/// ST7565-style panel (0015, init kept as a rodata table, see `init_tables`),
+/// so it must lose against a recognised controller plus an SPI master. No
+/// board seen so far drives its panel through the 0x02041200 window at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PanelTransport { Lcdc, Seg, BitBang, Spi, I2c, ThreeLane, Unknown }
 
@@ -275,6 +317,7 @@ pub fn report(core: &[u8], cust: Option<&str>) {
     let feats = detect(core, cust);
     eprintln!("[HWDETECT] ---- hardware referenced by core {} ----", cust.unwrap_or("????"));
     let inits: Vec<(usize, Vec<u8>, String)> = init_sequences(core).into_iter()
+        .chain(init_tables(core))
         .filter_map(|(o, b)| classify_init(&b).map(|c| (o, b, c))).collect();
     eprintln!("[HWDETECT] DISPLAY: {}", display_type(&feats));
     match inits.first() {

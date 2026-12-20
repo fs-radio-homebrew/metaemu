@@ -11,7 +11,7 @@ fn hwdetect_cores() {
         let core = std::fs::read(&p).unwrap();
         let f = metaemu_core::hwdetect::detect(&core, cust.as_deref());
         let names: Vec<_> = f.iter().map(|x| x.0).filter(|x| x.contains("OLED")||x.contains("TFT")||x.contains("LCD")||*x=="CD"||x.starts_with("ETH")).collect();
-        let c = metaemu_core::hwdetect::init_sequences(&core).into_iter().find_map(|(_, b)| metaemu_core::hwdetect::classify_init(&b));
+        let c = metaemu_core::hwdetect::controller(&core);
         println!("{:<34} {:<40} {:?}\n{:34} ctrl={:?} transport={}", n, metaemu_core::hwdetect::display_type(&f), names, "", c, metaemu_core::hwdetect::display_transport(&f, c.is_some()));
     }
 }

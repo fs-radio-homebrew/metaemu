@@ -31,12 +31,11 @@ pub fn detect(flash: &[u8], core: Option<&[u8]>) -> HwConfig {
     let mut declared: Vec<String> = Vec::new();
 
     // --- display transport: the OEM choice the firmware spells out ----------
-    // A decoded controller init sequence plus an SPI master beats the
+    // A recognised controller init (stack-built or rodata table) plus an SPI
+    // master beats the
     // `OLED_FP_242` byte pattern, which also fires on SPI SSD1309 builds
     // (0286, 0513). See `hwdetect::transport`.
-    let ctrl = core.and_then(|c| {
-        crate::hwdetect::init_sequences(c).into_iter().find_map(|(_, b)| crate::hwdetect::classify_init(&b))
-    });
+    let ctrl = core.and_then(crate::hwdetect::controller);
     match crate::hwdetect::transport(&feats, ctrl.is_some()) {
         crate::hwdetect::PanelTransport::ThreeLane => {
             devices.push(DevCfg::new(DevKind::FrontPanel, 0x0204_0000).named("front_panel"));
