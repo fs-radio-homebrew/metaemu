@@ -226,6 +226,27 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [ ] Completare il manifest DFU (il firmware imageA va in fault sul `RTH` a 0
       perché il kernel MEOS non è emulato).
 
+### DFU su hardware reale 0286 (TechniSat DigitRadio 580)
+
+All'accensione, tenere premuti i tasti del front-panel che fanno leggere
+all'AUX ADC (`0x02047000`):
+- **ch1: 450..488** (centro 469, ladder `ladder:1:4` = tasto Menu, codice `0x00`)
+- **ch2: 219..257** (centro 238, ladder `ladder:2:2`, codice `0x29`, tasto non identificato)
+
+Il bootloader (imageB `boot_key_mode_detect` @ `0xE0001994`):
+1. `aux_adc_read(1)` → finestra 450..488 → candidata DFU
+2. attende 1000 tick del TXTIMER
+3. `aux_adc_read(2)` → finestra 219..257 → conferma **mode 1 = USB DFU**
+4. scrive `0x10` nello scratch `0x02000008`, pulsa reset SoC su `0x02000004` bit0
+5. ROM → stage2 → boot flags `0x100000` → copia image A → **USB DFU** ("Waiting for PC wizard...")
+
+Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU device".
+
+> Le finestre ADC dipendono dal partitore resistivo fisico della board: senza lo
+> schema elettrico non è certo quali tasti fisici generino esattamente 469/238.
+> Contrariamente a liste pubbliche che marcano 0286 come "no DFU", il bootloader
+> gestisce il DFU (quelle liste guardano solo l'`.isu.bin`, privo di bootloader).
+
 ---
 
 ## Implementazione nuovo core (META122)
@@ -335,7 +356,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       radio code | lcd | wifi | eth 
       0286       | OK  |....
 
-- [ ] capire come si fa a fare il boot dfu su hardware vero di 0286
+- [x] capire come si fa a fare il boot dfu su hardware vero di 0286 (vedi sezione USB DFU: tasti Menu + `ladder:2:2`, finestre ADC ch1=450..488/ch2=219..257, scratch `0x02000008=0x10`, reset `0x02000004` bit0).
 
 ---
 
