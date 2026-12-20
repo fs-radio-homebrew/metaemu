@@ -259,7 +259,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 - [x] Interfaccia SDL che ricalca la radio (`metaemu-ui/` con SDL3: OLED 128x64, TFT, skin, pulsanti, encoder, debug panel).
 - [ ] Flag CLI + auto-detection modello radio → skin + rendering periferiche.
-- [ ] Auto-detect modello per applicare `<nnnn>.json` skin.
+- [x] Auto-detect modello per applicare la skin — il modello viene auto-detettato dal nome firmware a `0x10800` (`FS2026-0500-<id>`) → selezione del `config/<id>.yaml` corrispondente, la cui sezione `skin:` contiene `source_file`, `display_region`, pulsanti, LED, encoder. Letto da `metaemu-ui/src/skin.rs` (`SkinView::load_from_config`) e da `metaemu-skinmap`. Non serve più un `<nnnn>.json` standalone.
 - [ ] Usare screenshot + manuale 0037 in `doc/roberts_istream2/` per la prima UI.
 - [x] Tool `metaemu-skinmap` (map button→surface, genera `<nnnn>.json`).
 - [x] `build_windows.sh`, `build_windows_full.sh`.
