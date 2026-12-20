@@ -1907,6 +1907,25 @@ impl MetaCpu {
         // slot a thread took so a hit on _rom_api_unimpl (0x80002314) names it.
         if (0x8000_1FFC..0x8000_2314).contains(&pc) {
             self.last_rom_slot[t as usize] = pc - 0x8000_1FFC;
+            // METAEMU_ROM_STRTRACE=<substr> (diagnostic; use with METAEMU_NO_JIT=1):
+            // log ROM API slot entries whose first three args point to a C
+            // string containing <substr>, with caller and the strings.
+            if env_on!("METAEMU_ROM_STRTRACE") {
+                static NEEDLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                let nd = NEEDLE.get_or_init(|| std::env::var("METAEMU_ROM_STRTRACE").unwrap_or_default().into_bytes());
+                let r = self.active_regs_ref();
+                let (ret, args) = (r.d1[4], [r.d1[3], r.d0[3], r.d1[2]]);
+                let rs = |a: u32| -> Vec<u8> { let mut v = Vec::new(); for i in 0..96u32 { match self.memory.read8(a.wrapping_add(i)) { Ok(0) | Err(_) => break, Ok(c) => v.push(c) } } v };
+                let ss: Vec<Vec<u8>> = args.iter().map(|&a| rs(a)).collect();
+                // "@<hex slot>" selects every call to that slot instead.
+                let slot_sel = if nd.first() == Some(&b'@') { u32::from_str_radix(std::str::from_utf8(&nd[1..]).unwrap_or(""), 16).ok() } else { None };
+                let hit = match slot_sel { Some(sl) => pc - 0x8000_1FFC == sl, None => !nd.is_empty() && ss.iter().any(|v| v.windows(nd.len()).any(|w| w == &nd[..])) };
+                if hit {
+                    let show = |v: &Vec<u8>| String::from_utf8_lossy(v).replace(|c: char| c.is_control(), ".");
+                    eprintln!("[ROMSTR] slot {:#05x} T{} from {:08x} a1={:08x} \"{}\" a2={:08x} \"{}\" a3={:08x} \"{}\" insn={}",
+                        pc - 0x8000_1FFC, t, ret, args[0], show(&ss[0]), args[1], show(&ss[1]), args[2], show(&ss[2]), self.instruction_count);
+                }
+            }
         }
         // METAEMU_TRACE_DRAIN: dump ABI regs at the FSB RX ISR entries
         // (class-20 = 0xB00FBFE4, class-43 = 0xB00FCDB8; arg1 = ctx in D1Ar1)

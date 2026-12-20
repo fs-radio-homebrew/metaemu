@@ -378,16 +378,24 @@ unsigned char *rom_put_le32(unsigned char *p, u32 v)
 	return p + 4;
 }
 
-/* 0x134 copy string (dst, src, size) -> dst. HYPOTHESIS: bounded copy that
- * always terminates (caller 0xB04C6A3C copies a 0x31-byte snprintf result).
- * Never writes more than `size` bytes. */
-char *rom_strlcpy(char *dst, const char *src, u32 size)
+/* 0x134 strncasecmp(a, b, n) -> 0 when the first n chars match ignoring
+ * case. Was implemented as a bounded copy ("strlcpy" hypothesis), which
+ * broke both observed callers (METAEMU_ROM_STRTRACE=@134):
+ *  - 0xB0571680 (ICY metadata parser, internet radio): slides over the
+ *    metadata buffer calling f(buf+i, "StreamTitle=", 12) until 0; the copy
+ *    wrote the key over the buffer -> display "SSSS...StreamTitle/Url";
+ *  - 0xB04C6A40: station-list sort comparator f(nameA, nameB, 0x31) on
+ *    "AbsRock"/"ABNRADIO"... (case-insensitive order); the copy overwrote
+ *    the names while sorting. */
+int rom_strncasecmp(const char *a, const char *b, u32 n)
 {
-	u32 i = 0;
-	if (!size) return dst;
-	for (; i + 1 < size && src[i]; i++) dst[i] = src[i];
-	dst[i] = 0;
-	return dst;
+	for (; n; n--, a++, b++) {
+		unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb || !ca) return (int)ca - (int)cb;
+	}
+	return 0;
 }
 
 /* Slot 0x160 - asynchronous sample-rate converter, process step.

@@ -76,7 +76,7 @@ hit a runtime (vedi §6, passo 1).
 | 0x118 | memcmp | 0x268 | bus_addr ⚠ v. §5 |
 | 0x120 | strcasecmp | 0x26c | cache_range ⚠ v. §5 |
 | 0x12c | strlen | 0x270 | divsi3 |
-| 0x134 | strlcpy (ip.) | 0x274 | udivsi3 |
+| 0x134 | strncasecmp | 0x274 | udivsi3 |
 | 0x13c | strncmp | 0x278 | modsi3 |
 | 0x140 | strncpy | 0x27c | umodsi3 |
 | 0x148 | strrchr | 0x280 | host_req (HLE anche in cpu.rs) |
@@ -221,9 +221,11 @@ sito che usi il valore di ritorno come `dst`).
   `docs/AUDIO_RX_LOADBASE.md` identifica 0x268 come il *word reader* del
   parser frame RX FSB usato da ISR/drain @0x800384FC. Le due letture vanno
   riconciliate prima di toccare quegli slot.
-- **0x134 "strlcpy"** è un'ipotesi con 53/53 call site: i caller si basano su
-  copia+terminazione entro un limite, ma la semantica esatta del limite
-  (arg2 contato come max incl. NUL?) andrebbe riverificata su un caller.
+- **0x134 = strncasecmp** (2026-12-20, corretto: prima era l'ipotesi "strlcpy").
+  Verificato con `METAEMU_ROM_STRTRACE=@134`: il parser ICY @0xB0571680 cerca
+  `f(buf+i, "StreamTitle=", 12) == 0` scorrendo il buffer, e il comparatore di
+  ordinamento delle liste @0xB04C6A40 chiama `f(nomeA, nomeB, 0x31)`. La copia
+  sovrascriveva i dati (display "SSSS...StreamUrl", nomi corrotti nel sort).
 - Slot con veneer ma **0 call** in 0286/0037 (es. 0x0b4, 0x0c4–0xd4, 0x11c,
   0x128, 0x130, 0x144, 0x14c*, 0x154, 0x158, 0x164, 0x168, 0x174, 0x17c,
   0x188–0x190, 0x1b4, 0x1c4–0x1ec, 0x254–0x264, 0x28c–0x2d4 ecc.):
