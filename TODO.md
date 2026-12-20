@@ -280,7 +280,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       valide in Actions; sanitizzazione target spostata in bash).
 
 ## IR4
-- [ ] Missing remote
+- [x] `IrRemote` stub implementato (`metaemu-core/src/peripherals/ir.rs`), `DevKind::IrRemote` in `hw/mod.rs`, dichiarato a `0x04840000` in `config/fs1230.yaml` e `config/0286.yaml` (read32→0, write32→no-op).
 
 ## KEYPANEL
 - [ ] fix keypanel on some radio
@@ -318,7 +318,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
       tabella stazioni vuota di default (nessun database preset nel firmware).
 
 ## TFT
-- [ ] make tft to render on sdl
+- [x] `LcdController` implementato (`metaemu-core/src/peripherals/lcdc.rs`), `DevKind::LcdController` in `hw/mod.rs`, rendering TFT su SDL già presente in `metaemu-ui/src/main.rs` (`self.tft` + conversione RGB565→RGBA).
 
 ## lcd / OLED
 - [x] OledPanel hardware model per 0015: engine seriale 3-lane (0x02040000),
