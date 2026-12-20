@@ -56,6 +56,9 @@ pub struct TftGpio {
     hi: Option<u8>,
     /// ST7789 dialect (multi-byte DCS commands) detected from the stream.
     pub st7789: bool,
+    /// Controller fixed by the board config (`flags: [hx8347]` / `[st7789]`):
+    /// no detection from the stream.
+    pub fixed: bool,
     /// Parameter index since the last command (ST7789).
     narg: usize,
     caset: [u8; 4],
@@ -68,7 +71,7 @@ pub struct TftGpio {
 impl Default for TftGpio {
     fn default() -> Self {
         Self { enabled: false, levels: [0; 16], shift: 0, nbits: 0, cmd: 0, regs: [0; 256],
-               fb: vec![0; RAM_W * RAM_H], x: 0, y: 0, hi: None, st7789: false, narg: 0,
+               fb: vec![0; RAM_W * RAM_H], x: 0, y: 0, hi: None, st7789: false, fixed: false, narg: 0,
                caset: [0, 0, 0, (RAM_W - 1) as u8], raset: [0, 0, ((RAM_H - 1) >> 8) as u8, (RAM_H - 1) as u8], madctl: 0, pixel_bytes: 0 }
     }
 }
@@ -101,7 +104,7 @@ impl TftGpio {
             self.cmd = x;
             self.narg = 0;
             // Commands an HX8347 never receives: the panel speaks MIPI DCS (ST7789).
-            if matches!(x, ST_CASET | ST_RASET | ST_RAMWR | 0x3A | 0xB2) { self.st7789 = true; }
+            if !self.fixed && matches!(x, ST_CASET | ST_RASET | ST_RAMWR | 0x3A | 0xB2) { self.st7789 = true; }
             let mem = if self.st7789 { ST_RAMWR } else { MEM_WRITE };
             if x == mem { let (xs, _, ys, _) = self.window(); self.x = xs; self.y = ys; self.hi = None; }
             if trace { eprintln!("[TFT] reg {:02x}", x); }

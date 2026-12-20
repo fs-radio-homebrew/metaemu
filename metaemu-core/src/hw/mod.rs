@@ -1158,7 +1158,14 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
         DevKind::TftPanel => {
             let spi = ctx.spi1(0x0200_1000);
             let tft = spi.lock().unwrap().tft.clone();
-            tft.lock().unwrap().enabled = true;
+            {
+                // `flags: [hx8347]` / `[st7789]` fix the controller; without a
+                // flag the dialect is detected from the command stream.
+                let mut t = tft.lock().unwrap();
+                t.enabled = true;
+                if d.has("st7789") { t.st7789 = true; t.fixed = true; }
+                if d.has("hx8347") { t.st7789 = false; t.fixed = true; }
+            }
             Arc::new(Mutex::new(crate::peripherals::tft_gpio::TftPanel(tft)))
         }
         DevKind::DisplayCtrl => Arc::new(Mutex::new(DisplayController::new(base))),

@@ -4,17 +4,18 @@ soc:
   model: fs1230
   module: fs2026-5-WEB
 devices:
-# Front panel: 320x240 RGB565 colour TFT on bit-banged GPIO SPI (SCK bank1
+# Front panel: 320x240 RGB565 colour TFT (HX8347) on bit-banged GPIO SPI (SCK bank1
 # pin3, MOSI bank1 pin4, D/C bank8 pin10), not on the LCDC: 0x04000000 only
-# sees cache operations. Register 0x91 receives the pixels (big-endian).
+# sees cache operations. Register 0x22 receives the pixels (big-endian).
 - kind: tft_panel
   base: 0x03FFD000
   name: tft_panel
+  flags: [hx8347]
 - kind: adc
   base: '0x02047000'
   name: adc
 declared:
-- 320x240 RGB565 colour TFT on bit-banged GPIO SPI
+- 320x240 RGB565 colour TFT (HX8347) on bit-banged GPIO SPI
 - S/PDIF transmitter at 0x02050000 (shares the window with the GPIO chip-select banks)
 - DAB/DAB+ and FM/RDS tuner front-end (FSB)
 - Bluetooth A2DP stack
