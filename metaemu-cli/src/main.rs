@@ -836,6 +836,9 @@ fn run_flash_rom(
     panel_script.sort_by_key(|(i, _)| *i);
     use std::collections::VecDeque;
     let mut panel_script: VecDeque<(u64, Vec<String>)> = panel_script.into();
+    let mut pbm_at: VecDeque<u64> = std::env::var("METAEMU_PANEL_PBM_AT").ok()
+        .map(|v| { let mut a: Vec<u64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect(); a.sort(); a.into() })
+        .unwrap_or_default();
 
     let mut executed = 0u64;
     let ic0 = cpu.instruction_count;
@@ -848,6 +851,7 @@ Reached max instructions ({})", max_instr);
             break;
         }
 
+        if !pbm_at.is_empty() { dump_panel_at(&cpu, &mut pbm_at); }
                 // Fire panel events at the correct CPU instruction count
         let ic = cpu.instruction_count;
         while let Some(&(fire_at, _)) = panel_script.front() {
@@ -1133,6 +1137,24 @@ fn dump_mem_env(cpu: &MetaCpu) {
 /// display without the SDL UI.
 fn dump_panel_pbm(cpu: &metaemu_core::cpu::MetaCpu) {
     let Some(path) = std::env::var_os("METAEMU_PANEL_PBM") else { return };
+    dump_panel_to(cpu, std::path::Path::new(&path));
+}
+
+/// METAEMU_PANEL_PBM_AT=insn[,insn...] (with METAEMU_PANEL_PBM=<file>): also
+/// dump the panel at those instruction counts, to <file>.<insn>.
+fn dump_panel_at(cpu: &metaemu_core::cpu::MetaCpu, next: &mut std::collections::VecDeque<u64>) {
+    while let Some(&at) = next.front() {
+        if cpu.instruction_count < at { break; }
+        next.pop_front();
+        if let Some(base) = std::env::var_os("METAEMU_PANEL_PBM") {
+            let mut p = std::path::PathBuf::from(base).into_os_string();
+            p.push(format!(".{}", at));
+            dump_panel_to(cpu, std::path::Path::new(&p));
+        }
+    }
+}
+
+fn dump_panel_to(cpu: &metaemu_core::cpu::MetaCpu, path: &std::path::Path) {
     // Colour TFT mirror: written as a binary PPM (P6) instead.
     use metaemu_core::peripherals::tft_gpio::{TFT_PANEL_BASE, TFT_W, TFT_H};
     if let Some(p) = cpu.memory.get_peripheral(TFT_PANEL_BASE) {

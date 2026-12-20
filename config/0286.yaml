@@ -78,18 +78,18 @@ declared:
 
 # --- front-panel ladder table (firmware 0286_V2.11.12.EX65933-1A22, file 0x273F10) ---
 # thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
-#   bit  0  ladder:1:0   code 0x34  ?
+#   bit  0  ladder:1:0   code 0x34  Stop (da verificare; in CD invia cmd 03 [0c 02])
 #   bit  1  ladder:1:1   code 0x01  Select
-#   bit  2  ladder:1:2   code 0x02  ?
+#   bit  2  ladder:1:2   code 0x02  Info (per esclusione; nessun effetto in CD senza disco)
 #   bit  3  ladder:1:3   code 0x26  Preset (0286)
 #   bit  4  ladder:1:4   code 0x00  Menu
-#   bit  5  ladder:1:5   code 0x12  Mode (0286)
+#   bit  5  ladder:1:5   code 0x12  Bluetooth (verificato: apre la sorgente Bluetooth)
 #   bit  6  ladder:1:6   code 0x0D  Alarm
 #   bit  7  ladder:1:7   code 0x10  Standby
-#   bit  9  ladder:2:0   code 0x3C  ?
-#   bit 10  ladder:2:1   code 0x2B  Play/Pause (da verificare, poteva essere Stop)
-#   bit 11  ladder:2:2   code 0x29  ?
-#   bit 12  ladder:2:3   code 0x2A  ?
+#   bit  9  ladder:2:0   code 0x3C  Mode (verificato: Back dal wizard + Mode porta in CD)
+#   bit 10  ladder:2:1   code 0x2B  Play/Pause (da verificare, poteva essere Stop; in CD invia cmd 03 [0c 01])
+#   bit 11  ladder:2:2   code 0x29  Prev (in CD invia cmd 03 [0c 43])
+#   bit 12  ladder:2:3   code 0x2A  Next (in CD invia cmd 03 [0c 44])
 #   bit 13  ladder:2:4   code 0x03  Back
 #   bit 14  ladder:2:5   code 0x16  Sleep
 #   bit 15  ladder:2:6   code 0x0B  Mute
@@ -113,6 +113,7 @@ skin:
     - button_id: Info
       keycode: 'i'
       shape: { x: 310, y: 284, w: 90, h: 20 }
+      panel: "ladder:1:2"   # da verificare: per esclusione
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 549, cy: 372, r: 22 }
@@ -132,22 +133,27 @@ skin:
     - button_id: eject
       keycode: 'f10'
       shape: { cx: 694, cy: 252, r: 12 }
+      # nessun bit ladder libero: probabilmente collegato al MCU del CD (UART0), non al pannello
     - button_id: prev
       keycode: 'f6'
       shape: { x: 400, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:2"
     - button_id: next
       keycode: 'f7'
       shape: { x: 490, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:3"
     - button_id: pause
       keycode: 'f8'
       shape: { x: 580, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:1"   # da verificare (play/pausa o stop)
     - button_id: stop
       shape: { x: 670, y: 284, w: 90, h: 20 }
       # keycode f9 rimosso (era mappato a stop); ladder:2:1 testabile con tasto 'x'
+      panel: "ladder:1:0"   # da verificare (stop o play/pausa)
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
-      panel: "ladder:1:5"
+      panel: "ladder:2:0"   # ladder:1:5 era il tasto Bluetooth
   rotary_buttons:
     - label: standby-volume
       cx: 133
