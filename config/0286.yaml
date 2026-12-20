@@ -83,10 +83,10 @@ declared:
 #   bit  2  ladder:1:2   code 0x02  Standby
 #   bit  3  ladder:1:3   code 0x26  Preset (0286)
 #   bit  4  ladder:1:4   code 0x00  Menu
-#   bit  5  ladder:1:5   code 0x12  ?
+#   bit  5  ladder:1:5   code 0x12  Mode (0286)
 #   bit  6  ladder:1:6   code 0x0D  Alarm
 #   bit  7  ladder:1:7   code 0x10  ?
-#   bit  9  ladder:2:0   code 0x3C  Mode (0286)
+#   bit  9  ladder:2:0   code 0x3C  ?
 #   bit 10  ladder:2:1   code 0x2B  Stop (da verificare)
 #   bit 11  ladder:2:2   code 0x29  ?
 #   bit 12  ladder:2:3   code 0x2A  ?
@@ -148,9 +148,7 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
-      panel: "ladder:2:0"
-      #same function!?
-      #panel: ladder:1:5
+      panel: "ladder:1:5"
   rotary_buttons:
     - label: standby-volume
       cx: 133
