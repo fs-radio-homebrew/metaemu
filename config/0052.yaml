@@ -32,7 +32,7 @@ soc:
 devices:
   # --- front panel: SSD1305 128x64 OLED on I2C (SCB2, 0x7A) ---------------
   # `lcd_panel` mirrors the panel controller for the UI and the CLI trace.
-  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel, flags: [ssd1305] }
   - { kind: scb,         base: 0x02043700, slaves: [ { addr: 0x7A, dev: ssd1305 } ] }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders
 

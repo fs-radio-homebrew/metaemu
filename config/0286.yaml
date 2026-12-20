@@ -51,7 +51,7 @@ devices:
   # (fd 12 ae d5 a0 a8 3f d3 00 40 d8 04 20 02 a0 c0 da 12 81 ff d9 82
   # db 34 a4 a6 af) and the frame writes. `lcd_panel` mirrors the controller
   # RAM so both the UI and the CLI can read the framebuffer back.
-  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel, flags: [ssd1309] }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders + FS1230 audio clock/PLL
   # UART0 (class-12) used for the CD mechanism MCU is the die component from
   # fs1230.yaml (Fpmcu model, word-stride 16550); 0286 speaks its CD-MCU

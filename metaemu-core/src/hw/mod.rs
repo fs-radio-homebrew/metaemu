@@ -1153,6 +1153,13 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
         DevKind::LcdPanel => {
             let spi = ctx.spi1(0x0200_1000);
             let lcd = spi.lock().unwrap().lcd.clone();
+            {
+                // `flags: [st7565]` fixes the ST7565 command set; an SSD130x /
+                // SH1106 flag fixes the SSD one. Without a flag it is detected.
+                let mut l = lcd.lock().unwrap();
+                if d.has("st7565") { l.ssd = false; l.fixed = true; }
+                if ["ssd1309", "ssd1305", "ssd1306", "sh1106", "ssd1322"].iter().any(|f| d.has(f)) { l.ssd = true; l.fixed = true; }
+            }
             Arc::new(Mutex::new(st7565::LcdPanel(lcd)))
         }
         DevKind::TftPanel => {

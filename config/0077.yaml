@@ -10,6 +10,7 @@ devices:
 - kind: lcd_panel
   base: 0x03FFE000
   name: lcd_panel
+  flags: [st7565]
 - kind: adc
   base: '0x02047000'
   name: adc

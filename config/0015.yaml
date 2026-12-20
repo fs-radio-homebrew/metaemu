@@ -25,7 +25,7 @@ devices:
   # accesses to 0x02040000..0x02041FFF in 400M instructions). V2.6.17 sends
   # an ST7565-style init (a2 a0 c8 25 81 1b f8 00 2f af a4 40) and draws the
   # Pinell splash + "STARTING" bar. `lcd_panel` mirrors the controller RAM.
-  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel, flags: [st7565] }
   - { kind: adc,         base: 0x02047000, name: adc }
 
 declared:

@@ -35,6 +35,9 @@ pub struct St7565 {
     pub frames: u64,
     /// SSD1309 command dialect detected.
     pub ssd: bool,
+    /// Controller fixed by the board config (`flags: [st7565]`, `[ssd1309]`, ...):
+    /// no detection from the command stream.
+    pub fixed: bool,
     /// SSD1309: pending command and its remaining argument bytes.
     ssd_cmd: u8,
     ssd_args: u8,
@@ -51,7 +54,7 @@ pub struct St7565 {
 
 impl Default for St7565 {
     fn default() -> Self {
-        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0, ssd: false, ssd_cmd: 0, ssd_args: 0, ssd_arg0: 0, addr_mode: 2, col_range: (0, LCD_W - 1), page_range: (0, LCD_PAGES - 1), col_offset: 0 }
+        Self { fb: vec![0; LCD_W * LCD_PAGES], page: 0, col: 0, on: false, inverted: false, all_on: false, start_line: 0, expect_arg: false, frames: 0, ssd: false, fixed: false, ssd_cmd: 0, ssd_args: 0, ssd_arg0: 0, addr_mode: 2, col_range: (0, LCD_W - 1), page_range: (0, LCD_PAGES - 1), col_offset: 0 }
     }
 }
 
@@ -60,7 +63,7 @@ impl St7565 {
         if crate::env_flag!("METAEMU_TRACE_LCD") { eprintln!("[LCD] cmd {:02x}", c); }
         if self.expect_arg { self.expect_arg = false; return; }
         if self.ssd_args > 0 { self.ssd_arg(c); return; }
-        if !self.ssd && matches!(c, 0xFD | 0xD5 | 0xA8 | 0xD3 | 0xDA | 0xD9 | 0xDB | 0x8D) { self.ssd = true; }
+        if !self.ssd && !self.fixed && matches!(c, 0xFD | 0xD5 | 0xA8 | 0xD3 | 0xDA | 0xD9 | 0xDB | 0x8D) { self.ssd = true; }
         if self.ssd {
             // Commands with arguments (SSD1309 datasheet).
             // SSD1305 adds 0x91 (look-up table, 4 args), 0x82 (colour-bank

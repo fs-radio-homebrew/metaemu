@@ -7,6 +7,7 @@ devices:
 - kind: lcd_panel
   base: '0x03FFE000'
   name: lcd_panel
+  flags: [ssd1309]
 - kind: adc
   base: '0x02047000'
   name: adc

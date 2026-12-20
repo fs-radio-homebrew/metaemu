@@ -7,6 +7,7 @@ devices:
 - kind: lcd_panel
   base: '0x03FFE000'
   name: lcd_panel
+  flags: [ssd1305]
 - kind: scb
   base: '0x02043700'
   slaves:

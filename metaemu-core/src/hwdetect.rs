@@ -180,6 +180,18 @@ pub fn init_tables(core: &[u8]) -> Vec<(usize, Vec<u8>)> {
     out
 }
 
+/// Config flag naming the panel controller recognised by `classify_init`
+/// (`lcd_panel`: st7565 / ssd1309 / ssd1305 / ssd1306 / sh1106 / ssd1322).
+pub fn controller_flag(c: &str) -> Option<&'static str> {
+    Some(if c.starts_with("ST7565") { "st7565" }
+        else if c.starts_with("SSD1309") { "ssd1309" }
+        else if c.starts_with("SSD1305") { "ssd1305" }
+        else if c.starts_with("SSD1306") { "ssd1306" }
+        else if c.starts_with("SH1106") { "sh1106" }
+        else if c.starts_with("SSD1322") { "ssd1322" }
+        else { return None })
+}
+
 /// Panel controller recognised in the core: a stack-built init sequence
 /// first (it is the one the driver really sends), else a rodata init table.
 pub fn controller(core: &[u8]) -> Option<String> {

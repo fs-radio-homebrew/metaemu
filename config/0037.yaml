@@ -37,7 +37,7 @@ panel:
 
 devices:
   # --- front panel: bit-bang/SPI LCD --------------------------------------
-  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel }
+  - { kind: lcd_panel,   base: 0x03FFE000, name: lcd_panel, flags: [st7565] }
   - { kind: adc,         base: 0x02047000, name: adc }   # key ladders (ch1/ch2)
 
   # --- amendments of die devices (I2C devices on this board) --------------
