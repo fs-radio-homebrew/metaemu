@@ -257,7 +257,7 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 
 ## UI / skin (script build, SDL)
 
-- [ ] Interfaccia SDL che ricalca la radio.
+- [x] Interfaccia SDL che ricalca la radio (`metaemu-ui/` con SDL3: OLED 128x64, TFT, skin, pulsanti, encoder, debug panel).
 - [ ] Flag CLI + auto-detection modello radio → skin + rendering periferiche.
 - [ ] Auto-detect modello per applicare `<nnnn>.json` skin.
 - [ ] Usare screenshot + manuale 0037 in `doc/roberts_istream2/` per la prima UI.
