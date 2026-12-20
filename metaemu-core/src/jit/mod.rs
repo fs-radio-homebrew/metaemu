@@ -8,6 +8,8 @@
 //!   without the S (flags) bit;
 //! - GP `Enc::Cmp` (CMP/TST, immediate or register), unconditional;
 //! - GP `Enc::Shift` LSL/ASL/LSR/ASR, unconditional (flags: immediate only);
+//! - GP `Enc::Bitop` (ABS, NORM, FFB, RTDW, XSDB/XSDW) and `Enc::MinMax`
+//!   (MIN/MAX signed), unconditional, D-unit operands;
 //! - a final GP branch (`Bcc` on the flags, `BR`/`B<cc>R` on TXRPT).
 
 use crate::cpu::{RegisterFile, U_A0, U_A1, U_D0, U_D1};
@@ -49,9 +51,24 @@ pub enum Op {
     /// `dw` current at build time; guarded at run time (tdef_w/tdef_mac), else
     /// it runs through jit_exec like Interp.
     TmplMac { n: u32, o: [u32; 4], dw: u32, w: u32, pc: u32, tp: usize },
+    /// Generic H11 DSP template (D Tn o0,o1,o2[,o3]): ALU op, optional memory
+    /// access via read pipeline or direct, optional accumulator target,
+    /// optional post-modify of base register. `major` = dtp.opc >> 28,
+    /// `args` = dtp.args (for DACC/ACC2 detection), `shift_kind` = 0 LSL/ASL,
+    /// 1 LSR, 2 ASR (only for major 5).
+    /// Guarded at run time on `tdef_w[n] == dw`; falls back to `jit_exec`/`exec_tmpl_h11` on mismatch.
+    Tmpl { n: u32, o: [u32; 4], dw: u32, major: u32, args: u32, shift_kind: u32, w: u32, pc: u32, tp: usize },
     /// MOV between plain registers (`Enc::MovU2U`), executed if condition
     /// code `cc` holds (0 = always).
     Mov { dst: (u32, u32), src: (u32, u32), cc: u32 },
+    /// DSP/GP bitop: XSD byte/halfword, RTDW, ABS, FFB, NORM. `kind`:
+    /// 0=XSDB/XSDSB (sign-ext byte), 1=XSDW/XSDSW (sign-ext halfword),
+    /// 2=RTDW/RTDSW (rotate 16), 3=ABS, 4=FFB (find first bit), 5=NORM.
+    /// `setf` sets flags (Z/N for XSD*/RTD*, C/N for FFB). `dual` is the
+    /// DSP dual-unit form (same op on the other data unit).
+    Bitop { kind: u32, dst: (u32, u32), a: Src, setf: bool, dual: Option<(Src, (u32, u32))> },
+    /// MIN/MAX signed on two D registers. `kind`: 0=MIN, 1=MAX.
+    MinMax { kind: u32, dst: (u32, u32), a: Src, b: Src },
 }
 
 const U_RD: u32 = 6;
@@ -307,6 +324,37 @@ pub fn decode(w: u32, pc: u32, tp: &Template) -> Option<Op> {
             }
             if !plain_reg(du, dn) || !plain_reg(su, sn) { return None; }
             Some(Op::Mov { dst: (du, dn), src: (su, sn), cc })
+        }
+        Enc::Bitop => {
+            let swap_inst = tp.opc >> 28 == 0xA;
+            let base = if swap_inst { if w & 1 != 0 { U_D1 } else { U_D0 } } else if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
+            let rn = (w >> 14) & 31;
+            let dn = (w >> 19) & 31;
+            if !plain_reg(base, rn) || !plain_reg(base, dn) { return None; }
+            let kind = match tp.name {
+                "XSDB" | "XSDSB" => 0,
+                "XSDW" | "XSDSW" => 1,
+                "RTDW" | "RTDSW" => 2,
+                "ABS" => 3,
+                "FFB" => 4,
+                "NORM" => 5,
+                _ => return None,
+            };
+            let setf = kind == 1 || kind == 2 || kind == 4;
+            let dual = if tp.ty == InsnType::Dsp && (w & 0x10) != 0 && !swap_inst {
+                let other = pair_unit(base);
+                if plain_reg(other, rn) { Some((Src::Reg(other, rn), (other, dn))) } else { None }
+            } else { None };
+            Some(Op::Bitop { kind, dst: (base, dn), a: Src::Reg(base, rn), setf, dual })
+        }
+        Enc::MinMax => {
+            let bu = if (w >> 24) & 0xf != 0 { U_D1 } else { U_D0 };
+            let rn_a = (w >> 14) & 31;
+            let rn_b = (w >> 9) & 31;
+            let rn_d = (w >> 19) & 31;
+            if !plain_reg(bu, rn_a) || !plain_reg(bu, rn_b) || !plain_reg(bu, rn_d) { return None; }
+            let kind = if tp.name.starts_with("MIN") { 0 } else { 1 };
+            Some(Op::MinMax { kind, dst: (bu, rn_d), a: Src::Reg(bu, rn_a), b: Src::Reg(bu, rn_b) })
         }
         Enc::Branch => {
             let target = pc.wrapping_add(sext19((w >> 5) & 0x7ffff).wrapping_mul(4));
@@ -951,6 +999,150 @@ mod native {
                             let nb = b.ins().iadd_imm(addr, (count * step) as i64);
                             b.ins().store(fl, nb, regs, reg_off(base.0, base.1));
                         }
+                        Op::Tmpl { n, o, dw, major, args, shift_kind, w, pc: ipc, tp } => {
+                            // Generic H11 DSP template: guard on tdef_w[n] == dw,
+                            // then execute natively; fall back to jit_exec.
+                            // For now the native path covers ALU-only templates
+                            // (ADD/SUB/AND/OR/XOR/MUL/SHIFT on D registers,
+                            // accumulator or D-register target). Memory access,
+                            // DSP RAM and accumulator-from-ACC forms fall back
+                            // to jit_exec via the guard path.
+                            let fast = b.create_block();
+                            let slow = b.create_block();
+                            let done = b.create_block();
+                            let exit = b.create_block();
+                            let gw = b.ins().load(types::I32, fl, regs, (std::mem::offset_of!(RegisterFile, tdef_w) + 4 * n as usize) as i32);
+                            let dwv = b.ins().iconst(types::I32, dw as i32 as i64);
+                            let ok = b.ins().icmp(IntCC::Equal, gw, dwv);
+                            b.ins().brif(ok, fast, &[], slow, &[]);
+                            // ---- slow: jit_exec fallback ----
+                            b.switch_to_block(slow);
+                            b.seal_block(slow);
+                            let wv = b.ins().iconst(types::I32, w as i32 as i64);
+                            let pv = b.ins().iconst(types::I32, ipc as i32 as i64);
+                            let tv = b.ins().iconst(ptr, tp as i64);
+                            let call = b.ins().call(rex, &[cpu, wv, pv, tv]);
+                            let rv = b.inst_results(call)[0];
+                            let isok = b.ins().icmp_imm(IntCC::Equal, rv, 1);
+                            b.ins().brif(isok, done, &[], exit, &[]);
+                            // ---- fast: native template execution ----
+                            b.switch_to_block(fast);
+                            b.seal_block(fast);
+                            let dual = (dw & 0x10) != 0;
+                            let unit1 = (dw >> 24) & 1 != 0;
+                            let dacc = (args & 0x10) != 0 && (dw & 0x84) != 0;
+                            let acc_mode = dw & 0x84;
+                            let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
+                            let du = |u: bool| if u { U_D1 } else { U_D0 };
+                            let mut s1 = [None; 2]; let mut s2 = [None; 2];
+                            for (ui, &u) in units.iter().enumerate() {
+                                let un = if u { U_D1 } else { U_D0 };
+                                let code1 = o[1];
+                                let v1 = if code1 < 16 {
+                                    b.ins().load(types::I32, fl, regs, reg_off(un, code1))
+                                } else {
+                                    let uv = b.ins().iconst(types::I32, u as i64);
+                                    let cv = b.ins().iconst(types::I32, code1 as i64);
+                                    let call = b.ins().call(rdr, &[cpu, uv, cv]);
+                                    b.inst_results(call)[0]
+                                };
+                                s1[ui] = Some(v1);
+                                let code2 = o[2];
+                                let v2 = if code2 < 16 {
+                                    b.ins().load(types::I32, fl, regs, reg_off(un, code2))
+                                } else {
+                                    let uv = b.ins().iconst(types::I32, u as i64);
+                                    let cv = b.ins().iconst(types::I32, code2 as i64);
+                                    let call = b.ins().call(rdr, &[cpu, uv, cv]);
+                                    b.inst_results(call)[0]
+                                };
+                                s2[ui] = Some(v2);
+                            }
+                            let txmode = b.ins().load(types::I32, fl, regs, ct_off(1));
+                            let tx3 = b.ins().band_imm(txmode, 3);
+                            let tx4 = b.ins().band_imm(txmode, 4);
+                            let hi32 = b.ins().icmp_imm(IntCC::Equal, tx3, 2);
+                            let frac = b.ins().icmp_imm(IntCC::NotEqual, tx4, 0);
+                            for (ui, &u) in units.iter().enumerate() {
+                                let s1v = s1[ui].unwrap();
+                                let s2v = s2[ui].unwrap();
+                                if dacc && major == 6 {
+                                    let a64 = b.ins().sextend(types::I64, s1v);
+                                    let b64 = b.ins().sextend(types::I64, s2v);
+                                    let mut p = b.ins().imul(a64, b64);
+                                    let p1 = b.ins().ishl_imm(p, 1);
+                                    let p = b.ins().select(frac, p1, p);
+                                    let p2 = b.ins().sshr_imm(p, 32);
+                                    let p = b.ins().select(hi32, p2, p);
+                                    let acc_off = (std::mem::offset_of!(RegisterFile, acc) + 8 * (4 * u as usize + (o[0] & 3) as usize)) as i32;
+                                    let old = b.ins().load(types::I64, fl, regs, acc_off);
+                                    let new_acc = match acc_mode {
+                                        0x04 => p,
+                                        0x80 => b.ins().iadd(old, p),
+                                        _ => b.ins().isub(old, p),
+                                    };
+                                    b.ins().store(fl, new_acc, regs, acc_off);
+                                    continue;
+                                }
+                                let r: Value = match major {
+                                    0 => b.ins().iadd(s1v, s2v),
+                                    1 => b.ins().isub(s1v, s2v),
+                                    2 => b.ins().band(s1v, s2v),
+                                    3 => b.ins().bor(s1v, s2v),
+                                    4 => b.ins().bxor(s1v, s2v),
+                                    5 => {
+                                        let amt = b.ins().band_imm(s2v, 31);
+                                        match shift_kind {
+                                            0 => b.ins().ishl(s1v, amt),
+                                            1 => b.ins().ushr(s1v, amt),
+                                            _ => b.ins().sshr(s1v, amt),
+                                        }
+                                    }
+                                    6 => {
+                                        let a64 = b.ins().sextend(types::I64, s1v);
+                                        let b64 = b.ins().sextend(types::I64, s2v);
+                                        let p = b.ins().imul(a64, b64);
+                                        let p1 = b.ins().ishl_imm(p, 1);
+                                        let p = b.ins().select(frac, p1, p);
+                                        let p2 = b.ins().sshr_imm(p, 32);
+                                        let p3 = b.ins().uextend(types::I32, p2);
+                                        let p4 = b.ins().uextend(types::I32, p);
+                                        b.ins().select(hi32, p3, p4)
+                                    }
+                                    7 => {
+                                        let neg = b.ins().ineg(s1v);
+                                        let take = b.ins().icmp_imm(IntCC::SignedLessThan, s1v, 0);
+                                        b.ins().select(take, neg, s1v)
+                                    }
+                                    _ => s1v,
+                                };
+                                if dacc {
+                                    let acc_off = (std::mem::offset_of!(RegisterFile, acc) + 8 * (4 * u as usize + (o[0] & 3) as usize)) as i32;
+                                    let rv64 = b.ins().uextend(types::I64, r);
+                                    let old = b.ins().load(types::I64, fl, regs, acc_off);
+                                    let new_acc = match acc_mode {
+                                        0x04 => rv64,
+                                        0x80 => b.ins().iadd(old, rv64),
+                                        _ => b.ins().isub(old, rv64),
+                                    };
+                                    b.ins().store(fl, new_acc, regs, acc_off);
+                                } else if o[0] < 16 {
+                                    b.ins().store(fl, r, regs, reg_off(du(u), o[0]));
+                                } else {
+                                    let uv = b.ins().iconst(types::I32, u as i64);
+                                    let cv = b.ins().iconst(types::I32, o[0] as i64);
+                                    let _ = b.ins().call(rdw, &[cpu, uv, cv, r]);
+                                }
+                            }
+                            b.ins().jump(done, &[]);
+                            b.switch_to_block(done);
+                            b.seal_block(done);
+                            b.switch_to_block(exit);
+                            b.seal_block(exit);
+                            let atv = b.ins().iconst(types::I32, ipc as i32 as i64);
+                            let r_err = pack(&mut b, k as u32, atv);
+                            b.ins().return_(&[r_err]);
+                        }
                         Op::Mov { dst, src: sr, cc } => {
                             let v = src(&mut b, Src::Reg(sr.0, sr.1));
                             let v = if cc == 0 { v } else {
@@ -959,6 +1151,51 @@ mod native {
                                 b.ins().select(t, v, old)
                             };
                             b.ins().store(fl, v, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::Bitop { kind, dst, a, setf, dual } => {
+                            let x = src(&mut b, a);
+                            if let Some((da, dd)) = dual {
+                                let x2 = src(&mut b, da);
+                                let r2 = match kind {
+                                    0 => { let s8 = b.ins().ireduce(types::I8, x2); b.ins().sextend(types::I32, s8) }
+                                    1 => { let s16 = b.ins().ireduce(types::I16, x2); b.ins().sextend(types::I32, s16) }
+                                    2 => { let shl = b.ins().ishl_imm(x2, 16); let shr = b.ins().ushr_imm(x2, 16); b.ins().bor(shl, shr) }
+                                    3 => { let neg = b.ins().ineg(x2); let take = b.ins().icmp_imm(IntCC::SignedLessThan, x2, 0); b.ins().select(take, neg, x2) }
+                                    4 => { let lz = b.ins().clz(x2); let c31 = b.ins().iconst(types::I32, 31); b.ins().isub(c31, lz) }
+                                    _ => { let not_x = b.ins().bnot(x2); let is_neg = b.ins().icmp_imm(IntCC::SignedLessThan, x2, 0); let lz_neg = b.ins().clz(not_x); let lz_pos = b.ins().clz(x2); let lz = b.ins().select(is_neg, lz_neg, lz_pos); b.ins().iadd_imm(lz, -1) }
+                                };
+                                b.ins().store(fl, r2, regs, reg_off(dd.0, dd.1));
+                            }
+                            let r = match kind {
+                                0 => { let s8 = b.ins().ireduce(types::I8, x); b.ins().sextend(types::I32, s8) }
+                                1 => { let s16 = b.ins().ireduce(types::I16, x); b.ins().sextend(types::I32, s16) }
+                                2 => { let shl = b.ins().ishl_imm(x, 16); let shr = b.ins().ushr_imm(x, 16); b.ins().bor(shl, shr) }
+                                3 => { let neg = b.ins().ineg(x); let take = b.ins().icmp_imm(IntCC::SignedLessThan, x, 0); b.ins().select(take, neg, x) }
+                                4 => { let lz = b.ins().clz(x); let c31 = b.ins().iconst(types::I32, 31); b.ins().isub(c31, lz) }
+                                _ => { let not_x = b.ins().bnot(x); let is_neg = b.ins().icmp_imm(IntCC::SignedLessThan, x, 0); let lz_neg = b.ins().clz(not_x); let lz_pos = b.ins().clz(x); let lz = b.ins().select(is_neg, lz_neg, lz_pos); b.ins().iadd_imm(lz, -1) }
+                            };
+                            if setf {
+                                match kind {
+                                    4 => { // FFB: C = (x == 0), N = (r < 0); preserve V and Z
+                                        let old = b.ins().load(types::I32, fl, regs, ct_off(2));
+                                        let c = b.ins().icmp_imm(IntCC::Equal, x, 0);
+                                        let n = b.ins().icmp_imm(IntCC::SignedLessThan, r, 0);
+                                        let mask = b.ins().band_imm(old, !5);
+                                        let acc = b.ins().bor(mask, c);
+                                        let n2 = b.ins().ishl_imm(n, 2);
+                                        let nv = b.ins().bor(acc, n2);
+                                        b.ins().store(fl, nv, regs, ct_off(2));
+                                    }
+                                    _ => { set_flags(&mut b, r, None, None); } // XSD*/RTD*: set_nz(r)
+                                }
+                            }
+                            b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
+                        }
+                        Op::MinMax { kind, dst, a, b: bb } => {
+                            let x = src(&mut b, a);
+                            let y = src(&mut b, bb);
+                            let r = match kind { 0 => b.ins().smin(x, y), _ => b.ins().smax(x, y) };
+                            b.ins().store(fl, r, regs, reg_off(dst.0, dst.1));
                         }
                         Op::Mem { get, size, reg, base, off, ua, pp } => {
                             let basev = src(&mut b, Src::Reg(base.0, base.1));

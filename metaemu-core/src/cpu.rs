@@ -1686,24 +1686,45 @@ impl MetaCpu {
                 let r = &self.threads[self.active_thread as usize].regs;
                 (r.ct[5] != 0 && a == r.ct[6]) || (r.ct[8] != 0 && a == r.ct[9])
             };
-            let op = match crate::jit::decode(w, a, tp) {
-                Some(op) => op,
-                None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
-                    && tp.enc == Enc::Dtemplate && tmpl_h11() && (w >> 24) & 0xf != 3 && !crate::env_flag!("METAEMU_JIT_NO_TMAC")
-                    && self.active_regs_ref().tdef_mac[((tp.opc & 0xf) as usize)] => {
+            let op = if tp.enc == Enc::Dtemplate && tmpl_h11() {
+                let n = (tp.opc & 0xf) as usize;
+                let o = [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31];
+                let tdef = self.active_regs_ref().tdef[n];
+                if let Some((dw, dtp)) = tdef {
+                    let major = dtp.opc >> 28;
+                    let args = dtp.args;
+                    let shift_kind = if major == 5 {
+                        if dtp.name.starts_with("LSL") || dtp.name.starts_with("ASL") { 0 }
+                        else if dtp.name.starts_with("LSR") { 1 }
+                        else { 2 } // ASR
+                    } else { 0 };
+                    if !crate::env_flag!("METAEMU_JIT_NO_TMAC")
+                        && self.active_regs_ref().tdef_mac[n] && (w >> 24) & 0xf != 3
+                    {
+                        // MAC fast path.
+                        crate::jit::Op::TmplMac { n: n as u32, o, dw, w, pc: a, tp: tp as *const Template as usize }
+                    } else {
+                        // Generic template.
+                        crate::jit::Op::Tmpl { n: n as u32, o, dw, major, args, shift_kind, w, pc: a, tp: tp as *const Template as usize }
+                    }
+                } else {
+                    // No definition yet: interpret.
+                    crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize }
+                }
+            } else {
+                match crate::jit::decode(w, a, tp) {
+                    Some(op) => op,
+                    None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
+                        && tp.enc == Enc::Dtemplate && tmpl_h11() && (w >> 24) & 0xf != 3 && !crate::env_flag!("METAEMU_JIT_NO_TMAC")
+                        && self.active_regs_ref().tdef_mac[((tp.opc & 0xf) as usize)] => {
                         let n = (tp.opc & 0xf) as u32;
                         let dw = self.active_regs_ref().tdef_w[n as usize];
                         crate::jit::Op::TmplMac { n, o: [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31], dw, w, pc: a, tp: tp as *const Template as usize }
                     }
-                None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
-                    && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
-                // Control-register moves/swaps (TXMASKI critical sections, TR/CT
-                // reads): executed through jit_exec as the LAST op of the trace,
-                // so anything they change (masks, triggers) is seen by the next
-                // prologue exactly as after an interpreted instruction.
-                None if !crate::env_flag!("METAEMU_JIT_NO_TAILEXEC") && k > 0
-                    && (tp.enc == Enc::Swap && ((w >> 10) & 0xf == 7 || (w >> 5) & 0xf == 7)) && (w >> 10) & 0xf != 5 && (w >> 5) & 0xf != 5 => { tail_exec = true; crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize } }
-                None => break,
+                    None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
+                        && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
+                    None => break,
+                }
             };
             prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
             ops.push(op);
