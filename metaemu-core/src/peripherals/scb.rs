@@ -56,6 +56,10 @@ const ST_DONE: u32 = 0x200;
 /// that the firmware ISR (which feeds the bytes to +0x10) gets an interrupt.
 const ST_TXROOM: u32 = 0x10;
 
+/// Status bit 0x04: RX data waiting in the FIFO (+0x78 level, popped at +0x10;
+/// ISR 0x8003B024, sdk/frontier-silicon/fs1230/scb).
+const ST_RXDATA: u32 = 0x04;
+
 // ========================================================================
 // I2C Slave Device Models
 // ========================================================================
@@ -404,6 +408,10 @@ pub struct Scb {
     armed: bool,
     /// Expected number of TX bytes (register +0x38 holds count - 1).
     pending_count: usize,
+    /// Bytes already clocked in by the current master read.
+    rx_got: usize,
+    /// Register pointer: the last 1-byte write (write-pointer, then read).
+    reg_ptr: u8,
     /// Gain stages of the chips this board declares in its audible path.
     stages: Vec<AudioStage>,
 }
@@ -428,7 +436,7 @@ impl Scb {
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: crate::env_flag!("METAEMU_TRACE_SCB"),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
-               armed: false, pending_count: 0, stages: Vec::new() }
+               armed: false, pending_count: 0, rx_got: 0, reg_ptr: 0, stages: Vec::new() }
     }
 
     /// Port with exactly the slaves the board declares.
@@ -470,7 +478,7 @@ impl Scb {
         Self { base, regs: [0; 0x40], status: 0, rx: VecDeque::new(), irq, irq_num,
                trace: crate::env_flag!("METAEMU_TRACE_SCB"),
                slaves: sl, tx_buffer: Vec::new(), current_slave_addr: 0,
-               armed: false, pending_count: 0, stages }
+               armed: false, pending_count: 0, rx_got: 0, reg_ptr: 0, stages }
     }
 
     /// Attach an I2C OLED (SSD1305 class) at the 8-bit address `addr`, drawing
@@ -530,6 +538,7 @@ impl Scb {
         self.armed = false;
         let addr = self.current_slave_addr;
         let data = std::mem::take(&mut self.tx_buffer);
+        if let Some(&p) = data.first() { self.reg_ptr = p; }
         if !data.is_empty() {
             if self.trace {
                 eprintln!("[SCB@{:#010x}] I2C write to {:#04x} (7-bit): {:02x?}", self.base, addr, data);
@@ -561,6 +570,7 @@ impl Scb {
         self.current_slave_addr = self.slave_addr();
         self.pending_count = (self.regs[0x38 / 4] & 0xFF) as usize + 1;
         self.tx_buffer.clear();
+        self.rx_got = 0;
         // A real SCB asserts "TX FIFO has room" after the start so that the
         // firmware ISR can push the data bytes to +0x10. Without it the driver
         // waits for an interrupt that never comes and the transfer deadlocks.
@@ -571,11 +581,50 @@ impl Scb {
     }
 }
 
+impl Scb {
+    /// Master read: clock `n` bytes in from the addressed slave into the RX
+    /// FIFO and raise RX data (0x04); DONE (0x200) once the programmed count
+    /// (+0x38 + 1) has been received. The driver (ISR TX-room path, 0041
+    /// V2.10.13c, and the polled sdk HAL) writes 0x100 to +0x10 per byte.
+    /// Register-file slaves get the pointer of the last 1-byte write in buf[0].
+    fn master_read(&mut self, n: usize) {
+        let addr = self.current_slave_addr;
+        let mut buf = vec![0u8; n];
+        buf[0] = self.reg_ptr.wrapping_add(self.rx_got as u8);
+        let got = match self.slave_key(addr).and_then(|k| self.slaves.get_mut(&k)) {
+            Some(slave) => slave.read(&mut buf).unwrap_or(0).min(n),
+            None => 0,
+        };
+        if got == 0 && self.slave_key(addr).is_none() {
+            if self.trace { eprintln!("[SCB@{:#010x}] I2C read from {:#04x}: no slave (NACK)", self.base, addr); }
+            self.armed = false;
+            self.status &= !ST_TXROOM;
+            self.status |= 0x40 | ST_DONE;
+            return;
+        }
+        // A slave that returns fewer bytes reads back as 0xFF (released bus).
+        for b in buf.iter_mut().skip(got) { *b = 0xFF; }
+        if self.trace { eprintln!("[SCB@{:#010x}] I2C read from {:#04x} (7-bit): {:02x?}", self.base, addr, buf); }
+        self.rx.extend(buf.iter().copied());
+        self.rx_got += n;
+        self.status &= !ST_TXROOM;
+        self.status |= ST_RXDATA;
+        if self.rx_got >= self.pending_count.max(1) {
+            self.armed = false;
+            self.status |= ST_DONE;
+        }
+    }
+}
+
 impl Peripheral for Scb {
     fn read32(&mut self, addr: u32) -> Result<u32, String> {
         let off = addr - self.base;
         let v = match off {
-            0x10 => self.rx.pop_front().unwrap_or(0) as u32,
+            0x10 => {
+                let v = self.rx.pop_front().unwrap_or(0) as u32;
+                if self.rx.is_empty() { self.status &= !ST_RXDATA; }
+                v
+            }
             0x2C => self.status,
             // bit0 busy, bit1 TX FIFO has room: while a transfer is armed the
             // FIFO accepts bytes, so the ISR keeps feeding +0x10.
@@ -626,6 +675,8 @@ impl Peripheral for Scb {
             }
             // TX data register: the ISR (FUN_8003af28) feeds the buffer bytes here
             // one at a time. Deliver once the expected count has been reached.
+            // 0x100 = clock in one byte of a master read (polled HAL).
+            0x10 if val & 0x100 != 0 && self.armed => self.master_read(1),
             0x10 => {
                 self.tx_buffer.push(val as u8);
                 // The FIFO still has room: the ISR may push the next byte.
