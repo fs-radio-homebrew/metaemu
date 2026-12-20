@@ -361,7 +361,8 @@ impl EmulatorApp {
             }
 
             // Sync from the emulated front-panel LCD (ST7565 on the SPIM bus),
-            // else from the legacy DisplayController (0x02062000).
+            // else from the legacy DisplayController (0x02062000),
+            // else from the Front Panel Serial Engine (0x02040000, e.g. 0015).
             if let Some(fb) = cpu.memory.get_peripheral(metaemu_core::peripherals::st7565::LCD_PANEL_BASE)
                 .and_then(|p| p.lock().unwrap().framebuffer_copy())
             {
@@ -370,6 +371,10 @@ impl EmulatorApp {
                 let mut guard = disp_periph.lock().unwrap();
                 if let Some(fb) = guard.framebuffer() {
                     self.oled_display.framebuffer_mut().copy_from_slice(fb);
+                }
+            } else if let Some(fp_periph) = cpu.memory.get_peripheral(0x0204_0000) {
+                if let Some(fb) = fp_periph.lock().unwrap().framebuffer_copy() {
+                    self.oled_display.framebuffer_mut().copy_from_slice(&fb);
                 }
             }
 
