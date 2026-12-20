@@ -14,8 +14,8 @@
 //! filling the window row by row. The window is 240 columns x 320 rows with
 //! MADCTL = 0x08 (BGR, no row/column exchange): the module is a portrait
 //! panel mounted landscape and the firmware draws rotated, so the picture
-//! shown to the user is the panel RAM rotated 90 degrees clockwise, with red
-//! and blue swapped.
+//! shown to the user is the panel RAM transposed (rows become columns), with
+//! red and blue swapped.
 
 use crate::peripherals::Peripheral;
 use std::sync::{Arc, Mutex};
@@ -109,15 +109,17 @@ impl TftGpio {
         (r(2), r(4), r(6), r(8))
     }
 
-    /// Picture as seen on the radio (TFT_W x TFT_H, RGB565), rotated from the
-    /// panel RAM. MADCTL (0x16) bit 3 = BGR: the glass swaps red and blue.
+    /// Picture as seen on the radio (TFT_W x TFT_H, RGB565), transposed from
+    /// the panel RAM. MADCTL (0x16) bit 3 = BGR: the glass swaps red and blue.
     pub fn picture(&self) -> Vec<u16> {
         let bgr = self.regs[0x16] & 0x08 != 0;
         let mut out = vec![0u16; TFT_W * TFT_H];
         for y in 0..TFT_H {
             for x in 0..TFT_W {
-                // Rotated 90 degrees clockwise (splash upright, its reflection below).
-                let v = self.fb[(RAM_H - 1 - x) * RAM_W + y];
+                // Transposed: picture column x = panel row x, picture row y =
+                // panel column y (checked on the 0041 splash: text reads left to
+                // right, its reflection below).
+                let v = self.fb[x * RAM_W + y];
                 out[y * TFT_W + x] = if bgr { (v & 0x07E0) | (v >> 11) | (v << 11) } else { v };
             }
         }
