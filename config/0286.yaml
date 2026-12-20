@@ -92,7 +92,7 @@ declared:
 #   bit 12  ladder:2:3   code 0x2A  ?
 #   bit 13  ladder:2:4   code 0x03  Back
 #   bit 14  ladder:2:5   code 0x16  Sleep
-#   bit 15  ladder:2:6   code 0x0B  ?
+#   bit 15  ladder:2:6   code 0x0B  Mute
 skin:
   source_file: 0286.png
   display_region: { x0: 0.348, y0: 0.177, x1: 0.647, y1: 0.389 }
@@ -120,6 +120,7 @@ skin:
     - button_id: Mute
       keycode: 'mute'
       shape: { x: 40, y: 284, w: 90, h: 20 }
+      panel: "ladder:2:6"
     - button_id: alarm
       keycode: 'f12'
       shape: { x: 130, y: 284, w: 90, h: 20 }
