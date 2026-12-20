@@ -242,8 +242,8 @@ finché non si spostano. Verificare con `grep -c` prima di ogni rimozione.
 - [x] crare tool per convertire un immagine isu in dump flash (`metaemu-isutool`)
 - [x] `metaemu-isu-to-flash` generico: donor bootloader, base app dall'ISU (patch page 0 + CRC), nome a 0x10800, NVRAM auto/keep/erase, raddoppio a 16384 pagine, validazione CRC boot script. 0286 da ISU → core EXEC + MEOS. `fsfs.rs` cerca FSH1 su confini 0x4000, `at45_slave` indirizza 14 bit di pagina.
 - [ ] `--isu` senza donatore (verifica fatta in `dump/`): build chain da `boot_0286/` = stage2 (identico a 0037, md5 440ac969…) + **imageA blank 0xFF** + imageB `imageB_init.bin`; pagina 0 identica tra donatore e `backup 580.bin`; crc block-chain = `~CRC16(data[0..126])` BE a 126, residuo 0x1D0F; FSMD solo pagine 8064–8065 (p.8191 = seriale 512..525). Il backup `580.bin` NON condivide il core LZO con l'ISU (stessa FS FSH1, core 2.03 MB diverso) → l'app va sempre presa dal `.sap` dell'ISU. Sintesi senza donatore avviata fino a `LZO decompress complete` + init MEOS (verified). Normal boot non tocca imageA/DFU.
-- [ ] emulate networking to host (wifi)
-- [ ] emulate enetworking to host (eth)
+- [x] emulate networking to host (wifi) — SDIO host (`dw_mmc.rs`) + Marvell 88W8782 (`sd8782.rs`), `DevKind::Sdio` a `0x02062000` con flag `sd8782` (config `fs2026-5-W*`).
+- [ ] emulate networking to host (eth)
 
 - [ ] Autodetect radio/hardware map
 - [x] **Selezione profilo periferiche per core nel boot da flash**: id dal nome
