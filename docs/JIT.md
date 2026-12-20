@@ -392,14 +392,15 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
 - I template H11 `D Tn o0,o1,o2[,o3]` non-MAC diventano `Op::Tmpl`, compilati
   nativamente per la definizione `dw` corrente. Guardia a runtime:
   `tdef_w[n] == dw`, altrimenti si passa da `jit_exec` (`exec_tmpl_h11`).
-- Il percorso nativo copre la forma ALU-only: ADD/SUB/AND/OR/XOR (major 0–4),
-  MUL (major 6), shift DSP (major 5, LSL/LSR/ASR), ABS (major 7), con target
-  accumulatore (DACC) o registro D. Lettura operandi da registri D in linea;
-  DSP RAM read via `jit_drd`; DSP RAM write via `jit_dwr`.
-- Restano interpretate (fallback via guard): accesso memoria principale
-  (load/store tramite read pipeline o indirizzo diretto), forme acc2
-  (ACC → data register), store di o3 in memoria, DSPRAM come operando di
-  lettura. `METAEMU_JIT_NO_TMPL=1` le esclude tutte (fallback a `Op::Interp`).
+- Il percorso nativo copre: ALU (ADD/SUB/AND/OR/XOR/MUL/SHIFT/ABS, major 0–7)
+  su registri D con target accumulatore (DACC) o D-register; accesso memoria
+  principale tramite read pipeline (load) o indirizzo diretto (store) con
+  post-modify del registro base (modulo wrap via `jit_mod`). Lettura operandi
+  da registri D in linea; DSP RAM read via `jit_drd`; DSP RAM write via
+  `jit_dwr`. TXMODE `hi32`/`frac` per MUL; forme duali supportate.
+- Restano interpretate (fallback via jit_exec): operandi DSPRAM, forme acc2
+  (ACC → data register shift), store di o3 in DSPRAM. `METAEMU_JIT_NO_TMPL=1`
+  esclude tutti i template dal percorso nativo (fallback a `Op::Interp`).
 - PCM identico; atteso guadagno modesto perché i template ALU-only sono già
   gestiti velocemente come `Op::Interp` (chiamata a `exec()` dentro la trace
   senza spezzarla). Il vero salto richiede di estendere `TmplMac` oltre la

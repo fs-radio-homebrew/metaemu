@@ -1007,11 +1007,10 @@ mod native {
                         Op::Tmpl { n, o, dw, major, args, shift_kind, w, pc: ipc, tp } => {
                             // Generic H11 DSP template: guard on tdef_w[n] == dw,
                             // then execute natively; fall back to jit_exec.
-                            // For now the native path covers ALU-only templates
-                            // (ADD/SUB/AND/OR/XOR/MUL/SHIFT on D registers,
-                            // accumulator or D-register target). Memory access,
-                            // DSP RAM and accumulator-from-ACC forms fall back
-                            // to jit_exec via the guard path.
+                            // Native path covers ALU-only templates plus memory
+                            // access (read pipeline load / store) for D-register
+                            // targets. DSP RAM operands and acc2 forms still
+                            // fall back to jit_exec via the guard.
                             let fast = b.create_block();
                             let slow = b.create_block();
                             let done = b.create_block();
@@ -1035,10 +1034,122 @@ mod native {
                             b.seal_block(fast);
                             let dual = (dw & 0x10) != 0;
                             let unit1 = (dw >> 24) & 1 != 0;
+                            let load = (dw >> 13) & 1 != 0;
+                            let dspram = (dw >> 17) & 3 == 3;
+                            let daop_only = (w >> 24) & 0xf == 0x3;
                             let dacc = (args & 0x10) != 0 && (dw & 0x84) != 0;
                             let acc_mode = dw & 0x84;
+                            let step: i64 = if dual { 8 } else { 4 };
                             let units: Vec<bool> = if dual { vec![false, true] } else { vec![unit1] };
                             let du = |u: bool| if u { U_D1 } else { U_D0 };
+                            let pu = |u: bool| pair_unit(du(u));
+                            // ---- memory setup: address, post-modify, store slot ----
+                            let mut memval = [None; 2];
+                            let mut store_addr_slot: Option<Value> = None;
+                            let mut store_desc = false;
+                            if !daop_only && !dspram {
+                                let au = if (dw >> 23) & 1 != 0 { U_A1 } else { U_A0 };
+                                let base_no = (dw >> 19) & 0xf;
+                                let basev = b.ins().load(types::I32, fl, regs, reg_off(au, base_no));
+                                let desc = dual && unit1;
+                                store_desc = desc;
+                                let (addr, post_delta): (Value, Option<Value>) =
+                                    if (dw >> 18) & 1 != 0 {
+                                        let p = match (dw >> 14) & 3 {
+                                            1 => Some(b.ins().iconst(types::I64, step)),
+                                            3 => Some(b.ins().iconst(types::I64, -step)),
+                                            _ => None,
+                                        };
+                                        (basev, p)
+                                    } else {
+                                        let off_no = (dw >> 14) & 0xf;
+                                        let offv = b.ins().load(types::I32, fl, regs, reg_off(au, off_no));
+                                        let off64 = b.ins().uextend(types::I64, offv);
+                                        (basev, Some(off64))
+                                    };
+                                if load {
+                                    // ---- read pipeline pop (inline) ----
+                                    let fo = std::mem::offset_of!(RegisterFile, rd_fifo);
+                                    let ho = fo + std::mem::offset_of!(crate::cpu::RdFifo, head);
+                                    let lo_ = fo + std::mem::offset_of!(crate::cpu::RdFifo, len);
+                                    let bo = fo + std::mem::offset_of!(crate::cpu::RdFifo, buf);
+                                    let cap = crate::cpu::RD_CAP as i64;
+                                    let head = b.ins().load(types::I32, fl, regs, ho as i32);
+                                    let len = b.ins().load(types::I32, fl, regs, lo_ as i32);
+                                    let ne = b.ins().icmp_imm(IntCC::NotEqual, len, 0);
+                                    let h8 = b.ins().ishl_imm(head, 3);
+                                    let h8p = b.ins().uextend(ptr, h8);
+                                    let ea = b.ins().iadd(regs, h8p);
+                                    let plo = b.ins().load(types::I32, fl, ea, bo as i32);
+                                    let phi = b.ins().load(types::I32, fl, ea, bo as i32 + 4);
+                                    let z = b.ins().iconst(types::I32, 0);
+                                    let plo = b.ins().select(ne, plo, z);
+                                    let phi = b.ins().select(ne, phi, z);
+                                    let h1 = b.ins().iadd_imm(head, 1);
+                                    let h1 = b.ins().band_imm(h1, cap - 1);
+                                    let head2 = b.ins().select(ne, h1, head);
+                                    let l1 = b.ins().iadd_imm(len, -1);
+                                    let len2 = b.ins().select(ne, l1, len);
+                                    let full = b.ins().icmp_imm(IntCC::Equal, len2, cap);
+                                    let h2 = b.ins().iadd_imm(head2, 1);
+                                    let h2 = b.ins().band_imm(h2, cap - 1);
+                                    let head3 = b.ins().select(full, h2, head2);
+                                    let l2 = b.ins().iadd_imm(len2, -1);
+                                    let len3 = b.ins().select(full, l2, len2);
+                                    let ti = b.ins().iadd(head3, len3);
+                                    let ti = b.ins().band_imm(ti, cap - 1);
+                                    let t8 = b.ins().ishl_imm(ti, 3);
+                                    let t8p = b.ins().uextend(ptr, ti);
+                                    let eb = b.ins().iadd(regs, t8p);
+                                    // Popped values -> memval (written to o3 after ALU).
+                                    for (k, &u) in units.iter().enumerate() {
+                                        let mv = if k == 0 { plo } else { phi };
+                                        memval[k] = Some(mv);
+                                    }
+                                    // ---- push new read from addr into pipeline ----
+                                    // jit_ld(cpu, dst_lo*, dst_hi*, addr, size) -> ok.
+                                    // Writes into o3 regs; then we read them back
+                                    // for the pipeline push.
+                                    for (k, &u) in units.iter().enumerate() {
+                                        let a4 = b.ins().iadd_imm(addr, (4 * k as u32) as i64);
+                                        let a64 = b.ins().uextend(ptr, a4);
+                                        let dlo = b.ins().iadd_imm(regs, reg_off(du(u), o[3]) as i64);
+                                        let dhi = b.ins().iadd_imm(regs, reg_off(pu(u), o[3]) as i64);
+                                        let sz = b.ins().iconst(types::I32, 4);
+                                        let _okv = b.ins().call(rld, &[cpu, dlo, dhi, a64, sz]);
+                                        let _ = a4; let _ = a64; let _ = sz;
+                                    }
+                                    // Read back from o3 regs and push into pipeline.
+                                    for (k, &u) in units.iter().enumerate() {
+                                        let new_lo = b.ins().load(types::I32, fl, regs, reg_off(du(u), o[3]));
+                                        let new_hi = b.ins().load(types::I32, fl, regs, reg_off(pu(u), o[3]));
+                                        b.ins().store(fl, new_lo, eb, bo as i32);
+                                        b.ins().store(fl, new_hi, eb, bo as i32 + 4);
+                                    }
+                                    // Update rd_fifo head/len.
+                                    let len4 = b.ins().iadd_imm(len3, 1);
+                                    b.ins().store(fl, head3, regs, ho as i32);
+                                    b.ins().store(fl, len4, regs, lo_ as i32);
+                                } else {
+                                    // ---- store: save addr on stack for post-ALU use ----
+                                    let slot = b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 4, 4));
+                                    let sp = b.ins().stack_addr(ptr, slot, 0);
+                                    b.ins().store(fl, addr, sp, 0);
+                                    store_addr_slot = Some(sp);
+                                }
+                                // ---- post-modify base register ----
+                                if let Some(delta) = post_delta {
+                                    let b64 = b.ins().uextend(types::I64, basev);
+                                    let n64 = b.ins().iadd(b64, delta);
+                                    let nv32 = b.ins().ireduce(types::I32, n64);
+                                    let uv = b.ins().iconst(types::I32, au as i64);
+                                    let call = b.ins().call(rmd, &[cpu, uv, basev, nv32]);
+                                    let wrapped = b.inst_results(call)[0];
+                                    b.ins().store(fl, wrapped, regs, reg_off(au, base_no));
+                                }
+                            }
+                            // ---- read source operands s1, s2 ----
+                            // h11_read(u, code): code < 16 -> D[u][code]; else jit_drd.
                             let mut s1 = [None; 2]; let mut s2 = [None; 2];
                             for (ui, &u) in units.iter().enumerate() {
                                 let un = if u { U_D1 } else { U_D0 };
@@ -1063,11 +1174,13 @@ mod native {
                                 };
                                 s2[ui] = Some(v2);
                             }
+                            // ---- TXMODE flags ----
                             let txmode = b.ins().load(types::I32, fl, regs, ct_off(1));
                             let tx3 = b.ins().band_imm(txmode, 3);
                             let tx4 = b.ins().band_imm(txmode, 4);
                             let hi32 = b.ins().icmp_imm(IntCC::Equal, tx3, 2);
                             let frac = b.ins().icmp_imm(IntCC::NotEqual, tx4, 0);
+                            // ---- ALU per unit ----
                             for (ui, &u) in units.iter().enumerate() {
                                 let s1v = s1[ui].unwrap();
                                 let s2v = s2[ui].unwrap();
@@ -1121,6 +1234,7 @@ mod native {
                                     }
                                     _ => s1v,
                                 };
+                                // Write result.
                                 if dacc {
                                     let acc_off = (std::mem::offset_of!(RegisterFile, acc) + 8 * (4 * u as usize + (o[0] & 3) as usize)) as i32;
                                     let rv64 = b.ins().uextend(types::I64, r);
@@ -1137,6 +1251,41 @@ mod native {
                                     let uv = b.ins().iconst(types::I32, u as i64);
                                     let cv = b.ins().iconst(types::I32, o[0] as i64);
                                     let _ = b.ins().call(rdw, &[cpu, uv, cv, r]);
+                                }
+                            }
+                            // ---- post-ALU memory: write memval to o3 (load) ----
+                            if load && !daop_only && !dspram {
+                                for (k, &u) in units.iter().enumerate() {
+                                    let mv = memval[k].unwrap_or_else(|| b.ins().iconst(types::I32, 0));
+                                    if o[3] < 16 {
+                                        b.ins().store(fl, mv, regs, reg_off(du(u), o[3]));
+                                    } else {
+                                        let uv = b.ins().iconst(types::I32, u as i64);
+                                        let cv = b.ins().iconst(types::I32, o[3] as i64);
+                                        let _ = b.ins().call(rdw, &[cpu, uv, cv, mv]);
+                                    }
+                                }
+                            }
+                            // ---- post-ALU memory: store o3 to memory (!load) ----
+                            if !load && !daop_only && !dspram {
+                                let sp = store_addr_slot.expect("store addr slot");
+                                let saved_addr = b.ins().load(types::I32, fl, sp, 0);
+                                for (k, &u) in units.iter().enumerate() {
+                                    let slot = if store_desc { 1 - k as u32 } else { k as u32 };
+                                    let store_addr = b.ins().iadd_imm(saved_addr, (4 * slot) as i64);
+                                    let a64 = b.ins().uextend(ptr, store_addr);
+                                    let v = if o[3] < 16 {
+                                        b.ins().load(types::I32, fl, regs, reg_off(du(u), o[3]))
+                                    } else {
+                                        let uv = b.ins().iconst(types::I32, u as i64);
+                                        let cv = b.ins().iconst(types::I32, o[3] as i64);
+                                        let call = b.ins().call(rdr, &[cpu, uv, cv]);
+                                        b.inst_results(call)[0]
+                                    };
+                                    let hi = if o[3] < 16 { b.ins().iconst(types::I32, 0) } else { b.ins().iconst(types::I32, 0) };
+                                    let sz = b.ins().iconst(types::I32, 4);
+                                    let _okv = b.ins().call(rst, &[cpu, a64, sz, v, hi]);
+                                    let _ = hi;
                                 }
                             }
                             b.ins().jump(done, &[]);
