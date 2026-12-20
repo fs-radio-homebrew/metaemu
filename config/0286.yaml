@@ -142,9 +142,8 @@ skin:
       keycode: 'f8'
       shape: { x: 580, y: 284, w: 90, h: 20 }
     - button_id: stop
-      keycode: 'f9'
       shape: { x: 670, y: 284, w: 90, h: 20 }
-      panel: "ladder:2:1"   # da verificare: premere ladder:2:1 disegna un quadratino, potrebbe essere Play/Pause (non Stop)
+      # keycode f9 rimosso (era mappato a stop); ladder:2:1 testabile con tasto 'x'
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
