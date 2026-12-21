@@ -2199,8 +2199,11 @@ impl MetaCpu {
                     let mut cnt = COUNT.lock().unwrap();
                     if cnt.len() < kd.len() { cnt.resize(kd.len(), 0); }
                 }
+                // METAEMU_KDUMP_FROM=<insn>: ignore entries before that instruction count.
+                static KFROM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                let kfrom = *KFROM.get_or_init(|| std::env::var("METAEMU_KDUMP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
                 for (i, (kpc, aspec, l, pfx)) in kd.iter().enumerate() {
-                    if pc != *kpc { continue; }
+                    if pc != *kpc || self.instruction_count < kfrom { continue; }
                     let k = { let mut cnt = COUNT.lock().unwrap(); let k = cnt[i]; cnt[i] += 1; k };
                     if k >= nmax { continue; }
                     let r = self.active_regs_ref();

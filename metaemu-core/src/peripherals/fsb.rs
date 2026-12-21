@@ -152,6 +152,25 @@ impl FsbEngine {
     /// One descriptor's data phase against the addressed peripheral.
     /// Only the SPIM data register is modelled (AT45 slave transaction).
     pub fn list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> {
+        // METAEMU_FSB_DUMP=<dir>: index line per list in <dir>/index.txt and the
+        // raw mem->periph bytes appended to <dir>/p<periph>.bin (stream capture).
+        {
+            use std::io::Write;
+            static D: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            if let Some(d) = D.get_or_init(|| std::env::var("METAEMU_FSB_DUMP").ok()) {
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let head: String = tx.iter().take(32).map(|b| format!("{:02x}", b)).collect();
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}/index.txt", d)) {
+                    let _ = writeln!(f, "{} periph={:#x} to_periph={} len={} txlen={} head={}", n, periph, to_periph, len, tx.len(), head);
+                }
+                if to_periph {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}/p{:x}.bin", d, periph & 0x7f_ffff)) {
+                        let _ = f.write_all(tx);
+                    }
+                }
+            }
+        }
         // MCP stub: remember bulk payloads sent to the class-20/43 ports
         // (periph selects 0x5c00 / 0x6400) so list_done can synthesise the
         // MCP->META return message (see list_done).

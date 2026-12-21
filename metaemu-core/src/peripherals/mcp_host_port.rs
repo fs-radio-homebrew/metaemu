@@ -231,6 +231,9 @@ impl Peripheral for McpHostPort {
 
     fn write32(&mut self, addr: u32, val: u32) -> Result<(), String> {
         let o = addr - self.base;
+        // METAEMU_MCP_LOG=<file>: append every host-port write as a text line
+        // "<rel-offset> <value> <cfg_addr> <cfg_shift>" (MCP program/data capture).
+        mcp_log(o, val, self.cfg_addr, self.cfg_shift);
         if trace_mmio() {
             trace!("[MCP] W {:#08X} <- {:#08X} (rel {:#04X})", addr, val, o);
         }
@@ -307,6 +310,15 @@ impl Peripheral for McpHostPort {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+fn mcp_log(o: u32, val: u32, cfg_addr: u32, sh: u32) {
+    use std::io::Write;
+    static F: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let f = F.get_or_init(|| std::env::var("METAEMU_MCP_LOG").ok().and_then(|p| std::fs::File::create(p).ok()).map(Mutex::new));
+    if let Some(f) = f {
+        let _ = writeln!(f.lock().unwrap(), "{:03x} {:08x} {:04x} {}", o, val, cfg_addr, sh);
     }
 }
 

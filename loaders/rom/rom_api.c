@@ -515,3 +515,39 @@ char *rom_strncat(char *dst, const char *src, unsigned n)
 	*d = 0;
 	return dst;
 }
+
+/* 0x1BC date -> day number, and 0x1C0 day number -> date (0286 callers):
+ *  - 0xB041763C: base = f(1, 1, 1970); day = base + unix_time / 86400
+ *    (Unix seconds -> day number + minutes/seconds of day);
+ *  - 0xB043B1F0 / 0xB044A... : g(day, &year, &month, &day_of_month) returns
+ *    0 on success, otherwise the callers fall back to 1.1.2016; one caller
+ *    prints the result as "%02d.%02d.%04d" (dd.mm.yyyy).
+ * The day number is the Modified Julian Date (days since 17.11.1858), the
+ * date format DAB broadcasts; only f/g consistency is relied upon by the
+ * observed callers. Unimplemented, T2 spun in _rom_api_unimpl at the source
+ * switch (USB/Internet radio): the audio output never started (silence) and
+ * the CPU sat at ~75% on T2. Proleptic Gregorian, Fliegel-Van Flandern. */
+s32 rom_date_to_mjd(u32 d, u32 m, u32 y)
+{
+	s32 a = rom_divsi3(14 - (s32)m, 12);
+	s32 yy = (s32)y + 4800 - a;
+	s32 mm = (s32)m + 12 * a - 3;
+	s32 jdn = (s32)d + rom_divsi3(153 * mm + 2, 5) + 365 * yy + rom_divsi3(yy, 4) - rom_divsi3(yy, 100) + rom_divsi3(yy, 400) - 32045;
+	return jdn - 2400001;
+}
+
+int rom_mjd_to_date(s32 mjd, u32 *y, u32 *m, u32 *d)
+{
+	s32 a, b, c, dd, e, mm;
+	if (mjd < 0 || mjd > 2000000) return 1;
+	a = mjd + 2400001 + 32044;
+	b = rom_divsi3(4 * a + 3, 146097);
+	c = a - rom_divsi3(146097 * b, 4);
+	dd = rom_divsi3(4 * c + 3, 1461);
+	e = c - rom_divsi3(1461 * dd, 4);
+	mm = rom_divsi3(5 * e + 2, 153);
+	if (d) *d = (u32)(e - rom_divsi3(153 * mm + 2, 5) + 1);
+	if (m) *m = (u32)(mm + 3 - 12 * rom_divsi3(mm, 10));
+	if (y) *y = (u32)(100 * b + dd - 4800 + rom_divsi3(mm, 10));
+	return 0;
+}

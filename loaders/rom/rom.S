@@ -9,6 +9,7 @@
 	.extern _rom_block_check
 	.extern _rom_delay_unit
 	.extern _rom_crc16
+	.extern _rom_date_to_mjd, _rom_mjd_to_date
 	.extern _rom_strncat, _rom_strncpy, _rom_snprintf, _rom_bus_addr, _rom_cache_range
 	.extern _rom_memset, _rom_strlen, _rom_memcpy, _rom_vsnprintf
 	.extern _rom_strcmp, _rom_strchr, _rom_strcpy, _rom_memcmp, _rom_strncmp, _rom_sprintf, _rom_get_be32, _rom_put_be32, _rom_bitmap_op, _rom_get_be16, _rom_put_be16, _rom_strncasecmp, _rom_strrchr, _rom_strstr, _rom_strcasecmp, _rom_get_le16, _rom_get_le32, _rom_put_le16, _rom_put_le32
@@ -147,8 +148,8 @@ _rom_start:
 	B	_rom_put_le32	/* slot 0x1b0 (hyp: LE twin of put_be32) */
 	B	_rom_api_unimpl	/* slot 0x1b4 */
 	B	_rom_crc16	/* slot 0x1b8 */
-	B	_rom_api_unimpl	/* slot 0x1bc */
-	B	_rom_api_unimpl	/* slot 0x1c0 */
+	B	_rom_date_to_mjd	/* slot 0x1bc date(d,m,y) -> day number (MJD) */
+	B	_rom_mjd_to_date	/* slot 0x1c0 day number (MJD) -> y,m,d */
 	B	_rom_api_unimpl	/* slot 0x1c4 */
 	B	_rom_api_unimpl	/* slot 0x1c8 */
 	B	_rom_api_unimpl	/* slot 0x1cc */
