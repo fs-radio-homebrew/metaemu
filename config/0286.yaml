@@ -105,7 +105,7 @@ skin:
     - button_id: Menu
       keycode: 'f2'
       shape: { cx: 350, cy: 372, r: 22 }
-      panel: "ladder:1:4"
+      panel: "ladder:1:5"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
