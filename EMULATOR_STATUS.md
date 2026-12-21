@@ -690,3 +690,26 @@ Result on 0037 with `METAEMU_USB_DIR=<dir>`:
 
 The firmware then polls TEST UNIT READY and never issues READ(10): the known
 "USB playback stays on Loading" issue from `9c353af`, unrelated to this fix.
+
+## Update 2026-12-20/21 — displays, SDK <= 2.6 boot, 0286 keys
+
+- **Mono panels:** the 0x02041200 3-lane engine is never driven at runtime
+  (0286, 0015, 0036, ...); panels go over SPI1. `hwdetect::init_tables()` also
+  recognises init sequences kept as rodata tables (ST7565-style on
+  0015/0036/...), and `lcd_panel` takes `flags: [st7565|ssd1309|ssd1305|...]`.
+  Configs converted: 0015, 0036, 0077, 0100, 0152, 0154, 0328, 0379, 0588,
+  0650, 0653 (all but 0328 verified with `METAEMU_PANEL_PBM`). Open: 0092/0097
+  (HD44780-like command set, not modelled), 0142/0328 (stop in the ROM stage).
+- **Colour TFT:** not on the LCDC. Bit-banged GPIO SPI to an HX8347 (51
+  products) or ST7789 (7 products), modelled by
+  `peripherals/display/tft_gpio.rs` and the `tft_panel` device; 58 configs
+  converted from `display_ctrl`, every one draws a full 320x240 frame.
+- **Display code layout:** `peripherals/display/` holds `display_controller`,
+  `lcdc`, `st7565`, `oled_panel` and `tft_gpio`.
+- **SDK <= 2.6 boot:** soft-float ROM slots serviced (see
+  `docs/ROM_API_SLOTS.md`); 0015 V2.6.17 shows the Pinell splash, 0036 its
+  "Welcome to Internet Radio" splash.
+- **0286 keys:** all 15 ladder keys identified (`sdk/docs/KEYMAP.md`): Play/Pause
+  1:0, Stop 2:1, Prev 2:2, Next 2:3, Mode 2:0, Bluetooth 1:5, Info 1:2 (to
+  confirm); Eject is on the CD mechanism MCU. USB DFU = Menu + Prev at
+  power-on. CD MCU protocol details: `sdk/docs/INPUT_SEARCH.md`.

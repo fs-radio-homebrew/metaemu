@@ -175,9 +175,20 @@ Key generation needs ~35x fewer instructions than before (about 2 M instead of 7
 - `METAEMU_HLE_VERIFY=1` - Don't short-circuit: compute the result at entry, run the guest code and compare registers and memory at return (`[HLE-VERIFY] ... MISMATCH`)
 - `METAEMU_HLE_QUIET=1` - Don't log the located routines
 - Audio DSP kernels (0286): functions using META DSP instructions (template loops, accumulators) are not emulated. The PCM gain kernel is computed natively (`DspGain`, reconstructed arithmetic); the others return at once (`DspSkip`, audio not processed; `METAEMU_NO_DSP_SKIP=1` lets them run and stop on the first DSP instruction). Before this, selecting a new source (Mode -> CD) stopped the CPU
-- ROM API UART slots 0x2F8/0x2FC (open / write + completion callback) are serviced (`METAEMU_NO_ROM_UART=1` disables, `METAEMU_TRACE_UART=1` logs the TX bytes). The 0286 uses them for the CD-drive MCU link; a minimal CD-MCU model (`metaemu-core/src/cdmcu.rs`) parses the host frames `FF FF 55 cmd len data`, acknowledges cmd 0x03 with a cmd 0x12 frame and feeds RX bytes to the firmware's `rx_put` callback (cfg+4). `METAEMU_CDMCU_STATUS=90:80,92:08,...` (hex) sends 2-byte status events after the first ack. The CD source still stays on its loading screen ("Trwa ładowanie..."): no single status bit 0x90/0x92 changes it, so what it waits for is still open
+- ROM API UART slots 0x2F8/0x2FC (open / write + completion callback) are serviced (`METAEMU_NO_ROM_UART=1` disables, `METAEMU_TRACE_UART=1` logs the TX bytes). The 0286 uses them for the CD-drive MCU link; a minimal CD-MCU model (`metaemu-core/src/cdmcu.rs`) parses the host frames `FF FF 55 cmd len data`, acknowledges cmd 0x03 with a cmd 0x12 frame and feeds RX bytes to the firmware's `rx_put` callback (cfg+4). `METAEMU_CDMCU_STATUS=90:80,92:08,...` (hex) sends 2-byte status events after the first ack. The CD source still stays on its loading screen ("Trwa ładowanie..."): no single status bit 0x90/0x92 changes it, so what it waits for is still open. Event codes, CD states and host commands are decoded in `sdk/docs/INPUT_SEARCH.md` ("CD MCU: status events, CD states and host commands")
+
+### Front panel / display
+- `METAEMU_PANEL_PBM=<file>` (CLI) - At exit write the panel framebuffer: mono `lcd_panel`/`front_panel` as PBM, colour `tft_panel` as PPM (P6, 320x240); also prints the panel state
+- `METAEMU_PANEL_PBM_AT=<insn>[,<insn>...]` (CLI, with `METAEMU_PANEL_PBM`) - Also dump the panel at those instruction counts, to `<file>.<insn>`
+- `METAEMU_PANEL=<insn>:<action>[|action][,...]` (CLI) - Inject front-panel events: `ladder:<ch>:<idx>`, `rel` (release both ladders), `e+`/`e-`/`v+`/`v-` encoder detents
+- `METAEMU_TRACE_LCD=1` / `METAEMU_TRACE_LCD_DATA=1` - Log mono panel commands / every data byte (page, column)
+- `METAEMU_TRACE_TFT=1` - Log colour TFT register writes and parameters
+- Board config device kinds: `lcd_panel` (mono mirror at 0x03FFE000, fed by SPI1 / I2C SSD1305 / bit-bang) with optional `flags: [st7565]` or `[ssd1309]`, `[ssd1305]`, `[ssd1306]`, `[sh1106]`, `[ssd1322]` to fix the command set (autodetect writes it); `tft_panel` (colour mirror at 0x03FFD000, bit-banged GPIO SPI: SCK bank1 pin3, MOSI bank1 pin4, D/C bank8 pin10) with `flags: [hx8347]` or `[st7789]`. Without a flag the dialect is detected from the stream. `front_panel` (0x02040000 3-lane engine) is kept but no product drives it
+- UI: TFT mode is enabled when `config/<id>.yaml` declares a `tft_panel` (or `METAEMU_TFT=WxH`)
 
 ### ROM & Interrupts
+- ROM API soft-float double slots (SDK <= 2.6 cores) are serviced natively: 0x004 adddf3, 0x018 divdf3, 0x024/0x030 compare, 0x058 fixdfsi, 0x07c floatunsidf, 0x084 muldf3, 0x094 subdf3, 0x0a4 memmove (`METAEMU_NO_ROM_DF=1` disables); see `docs/ROM_API_SLOTS.md`
+- `METAEMU_ROM_UNIMPL_RET0=1` - An unimplemented ROM API slot returns 0 and is logged once per caller (`[ROMAPI] unimplemented slot ...`)
 - `METAEMU_ROM_TRACE=1` - Trace ROM calls
 - `METAEMU_STOP_ROM=<vec>` - Stop at ROM vector (hex)
 - `METAEMU_IRQ_SELFTEST=1` - Run IRQ self-test

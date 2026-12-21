@@ -252,3 +252,29 @@ sito che usi il valore di ritorno come `dst`).
    `grep -o 'JUMP D0FrT,#0x[0-9a-f]*' rom_tramp.S` vs branch-table di
    `loaders/rom/rom.S`, orfani zero in entrambe le direzioni).
 5. Riconciliare 0x268/0x26c (§6) con `AUDIO_RX_LOADBASE.md`.
+
+## Soft-float double slots of the SDK <= 2.6 cores (2026-12-20)
+
+0015 V2.5.15/V2.6.17, 0036 V2.5.15, 0052 V2.6.17 and the other 2.5/2.6 cores
+call libgcc double helpers through the ROM table. Unimplemented, they spun in
+`_rom_api_unimpl` and the boot never reached the UI. They are identified from
+the call sites (0015 V2.6.17 `@0x40074A9C`: ratio `b/a*256` and `a/b*2^28`;
+`@0x40351100`: `if (x < 32.0) x += y`, `max(x - n, 0)`; `@0x403027FC`: ring
+buffer shift) and serviced natively in `metaemu-core/src/cpu.rs`
+(`METAEMU_NO_ROM_DF=1` disables). A double travels in a register pair with
+the **high word in D1** (`D1Ar1`/`D1Ar3`/`D1Re0`) and the **low word in D0**
+(`D0Ar2`/`D0Ar4`/`D0Re0`), like the 64-bit integer helpers.
+
+| slot | function | evidence |
+|---|---|---|
+| 0x004 | `__adddf3` | accumulator capped at 32.0 |
+| 0x018 | `__divdf3` | used both ways (`b/a`, `a/b`) |
+| 0x024, 0x030 | double compare (`< 0` if a < b, NaN -> 1) | `CMP D0Re0,#0` + `BLT`/`BGE`/`SETLLT` |
+| 0x058 | `__fixdfsi` (unsigned for a >= 0) | result stored as an int |
+| 0x07c | `__floatunsidf` | argument `D1Ar1` |
+| 0x084 | `__muldf3` | `x 256.0`, `x 2^28` |
+| 0x094 | `__subdf3` | result clamped at 0 by the caller |
+| 0x0a4 | `memmove(dst, src, n)` | ring-buffer shift (overlapping) |
+
+Which of 0x024/0x030 is `__ltdf2` and which `__ledf2`/`__cmpdf2` is not
+settled: both call sites only test `< 0`.
