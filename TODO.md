@@ -358,6 +358,10 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
 
 - [ ] capire come si fa a fare il boot dfu su hardware vero di 0286 (vedi sezione USB DFU: tasti Menu + `ladder:2:2`, finestre ADC ch1=450..488/ch2=219..257, scratch `0x02000008=0x10`, reset `0x02000004` bit0 — da verificare sull'hardware reale).
 
+- [x] premendo standby, il display non si oscura → risolto su 0286 (Standby = ladder:1:7, schermo si annerisce)
+- [ ] gestire backlight
+- [ ] testare port forwarding verso le porte interne (webui)
+
 ---
 
 ## Note
