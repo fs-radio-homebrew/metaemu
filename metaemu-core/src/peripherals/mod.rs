@@ -130,6 +130,8 @@ pub trait Peripheral: Send + Sync {
     fn dma_list_done(&mut self, _ch: u8, _irq: bool) {}
     /// One descriptor of a still-running list finished (METAEMU_DMA_PACE=desc).
     fn dma_desc_done(&mut self, _ch: u8) {}
+    /// The live list walk on `ch` is now transferring descriptor `node`.
+    fn dma_desc_current(&mut self, _ch: u8, _node: u32) {}
     /// DMA exchange for FSB engine / FSBMsg.
     fn dma_exchange(&mut self, _job: &DmaJob, _tx: &[u8]) -> Vec<u8> { Vec::new() }
     /// IRQ controller access for IrqShare / SystemIrqController.
@@ -160,6 +162,7 @@ impl Peripheral for FsbShare {
     fn dma_list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> { self.0.lock().unwrap().list_exchange(periph, to_periph, tx, len) }
     fn dma_list_done(&mut self, ch: u8, irq: bool) { self.0.lock().unwrap().list_done(ch, irq) }
     fn dma_desc_done(&mut self, ch: u8) { self.0.lock().unwrap().desc_done(ch) }
+    fn dma_desc_current(&mut self, ch: u8, node: u32) { if let Some(c) = self.0.lock().unwrap().chans.get_mut(ch as usize) { c.cur_node = node; } }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.0.lock().unwrap().dma_exchange(job, tx) }
     fn dma_complete(&mut self, job: &DmaJob) { self.0.lock().unwrap().dma_complete(job) }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { self.0.lock().unwrap().take_bus_writes() }

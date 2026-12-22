@@ -852,6 +852,25 @@ Reached max instructions ({})", max_instr);
         }
 
         if !pbm_at.is_empty() { dump_panel_at(&cpu, &mut pbm_at); }
+                // METAEMU_MEMDUMP_AT=insn:addr:len:file[,...] (hex addr/len): snapshot a
+                // memory range from the CLI loop, without touching the CPU path
+                // (JIT, timing and guest behaviour are unchanged).
+                {
+                    static MD: std::sync::Mutex<Option<Vec<(u64, u32, u32, String)>>> = std::sync::Mutex::new(None);
+                    let mut g = MD.lock().unwrap();
+                    let v = g.get_or_insert_with(|| std::env::var("METAEMU_MEMDUMP_AT").ok().map(|v| v.split(',').filter_map(|e| {
+                        let p: Vec<&str> = e.split(':').collect();
+                        Some((p.first()?.parse().ok()?, u32::from_str_radix(p.get(1)?.trim_start_matches("0x"), 16).ok()?, u32::from_str_radix(p.get(2)?.trim_start_matches("0x"), 16).ok()?, p.get(3)?.to_string()))
+                    }).collect()).unwrap_or_default());
+                    let ic = cpu.instruction_count;
+                    v.retain(|(at, a, l, f)| {
+                        if ic < *at { return true; }
+                        let buf: Vec<u8> = (0..*l).map(|i| cpu.memory.read8(a.wrapping_add(i)).unwrap_or(0)).collect();
+                        let _ = std::fs::write(f, buf);
+                        println!("[MEMDUMP] {:08x}+{:x} -> {} @ {}", a, l, f, ic);
+                        false
+                    });
+                }
                 // Fire panel events at the correct CPU instruction count
         let ic = cpu.instruction_count;
         while let Some(&(fire_at, _)) = panel_script.front() {

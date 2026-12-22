@@ -737,7 +737,7 @@ impl MetaCpu {
             trace: TraceRing::default(),
             trace_enabled: std::env::var_os("METAEMU_NO_TRACE_RING").is_none(),
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
-                && ["METAEMU_TRACE_DRAIN", "METAEMU_FWLOG", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
+                && ["METAEMU_TRACE_DRAIN", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
             jit_stats: (0, 0, 0, 0),
             jit_ram_base: 0, jit_ram_len: 0, jit_ram_ptr: 0, jit_ram_base2: 0, jit_ram_len2: 0, jit_ram_ptr2: 0, jit_ram_epoch: u32::MAX,
             thread_cycles: [0; NUM_HW_THREADS],
@@ -761,7 +761,7 @@ impl MetaCpu {
             icache_on: std::env::var_os("METAEMU_NO_ICACHE").is_none(),
             irq_batch: std::env::var("METAEMU_IRQ_BATCH").ok().and_then(|v| v.parse().ok()).filter(|&v: &u64| v > 0).unwrap_or(8),
             dbg_any: ["METAEMU_PCSAMPLE", "METAEMU_CALLWATCH", "METAEMU_DUMP_AT", "METAEMU_TRACE_REGS",
-                      "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_KDUMP", "METAEMU_TMPL_STATS"].iter().any(|v| std::env::var_os(v).is_some()),
+                      "METAEMU_TRACE_FROM", "METAEMU_TRACE_INSN", "METAEMU_TMPL_STATS"].iter().any(|v| std::env::var_os(v).is_some()),
             watch: std::env::var("METAEMU_WATCH").ok().map(|v| v.split(',').filter_map(|e| {
                 let mut it = e.split(':');
                 let a = u32::from_str_radix(it.next()?.trim_start_matches("0x"), 16).ok()?;
@@ -1342,6 +1342,15 @@ impl MetaCpu {
         let b = ((pc >> 2) & 0xFFFF) as usize;
         if self.pc_filter[b >> 6] >> (b & 63) & 1 != 0 { return false; }
         if (0x8000_1FFC..0x8000_2400).contains(&pc) { return false; }
+        // METAEMU_FWLOG hooks the logger entries in step_body: keep those two
+        // PCs on the full path so the logger also works with the JIT on.
+        if (pc == 0x8003_DE50 || pc == 0x8003_E520) && env_on!("METAEMU_FWLOG") { return false; }
+        if env_on!("METAEMU_KDUMP") {
+            static KPCS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+            let k = KPCS.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',')
+                .filter_map(|e| u32::from_str_radix(e.split(':').next()?, 16).ok()).collect()).unwrap_or_default());
+            if k.contains(&pc) { return false; }
+        }
         self.hle_fast_ok(pc)
     }
 
@@ -1556,7 +1565,12 @@ impl MetaCpu {
         let trp: *const crate::jit::Trace = self.jit_traces[ici].as_ref()?;
         let mut tr = unsafe { &*trp };
         let mut pc = pc;
-        if crate::env_flag!("METAEMU_JIT_TOP") && self.instruction_count >= 650_000_000 {
+        // METAEMU_JIT_TOP_FROM=<insn> (default 650 M), METAEMU_JIT_TOP_N=<rows> (default 20).
+        static TOPCFG: std::sync::OnceLock<(u64, usize)> = std::sync::OnceLock::new();
+        let (top_from, top_n) = *TOPCFG.get_or_init(|| (
+            std::env::var("METAEMU_JIT_TOP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(650_000_000),
+            std::env::var("METAEMU_JIT_TOP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20)));
+        if crate::env_flag!("METAEMU_JIT_TOP") && self.instruction_count >= top_from {
             static H: std::sync::Mutex<Option<(HashMap<u32, (u64, u32)>, u64)>> = std::sync::Mutex::new(None);
             let mut g = H.lock().unwrap();
             let (h, cnt) = g.get_or_insert_with(|| (HashMap::new(), 0));
@@ -1566,7 +1580,7 @@ impl MetaCpu {
                 v.sort_unstable_by(|a, b| b.cmp(a));
                 let tot: u64 = v.iter().map(|x| x.0).sum();
                 eprintln!("\n[JITTOP] {} calls, {} traces", tot, v.len());
-                for (k, p, n) in v.iter().take(20) {
+                for (k, p, n) in v.iter().take(top_n) {
                     let last = self.memory.read32(p.wrapping_add(4 * (n - 1))).unwrap_or(0);
                     eprintln!("[JITTOP] {:08x} n={:2} calls={:9} ({:.1}%) last={:08x}", p, n, k, *k as f64 * 100.0 / tot as f64, last);
                     if crate::env_flag!("METAEMU_JIT_TOP_DIS") {
@@ -2168,7 +2182,10 @@ impl MetaCpu {
         // prefix[.k].out. addr is hex or an argument register name
         // (D1Ar1 D0Ar2 D1Ar3 D0Ar4 D1Ar5 D0Ar6) sampled at entry.
         // METAEMU_KDUMP_N=n dumps the first n calls (files prefix.k.*).
-        if self.dbg_any {
+        // Works with the JIT on: the KDUMP entry PCs are kept off the fast path
+        // (fast_pc_ok), so their entries always reach step_body. The .out dump
+        // needs the return PC on the slow path too and is best-effort with JIT.
+        if self.dbg_any || env_on!("METAEMU_KDUMP") {
             static KD: std::sync::OnceLock<Vec<(u32, String, u32, String)>> = std::sync::OnceLock::new();
             let kd = KD.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',').filter_map(|e| {
                 let p: Vec<&str> = e.split(':').collect();
@@ -2204,6 +2221,16 @@ impl MetaCpu {
                 let kfrom = *KFROM.get_or_init(|| std::env::var("METAEMU_KDUMP_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
                 for (i, (kpc, aspec, l, pfx)) in kd.iter().enumerate() {
                     if pc != *kpc || self.instruction_count < kfrom { continue; }
+                    // METAEMU_KDUMP_IF=lo:hi (hex): only calls whose D1Ar1 (first arg,
+                    // e.g. a memcpy destination) lies in [lo,hi).
+                    static KIF: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+                    if let Some((lo, hi)) = *KIF.get_or_init(|| std::env::var("METAEMU_KDUMP_IF").ok().and_then(|v| {
+                        let (a, b) = v.split_once(':')?;
+                        Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, u32::from_str_radix(b.trim_start_matches("0x"), 16).ok()?))
+                    })) {
+                        let a1 = self.active_regs_ref().d1[3];
+                        if a1 < lo || a1 >= hi { continue; }
+                    }
                     let k = { let mut cnt = COUNT.lock().unwrap(); let k = cnt[i]; cnt[i] += 1; k };
                     if k >= nmax { continue; }
                     let r = self.active_regs_ref();
@@ -4048,6 +4075,24 @@ impl MetaCpu {
         let ca = (w >> 5) & 1 != 0;
         let base = if (w >> 24) & 1 != 0 { U_D1 } else { U_D0 };
         let du = if cond && ca { (w >> 1) & 0xf } else { base };
+        // DSP shift from an accumulator (gas parse_dalu ac_shift: bit0 set,
+        // source code 16..19 = ACx.0..3), e.g. 52040181 D ASL D0Re0,AC0.0,#0 and
+        // DR ASR D0Re0,AC0.0,#0xa in the 0286 EQ (0xB012D140/48): shift the
+        // accumulator and saturate to 32 bit. Reading D?.16 instead gave 0 and
+        // muted the 0286 EQ output. METAEMU_NO_ACSHIFT=1 restores the old path.
+        let s1c = (w >> 14) & 31;
+        if tp.ty == InsnType::Dsp && w & 1 != 0 && (16..20).contains(&s1c) && !cond && !env_on!("METAEMU_NO_ACSHIFT") {
+            let sh = if imm { (w >> 9) & 31 } else { self.rd(base, (w >> 9) & 31).unwrap_or(0) & 63 };
+            let n = tp.name;
+            let units: &[bool] = if w & 0x10 != 0 { &[false, true] } else if base == U_D1 { &[true] } else { &[false] };
+            for &u in units {
+                let v = self.active_regs_ref().acc[u as usize][(s1c & 3) as usize];
+                let r = if n.starts_with("ASR") { v >> sh } else if n.starts_with("LSR") { ((v as u64) >> sh) as i64 } else { v.checked_shl(sh).unwrap_or(0) };
+                let r = r.clamp(i32::MIN as i64, i32::MAX as i64) as i32 as u32;
+                let _ = self.wr(if u { U_D1 } else { U_D0 }, (w >> 19) & 31, r);
+            }
+            return Ok(Flow::Next);
+        }
         let a = self.rd(base, (w >> 14) & 31).unwrap();
         let sh = if imm { (w >> 9) & 31 } else { self.rd(base, (w >> 9) & 31).unwrap() & 31 };
         let n = tp.name;

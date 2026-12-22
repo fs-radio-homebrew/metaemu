@@ -30,6 +30,9 @@ pub struct FsbChannel {
     pub rxq: std::collections::VecDeque<u32>,
     /// Accumulated TX payload bytes for the in-flight class-20/43 list.
     pub mcp_tx: Vec<u8>,
+    /// Descriptor the live (audio-out) list walk is currently transferring:
+    /// read back through +0x00 like the hardware's current-node register.
+    pub cur_node: u32,
 }
 
 /// SPIM data register (0x02043360) as encoded in a descriptor/config word:
@@ -157,7 +160,7 @@ impl FsbEngine {
         {
             use std::io::Write;
             static D: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-            if let Some(d) = D.get_or_init(|| std::env::var("METAEMU_FSB_DUMP").ok()) {
+            if let Some(d) = D.get_or_init(|| std::env::var("METAEMU_FSB_DUMP").ok()).as_ref().filter(|_| len > 0) {
                 static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let head: String = tx.iter().take(32).map(|b| format!("{:02x}", b)).collect();
@@ -291,6 +294,13 @@ impl Peripheral for FsbEngine {
                         if n < 8 || n % 10000 == 0 { eprintln!("[MCP-STUB] pop#{n} ch{} word={:08x} left={}", ch, w, c.rxq.len()); }
                     }
                     w
+                } else if c.cur_node != 0 && !crate::env_flag!("METAEMU_NO_DMA_CURNODE") {
+                    // List mode: the MDC returns the descriptor being transferred.
+                    // The audio ISRs (0286 FUN_b00fbfe4 / FUN_b00fcdb8) read it and
+                    // locate it in their descriptor ring (FUN_800384fc) to count
+                    // the consumed buffers; 0 meant "none consumed", so the S/PDIF
+                    // framer refilled buffers the DMA was not playing (silence).
+                    c.cur_node
                 } else if c.ctrl_raw & 0x0400_0000 != 0 {
                     // Peripheral -> memory (RX): pop from bus RX FIFO
                     let mut bus = self.spi1.lock().unwrap();
@@ -402,6 +412,7 @@ impl Peripheral for FsbEngine {
     fn dma_list_exchange(&mut self, periph: u32, to_periph: bool, tx: &[u8], len: usize) -> Vec<u8> { self.list_exchange(periph, to_periph, tx, len) }
     fn dma_list_done(&mut self, ch: u8, irq: bool) { self.list_done(ch, irq) }
     fn dma_desc_done(&mut self, ch: u8) { self.desc_done(ch) }
+    fn dma_desc_current(&mut self, ch: u8, node: u32) { if let Some(c) = self.chans.get_mut(ch as usize) { c.cur_node = node; } }
     fn dma_exchange(&mut self, job: &DmaJob, tx: &[u8]) -> Vec<u8> { self.spi_exchange(job, tx) }
     fn take_bus_writes(&mut self) -> Vec<(u32, u32)> { std::mem::take(&mut self.pending_bus_writes) }
     fn dma_complete(&mut self, job: &DmaJob) {

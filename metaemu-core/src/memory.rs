@@ -248,14 +248,38 @@ impl Memory {
         let (cnt, periph, flags, mem) = (w(self, 1), w(self, 2), w(self, 3), w(self, 6));
         let words = flags & 0x1800_0000 == 0x0800_0000 && !crate::env_flag!("METAEMU_MDC_BYTE_COUNT");
         let len = (cnt & 0xFFFF) as usize * if words { 4 } else { 1 };
+        // An empty descriptor ends the chain (list done) instead of being
+        // replayed every microsecond (millions of 0-word lists, CPU burnt).
+        if len == 0 {
+            if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-LIVE] ch{} node {:#x} empty: list done", ch, node); }
+            p.lock().unwrap().dma_list_done(ch, cnt & 0x8000_0000 != 0);
+            return;
+        }
         let tx: Vec<u8> = (0..len as u32).map(|i| self.read8(mem.wrapping_add(i)).unwrap_or(0)).collect();
         if periph & 0x7F_FFFF == 0x5c00 { self.capture_spdif(&tx); }
         if crate::env_flag!("METAEMU_TRACE_SPDIF_CAPTURE") {
             let raw: Vec<u32> = tx.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             let nz = raw.iter().filter(|&&w| w & !0xff != 0).count();
             eprintln!("[LIVE] ch{} periph={:#x} mem={:#x} {} words nonzero_hi={} raw0={:08x?}", ch, periph, mem, raw.len(), nz, &raw[..raw.len().min(8)]);
+            // METAEMU_LIVE_PEEK=addr:nwords[,addr:nwords] (hex): firmware state
+            // (driver ring / ISR counters) printed with each live descriptor.
+            if let Ok(pk) = std::env::var("METAEMU_LIVE_PEEK") {
+                for e in pk.split(',') {
+                    let mut it = e.split(':');
+                    let a = it.next().and_then(|x| u32::from_str_radix(x.trim_start_matches("0x"), 16).ok());
+                    let n = it.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(8);
+                    if let Some(a) = a {
+                        let v: Vec<u32> = (0..n).map(|i| self.read32(a.wrapping_add(i * 4)).unwrap_or(0)).collect();
+                        eprintln!("[LIVE-PEEK] {:#x}: {:08x?}", a, v);
+                    }
+                }
+            }
         }
-        let _ = p.lock().unwrap().dma_list_exchange(periph, true, &tx, len);
+        {
+            let mut pl = p.lock().unwrap();
+            pl.dma_desc_current(ch, node);
+            let _ = pl.dma_list_exchange(periph, true, &tx, len);
+        }
         // Pace at the output stream's own rate (the audio bus format, the rate
         // the host plays it at): pacing at 44.1 kHz a 48 kHz stream made the
         // firmware produce 8% fewer frames than SDL consumes (periodic
@@ -832,9 +856,19 @@ impl Memory {
         if *LIVE.get_or_init(|| std::env::var("METAEMU_DMA_PACE").map_or(true, |v| v == "live")) {
             let periph = self.read32(first.wrapping_add(8)).unwrap_or(0);
             if matches!(periph & 0x7F_FFFF, 0x5c00 | 0x6400) {
+                // A new list on a channel that is still walking its old chain
+                // replaces it (the firmware re-programs the audio-out channel at
+                // a source switch). Ignoring it kept the pre-play ring of idle
+                // buffers looping forever: 0286 USB/stream playback was silent
+                // although the new buffers held the decoded audio.
+                // METAEMU_DMA_LIVE_KEEP=1 restores the old behaviour.
                 if self.live_desc.iter().any(|d| d.2 == ch) {
-                    if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-LIVE] ch{} start {:#x} ignored: channel running", ch, first); }
-                    return;
+                    if crate::env_flag!("METAEMU_DMA_LIVE_KEEP") {
+                        if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-LIVE] ch{} start {:#x} ignored: channel running", ch, first); }
+                        return;
+                    }
+                    if crate::env_flag!("METAEMU_TRACE_DMA_DEFER") { eprintln!("[DMA-LIVE] ch{} start {:#x} replaces the running chain", ch, first); }
+                    self.live_desc.retain(|d| d.2 != ch);
                 }
                 self.live_start(p, ch, first);
                 return;
