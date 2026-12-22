@@ -105,7 +105,7 @@ skin:
     - button_id: Menu
       keycode: 'f2'
       shape: { cx: 350, cy: 372, r: 22 }
-      panel: "ladder:1:5"
+      panel: "ladder:1:4"
     - button_id: Up
       keycode: 'up'
     - button_id: Down
@@ -153,7 +153,7 @@ skin:
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 250, cy: 372, r: 22 }
-      panel: "ladder:2:0"   # ladder:1:5 era il tasto Bluetooth
+      panel: "ladder:1:5"
   rotary_buttons:
     - label: standby-volume
       cx: 133
