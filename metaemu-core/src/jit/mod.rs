@@ -454,6 +454,7 @@ mod native {
         pub fn new(ld: *const u8, st: *const u8, range: *const u8, ex: *const u8, md: *const u8, drd: *const u8, dwr: *const u8, tmem: *const u8, lookup: *const u8) -> Option<Self> {
             let mut fb = settings::builder();
             fb.set("opt_level", "speed").ok()?;
+            fb.set("enable_verifier", if std::env::var_os("METAEMU_JIT_VERIFY").is_some() { "true" } else { "false" }).ok()?;
             let isa = cranelift_native::builder().ok()?.finish(settings::Flags::new(fb)).ok()?;
             let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
             jb.symbol("jit_ld", ld);

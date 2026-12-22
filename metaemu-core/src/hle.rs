@@ -201,7 +201,7 @@ impl MetaCpu {
             // udelay(us), us = D1Ar1. Time is charged as core cycles so the
             // next tick advances every TXTIMER by `us` microseconds.
             Kind::Udelay => {
-                if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE") || !env_on!("METAEMU_HLE_UDELAY") { return None; }
+                if a[0] > 1_000_000 || env_on!("METAEMU_NO_DELAY_HLE")  { return None; }
                 if env_on!("METAEMU_TRACE_UDELAY") { eprintln!("\n[UDELAY] us={} ret={:08x}", a[0], self.threads[self.active_thread as usize].regs.d1[4]); }
                 Out { d0: None, d1: None, writes: vec![], cycles: (a[0] + 1).saturating_mul(self.cpu_mhz) }
             }
@@ -213,6 +213,8 @@ impl MetaCpu {
             // best guess; it only shapes the emulated audio samples.
             Kind::DspGain => {
                 let n = y as i32;
+                // Opt-in (METAEMU_DSP_GAIN_HLE=1): the templates now run for real.
+                if !env_on!("METAEMU_DSP_GAIN_HLE") { return None; }
                 if n > 1 << 16 || self.memory.read32(self.threads[self.active_thread as usize].regs.pc + 0x28).ok() != Some(0x601C_6112) { return None; }
                 let (g, sh) = ((x & !0xFF) as i32 as i64, (x & 0xFF).min(31));
                 for i in 0..2 * n.max(0) as u32 {
@@ -231,7 +233,9 @@ impl MetaCpu {
                 // With the H11 template model the kernels run for real, so
                 // skipping is off by default (it would zero the PCM).
                 // METAEMU_DSP_SKIP=1 forces the skip; METAEMU_NO_DSP_SKIP kept.
-                if env_on!("METAEMU_NO_DSP_SKIP") || (crate::cpu::tmpl_h11() && !env_on!("METAEMU_DSP_SKIP")) { return None; }
+                // Opt-in only (METAEMU_DSP_SKIP=1): with HLE on by default the
+                // skip muted the 0286 EQ (0xB012CF78 has this prologue).
+                if env_on!("METAEMU_NO_DSP_SKIP") || !env_on!("METAEMU_DSP_SKIP") { return None; }
                 Out { d0: Some(0), d1: None, writes: vec![], cycles: 200 }
             }
             // BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, int num, BN_ULONG w)
@@ -323,7 +327,7 @@ impl MetaCpu {
                 // DspSkip entries only when the skip can fire (not with the
                 // default H11 template model): otherwise they only cost scan
                 // time and keep the kernel entries off the JIT/fast path.
-                let dsp_skip_on = !env_on!("METAEMU_NO_DSP_SKIP") && !(crate::cpu::tmpl_h11() && !env_on!("METAEMU_DSP_SKIP"));
+                let dsp_skip_on = !env_on!("METAEMU_NO_DSP_SKIP") && env_on!("METAEMU_DSP_SKIP");
                 if dsp_skip_on && w0 == DSP_TXMODE_ENTRY[0]
                     && (0..128).take_while(|&k| k == 0 || rd(i + k - 1) != 0xA320_08A0)
                         .any(|k| is_unexecutable_dsp(rd(i + k)))
@@ -483,11 +487,11 @@ impl MetaCpu {
     }
 }
 
-/// HLE of firmware routines is OFF by default: with the JIT the real code
-/// runs fast enough and gives identical results (METAEMU_HLE_VERIFY, 0
-/// mismatches). METAEMU_HLE=1 turns it back on (udelay additionally needs
-/// METAEMU_HLE_UDELAY=1). The ROM division slots are always native.
+/// HLE of firmware routines is ON by default (2026-12-22): the 0286/0037 USB
+/// playback spends most of T2 in OpenSSL bignum and a udelay busy-wait, and
+/// the native versions give identical results (METAEMU_HLE_VERIFY). Off with
+/// METAEMU_NO_HLE=1 (udelay only: METAEMU_NO_DELAY_HLE=1). The ROM division slots are always native.
 pub(crate) fn hle_on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("METAEMU_HLE").is_some() && std::env::var_os("METAEMU_NO_HLE").is_none())
+    *V.get_or_init(|| std::env::var_os("METAEMU_NO_HLE").is_none())
 }
