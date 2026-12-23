@@ -502,6 +502,8 @@ pub struct MetaCpu {
     /// Cycles to charge to TXTIMER for the NEXT step (cycle-accurate CPI model:
     /// set from the previously executed instruction's class cost).
     pending_cycles: u32,
+    /// Next look for the keypad driver's encoder block (emulated us).
+    enc_scan_us: u64,
     /// Core clock in MHz (cycles per TXTIMER microsecond); META122 @ 166 MHz
     /// (sdk/docs/PLATFORM.md). Override with METAEMU_CPU_MHZ.
     pub cpu_mhz: u32,
@@ -885,6 +887,7 @@ impl MetaCpu {
             mmio_regs: HashMap::new(),
             idle_us: 0,
             pending_cycles: 1,
+            enc_scan_us: 0,
             cpu_mhz: std::env::var("METAEMU_CPU_MHZ").ok().and_then(|v| v.parse().ok()).filter(|&v: &u32| v > 0).unwrap_or(166),
             cycle_frac: 0,
             idle_skip_pause: 0,
@@ -1344,12 +1347,21 @@ impl MetaCpu {
         self.step_body()
     }
 
+    /// Every 100 ms of emulated time until found: the keypad driver's block in
+    /// kernel RAM, for the encoder wiring.
+    fn read_encoder_block(&mut self) {
+        if self.memory.now_us < self.enc_scan_us { return; }
+        self.enc_scan_us = self.memory.now_us + 100_000;
+        let ram: Vec<u32> = crate::peripherals::ENC_RAM.step_by(4).map(|a| self.memory.read32(a).unwrap_or(0)).collect();
+        crate::peripherals::scan_encoder_block(&ram);
+    }
+
     /// Per-instruction bookkeeping before fetch: soft reset, bus masters,
     /// deferred DMA, scheduler, external IRQs, timers, triggers.
     fn step_prologue(&mut self) {
         if let Some(flags) = crate::peripherals::take_soft_reset() { self.soft_reset(flags); }
         if self.instruction_count & 0x3FF == 0 { self.memory.poll_masters(); }
-        if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); }
+        if self.instruction_count & 0x3F == 0 { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); if crate::peripherals::encoders_pending() { self.read_encoder_block(); } }
         if let Some(p) = self.pinned {
             self.active_thread = p;
         } else {
@@ -1805,7 +1817,7 @@ impl MetaCpu {
         // Nothing below is due more often than every min(irq_batch, 64) insns.
         if self.irq_batch != 8 || (a ^ b) >> 3 != 0 {
         if crossed(0x400) { self.memory.poll_masters(); }
-        if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); }
+        if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); if crate::peripherals::encoders_pending() { self.read_encoder_block(); } }
         if crossed(self.irq_batch) { self.tick_irq_sources(); self.deliver_irqs(); }
         if crossed(4096) && !self.itc_pending.is_empty() { let _ = self.itc_retry_pending(); }
         if crossed(64) && !self.itc_deferred.is_empty() { let _ = self.itc_flush_deferred(); }

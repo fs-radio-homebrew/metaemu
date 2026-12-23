@@ -136,6 +136,9 @@ pub fn load_from_flash(flash: &[u8]) {
 
 pub fn current() -> Option<KeyTable> { CURRENT.read().unwrap().clone() }
 
+/// Windows per ladder of the current product.
+pub fn levels() -> usize { CURRENT.read().unwrap().as_ref().map_or(9, |t| t.thresholds.len()) }
+
 /// ADC sample in the middle of ladder window `idx` of the current product.
 pub fn ladder_value(idx: i32) -> u16 {
     const STD: [u16; 9] = [77, 188, 300, 411, 522, 633, 744, 856, 967];

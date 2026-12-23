@@ -120,5 +120,5 @@ skin:
 # Front-panel encoders 0 and 1: phase inputs and direction.
 panel:
   encoders:
-    - { a: "ladder:1:4", b: "ladder:2:4", invert: false }
+    - { a: "ladder:1:5", b: "ladder:2:5", invert: false }
     - { a: "gpio:7:8", b: "gpio:7:9", invert: false }

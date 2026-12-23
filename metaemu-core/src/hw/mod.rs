@@ -101,7 +101,8 @@ pub struct BootCfg {
 /// the encoder inputs from the board: encoder 0 is a pair of ladder bits,
 /// encoder 1 a pair of GPIO lines. Each phase is `"ladder:<ch>:<idx>"` or
 /// `"gpio:<bank>:<pin>"`.
-///   0037: enc0 ladder:1:4 / ladder:2:4, enc1 gpio:7:8 / gpio:7:9 (default)
+/// An encoder that is not listed gets the wiring the running kernel reports.
+///   0037: enc0 ladder:1:4 / ladder:2:4, enc1 gpio:7:8 / gpio:7:9
 ///   0286: enc0 ladder:1:8 / ladder:2:7, enc1 gpio:7:9 / gpio:7:8
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct PanelCfg {
@@ -949,19 +950,22 @@ pub fn build(cfg: &HwConfig, flash: Vec<u8>, usb_dir: Option<PathBuf>) -> Result
         Some(keys) => set_dfu_keys(keys.ch1, keys.ch2),
         None => set_dfu_keys(0, 0),
     }
-    // Encoder wiring of the front panel (default: 0037).
+    // Encoder wiring of the front panel: the config, else what the kernel's
+    // keypad driver says once it runs (0037 until then).
     {
-        use crate::peripherals::emu_strap::{set_encoder, PhaseSrc};
+        use crate::peripherals::emu_strap::{detect_encoders, set_encoder, PhaseSrc};
+        let mut detect = 0b11u8;
         set_encoder(0, PhaseSrc::Ladder(1, 4), PhaseSrc::Ladder(2, 4), false);
         set_encoder(1, PhaseSrc::Gpio(7, 8), PhaseSrc::Gpio(7, 9), true);
         if let Some(p) = cfg.panel.as_ref() {
             for (i, e) in p.encoders.iter().enumerate().take(2) {
                 match (PhaseSrc::parse(&e.a), PhaseSrc::parse(&e.b)) {
-                    (Some(a), Some(b)) => set_encoder(i, a, b, e.invert),
+                    (Some(a), Some(b)) => { set_encoder(i, a, b, e.invert); detect &= !(1 << i); }
                     _ => eprintln!("[HW] {}: bad panel.encoders[{}] {:?}", cfg.id, i, e),
                 }
             }
         }
+        detect_encoders(detect);
     }
 
     eprintln!(

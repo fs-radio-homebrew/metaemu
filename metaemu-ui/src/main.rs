@@ -640,7 +640,7 @@ impl EmulatorApp {
     }
 
     /// METAEMU_UI_SCRIPT="<s>:<action>;...": `key <name>`, `down <x> <y>`,
-    /// `right <x> <y>`, `double <x> <y>`, `up`, `text <chars>`, `shot <file.bmp>`, `quit`, at seconds since start.
+    /// `right <x> <y>`, `double <x> <y>`, `up`, `text <chars>`, `wheel <+-1> <x> <y>`, `shot <file.bmp>`, `quit`, at seconds since start.
     fn run_script(&mut self) {
         while self.script.front().map_or(false, |(t, _)| self.start.elapsed().as_secs_f32() >= *t) {
             let (_, a) = self.script.pop_front().unwrap();
@@ -661,6 +661,7 @@ impl EmulatorApp {
                 Some("down" | "right") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: num(1), y: num(2) }),
                 Some("text") => self.handle_event(&Event::TextInput { timestamp: 0, window_id: 0, text: p[1..].join(" ") }),
                 Some("double") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 2, x: num(1), y: num(2) }),
+                Some("wheel") => self.handle_event(&Event::MouseWheel { timestamp: 0, window_id: 0, which: 0, x: 0.0, y: num(1), direction: sdl3::mouse::MouseWheelDirection::Normal, mouse_x: num(2), mouse_y: num(3) }),
                 Some("up") => self.handle_event(&Event::MouseButtonUp { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: 0.0, y: 0.0 }),
                 Some("shot") => {
                     let _ = self.render();

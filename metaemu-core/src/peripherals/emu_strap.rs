@@ -230,6 +230,83 @@ pub fn set_encoder(enc: usize, a: PhaseSrc, b: PhaseSrc, invert: bool) {
 }
 static ENC_INVERT: [std::sync::atomic::AtomicBool; 2] =
     [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(true)];
+/// Encoders whose wiring still has to be read from the running kernel.
+static ENC_PENDING_WIRING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Read the wiring of the encoders in `mask` (bit 0/1) from the kernel once it
+/// is up: the product config does not list them.
+pub fn detect_encoders(mask: u8) { ENC_PENDING_WIRING.store(mask, Ordering::Relaxed); }
+pub fn encoders_pending() -> bool { ENC_PENDING_WIRING.load(Ordering::Relaxed) != 0 }
+
+/// Kernel RAM searched by [`scan_encoder_block`].
+pub const ENC_RAM: std::ops::Range<u32> = 0x8200_8000..0x8200_C000;
+/// Look for the keypad driver's encoder block in a dump of kernel RAM (words)
+/// and take the wiring from it.
+///
+/// `keypad_open` copies the board's description into its runtime block `S`:
+/// `S+0x9A/0x9B` = key bits of the two phases of encoder 0 (one per ladder),
+/// `S+0x9C/0xA0` = GPIO bank bases and `S+0xA4/0xA5` = pins of encoder 1 (zero
+/// when it is not fitted). `S+0x64` = number of encoders.
+pub fn scan_encoder_block(ram: &[u32]) {
+    let Some((l, g)) = find_encoder_block(ram, crate::hw::keytable::levels()) else { return };
+    let mask = ENC_PENDING_WIRING.swap(0, Ordering::Relaxed);
+    for (e, w) in [Some(l), g].into_iter().enumerate() {
+        let Some(w) = w else { continue };
+        if mask >> e & 1 == 0 { continue; }
+        ENC_WIRING.write().unwrap()[e] = w;
+        // Products list the two GPIO lines in either order, but the knob turns
+        // the same way: wheel up = louder with the higher pin first (0037, 0041).
+        if let [PhaseSrc::Gpio(_, a), PhaseSrc::Gpio(_, b)] = w { ENC_INVERT[e].store(a < b, Ordering::Relaxed); }
+    }
+    let c = encoder_config();
+    let e1 = if g.is_some() { format!("{} / {}", c[1].a, c[1].b) } else { "not fitted".into() };
+    eprintln!("[KEYS] encoder 0: {} / {}, encoder 1: {e1} (kernel keypad block)", c[0].a, c[0].b);
+}
+
+/// `ram` starts at `ENC_RAM`.
+fn find_encoder_block(ram: &[u32], levels: usize) -> Option<([PhaseSrc; 2], Option<[PhaseSrc; 2]>)> {
+    // Encoder 0 has one phase on each ladder.
+    let ladder = |w: u32| {
+        let [.., a, b] = w.to_le_bytes().map(usize::from);
+        (a < levels && (levels..2 * levels).contains(&b)).then(|| [PhaseSrc::Ladder(1, a as i32), PhaseSrc::Ladder(2, (b - levels) as i32)])
+    };
+    let bank = |v: u32| (v & 0xFFF == 0 && (0x0205_0000..0x0205_C000).contains(&v)).then(|| (v >> 12 & 0xF) as usize);
+    let two = ram.windows(4).find_map(|w| {
+        let (ba, bb) = (bank(w[1])?, bank(w[2])?);
+        let [pa, pb, ..] = w[3].to_le_bytes();
+        if pa >= 32 || pb >= 32 || (ba, pa) == (bb, pb) { return None; }
+        Some((ladder(w[0])?, Some([PhaseSrc::Gpio(ba, pa as u32), PhaseSrc::Gpio(bb, pb as u32)])))
+    });
+    // Without GPIO bases there is little to recognise: only where the block is
+    // known to be in some kernel version (2.5 .. 2.14).
+    two.or_else(|| [0x8D24usize, 0x8D34, 0x8D3C, 0x91D4, 0x9334, 0x95D4, 0x9734].iter().find_map(|s| {
+        let w = |o: usize| ram.get((s + o - 0x8000) / 4).copied();
+        let empty = [0x90, 0x94, 0x9C, 0xA0, 0xA4].iter().all(|&o| w(o) == Some(0));
+        if !empty || !(1..=3).contains(&(w(0x64)? & 0xFFFF)) || w(0x98)? & 0xFFFF != 0 { return None; }
+        Some((ladder(w(0x98)?)?, None))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encoder_block() {
+        // 0041: bits 8/17, GPIO bank 7 pins 9/8.
+        let ram = [0, 0x0205_7000, 0, 0x1108_0000, 0x0205_7000, 0x0205_7000, 0x0000_0809, 0];
+        let (l, g) = find_encoder_block(&ram, 9).unwrap();
+        assert_eq!(l, [PhaseSrc::Ladder(1, 8), PhaseSrc::Ladder(2, 8)]);
+        assert_eq!(g, Some([PhaseSrc::Gpio(7, 9), PhaseSrc::Gpio(7, 8)]));
+        // The bases are written before the key bits.
+        assert!(find_encoder_block(&[0, 0x0205_7000, 0x0205_7000, 0x0809], 9).is_none());
+        // 0442: one encoder, block at 0x82009334.
+        let mut ram = vec![0u32; 0x1000];
+        ram[(0x1334 + 0x64) / 4] = 1;
+        assert!(find_encoder_block(&ram, 9).is_none());
+        ram[(0x1334 + 0x98) / 4] = 0x1108_0000;
+        assert_eq!(find_encoder_block(&ram, 9).unwrap(), ([PhaseSrc::Ladder(1, 8), PhaseSrc::Ladder(2, 8)], None));
+    }
+}
+
 /// Active encoder phases as (source, level) pairs.
 fn enc_phases() -> [(PhaseSrc, bool); 4] {
     let w = *ENC_WIRING.read().unwrap();
