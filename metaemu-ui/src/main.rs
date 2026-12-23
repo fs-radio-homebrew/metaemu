@@ -164,6 +164,8 @@ pub struct EmulatorApp {
     ui_busy_ns: u64,
     /// Interface summary (USB/WIFI/ETH/NET), shown in the badge.
     if_text: String,
+    /// File name of the loaded flash (or RAM image), shown in the status bar.
+    image_name: String,
     wifi_assoc: Option<bool>,
     canvas: sdl3::render::Canvas<sdl3::video::Window>,
     initial_threads: [metaemu_core::ThreadContext; metaemu_core::NUM_HW_THREADS],
@@ -324,6 +326,7 @@ impl EmulatorApp {
             host_prev: (0, 0, 0),
             ui_busy_ns: 0,
             if_text: String::new(),
+            image_name: String::new(),
             wifi_assoc: None,
             canvas,
             skin,
@@ -824,12 +827,25 @@ impl EmulatorApp {
         }
     }
 
+    /// Status bar at the bottom of the window with the name of the loaded flash,
+    /// kept within `text_w` pixels (the load badge can be on its right).
+    fn draw_name_bar(&mut self, win_w: u32, y: u32, h: u32, text_w: u32) -> anyhow::Result<()> {
+        self.canvas.set_draw_color(Color::RGB(20, 20, 30));
+        self.canvas.fill_rect(Rect::new(0, y as i32, win_w, h))?;
+        let max = (text_w.saturating_sub(16) / 8) as usize;
+        let line = std::ffi::CString::new(name_line(&self.image_name, max))?;
+        self.canvas.set_draw_color(Color::RGB(200, 205, 220));
+        unsafe { sdl3::sys::render::SDL_RenderDebugText(self.canvas.raw(), 8.0, y as f32 + (h as f32 - 8.0) / 2.0, line.as_ptr()); }
+        Ok(())
+    }
+
     /// CPU-load graph (G): emulated threads T0..T3, total load, emulation
     /// speed and host threads over the last HIST_LEN samples, with a time
     /// axis (mm:ss since start, same clock as the [LOAD]/[SLOW]/[IF] log lines).
-    fn draw_load_graph(&mut self) {
+    /// `wh`: height available above the status bar.
+    fn draw_load_graph(&mut self, wh: u32) {
         if !self.show_graph || self.load_hist.len() < 2 { return; }
-        let Ok((ww, wh)) = self.canvas.output_size() else { return };
+        let Ok((ww, _)) = self.canvas.output_size() else { return };
         let (ww, wh) = (ww as f32, wh as f32);
         let gh = (wh * 0.42).clamp(140.0, 320.0);
         let (x0, y0, gw) = (44.0f32, wh - gh - 22.0, ww - 44.0 - 200.0);
@@ -936,12 +952,12 @@ impl EmulatorApp {
 
         // Status bar at bottom
         let status_y = win_h as i32 - STATUS_H as i32;
-        self.canvas.set_draw_color(Color::RGB(20, 20, 30));
-        self.canvas.fill_rect(Rect::new(0, status_y, win_w, STATUS_H))?;
+        let badge = 8 * self.load_text.lines().map(|l| l.len()).max().unwrap_or(0) as u32 + 30;
+        self.draw_name_bar(win_w, status_y.max(0) as u32, STATUS_H, win_w.saturating_sub(badge))?;
 
         // Present (the load badge goes in the status bar, off the display)
         self.draw_load_badge(status_y as f32 + 4.0);
-        self.draw_load_graph();
+        self.draw_load_graph(win_h.saturating_sub(STATUS_H));
         if self.keys.on { self.keys.draw(&mut self.canvas, win_w, win_h, None, None); }
         self.canvas.present();
         Ok(())
@@ -982,7 +998,8 @@ impl EmulatorApp {
 
     /// Render the reference photo background with the OLED overlaid on the
     /// display area, plus the debug overlay in the corner.
-    fn render_skin(&mut self, win_w: u32, win_h: u32) -> anyhow::Result<()> {
+    fn render_skin(&mut self, win_w: u32, full_h: u32) -> anyhow::Result<()> {
+        let win_h = full_h.saturating_sub(NAME_BAR_H).max(1);
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
 
@@ -1010,8 +1027,9 @@ impl EmulatorApp {
             self.keys.draw(&mut self.canvas, win_w, win_h, self.skin.as_ref(), Some(bg));
         } else {
             self.draw_load_badge(6.0);
-            self.draw_load_graph();
+            self.draw_load_graph(win_h);
         }
+        self.draw_name_bar(win_w, win_h, NAME_BAR_H, win_w)?;
         self.canvas.present();
         Ok(())
     }
@@ -1323,6 +1341,7 @@ fn main() -> anyhow::Result<()> {
 
     let product = product_name(boot_mode == BootMode::FlashDump, &path, hw_path.as_deref(), product_id.as_deref());
 
+    let image_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut app = match boot_mode {
         BootMode::RamImage => EmulatorApp::new_ram(path, scale, hw_path.clone(), product_id.clone())?,
         BootMode::FlashDump => {
@@ -1341,6 +1360,7 @@ fn main() -> anyhow::Result<()> {
     };
     app.canvas.window_mut().set_title(&window_title(product.as_deref()))?;
     app.if_text = if_text;
+    app.image_name = image_name;
     if net {
         let forwards = net_fwd.iter().map(|r| r.parse()).collect::<anyhow::Result<Vec<_>>>()?;
         let st = lock_emu(&app.emu);
@@ -1438,6 +1458,29 @@ fn detect_skin_id(flash: &std::path::Path) -> Option<String> {
 
 /// Plain UI: height of the status bar and margin around the display.
 const STATUS_H: u32 = 30;
+/// Height of the status bar under the product photo.
+const NAME_BAR_H: u32 = 20;
+
+/// Text of the status bar in at most `max` characters: a long name loses its
+/// middle (product id and version are at the two ends). SDL's debug font is
+/// ASCII only.
+fn name_line(name: &str, max: usize) -> String {
+    let c: Vec<char> = name.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { '?' }).collect();
+    if c.len() <= max { return c.into_iter().collect(); }
+    if max < 8 { return c.into_iter().take(max).collect(); }
+    let head = (max - 3) / 2;
+    let tail = max - 3 - head;
+    c[..head].iter().chain("...".chars().collect::<Vec<_>>().iter()).chain(c[c.len() - tail..].iter()).collect()
+}
+#[cfg(test)]
+mod name_line_tests {
+    #[test]
+    fn fits() {
+        assert_eq!(super::name_line("a.bin", 20), "a.bin");
+        assert_eq!(super::name_line("ir-mmi-0020_V2.5.15.bin", 13), "ir-mm...5.bin");
+        assert_eq!(super::name_line("citt\u{e0}.bin", 20), "citt?.bin");
+    }
+}
 const MARGIN: u32 = 10;
 
 /// Largest `w` x `h` proportioned rectangle that fits in `area`, centred.
