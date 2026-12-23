@@ -92,6 +92,7 @@ key code, name where the code tells it; `?` = probable). With the radio running:
    the knobs, turn the mouse wheel over the `knob` rows.
 2. Click its button on the photo. An empty spot creates a new round button.
 
+`F2` or a double click on a photo button renames it (Enter = ok, Esc = cancel).
 Right click clears a button, `A` gives the keys with a certain name to the free
 buttons of the same name, `S` writes `config/<id>.yaml` (only the assignment
 lines change, comments stay), `K` leaves. If a knob turns the wrong way, click its

@@ -180,6 +180,8 @@ pub struct EmulatorApp {
     mouse_ladder: Option<usize>,
     /// Key setup mode (K).
     keys: keysetup::KeySetup,
+    /// SDL text input is on.
+    typing: bool,
     /// METAEMU_UI_SCRIPT: scripted input for unattended UI tests.
     script: std::collections::VecDeque<(f32, String)>,
 }
@@ -330,6 +332,7 @@ impl EmulatorApp {
             last_bg: None,
             mouse_ladder: None,
             keys: Default::default(),
+            typing: false,
             script: std::env::var("METAEMU_UI_SCRIPT").unwrap_or_default().split(';')
                 .filter_map(|s| { let (t, a) = s.split_once(':')?; Some((t.trim().parse().ok()?, a.trim().to_string())) }).collect(),
         })
@@ -354,6 +357,12 @@ impl EmulatorApp {
             }
 
             self.run_script();
+            // The keyboard types text only while a name is being edited.
+            if self.keys.typing() != self.typing {
+                self.typing = !self.typing;
+                let (ti, w) = (self.canvas.window().subsystem().text_input(), self.canvas.window());
+                if self.typing { ti.start(w) } else { ti.stop(w) }
+            }
 
             // Update input state
             self.input_handler.frame_end();
@@ -533,9 +542,10 @@ impl EmulatorApp {
                 if !*repeat || matches!(*key, Keycode::Up | Keycode::Down) { self.keys.key_down(*key, self.skin.as_mut()); }
             }
             KeyUp { .. } | MouseButtonUp { .. } if self.keys.on => self.keys.release(),
-            MouseButtonDown { mouse_btn, x, y, .. } if self.keys.on => {
+            TextInput { text, .. } if self.keys.on => self.keys.text(text),
+            MouseButtonDown { mouse_btn, x, y, clicks, .. } if self.keys.on => {
                 let w = self.canvas.output_size().map_or(0, |s| s.0);
-                self.keys.mouse_down(*x, *y, *mouse_btn == sdl3::mouse::MouseButton::Right, w, self.skin.as_mut(), self.last_bg);
+                self.keys.mouse_down(*x, *y, *mouse_btn == sdl3::mouse::MouseButton::Right, w, self.skin.as_mut(), self.last_bg, *clicks);
             }
             MouseWheel { y, mouse_x, mouse_y, .. } if self.keys.on && *y != 0.0 && {
                 let w = self.canvas.output_size().map_or(0, |s| s.0);
@@ -630,7 +640,7 @@ impl EmulatorApp {
     }
 
     /// METAEMU_UI_SCRIPT="<s>:<action>;...": `key <name>`, `down <x> <y>`,
-    /// `right <x> <y>`, `up`, `shot <file.bmp>`, `quit`, at seconds since start.
+    /// `right <x> <y>`, `double <x> <y>`, `up`, `text <chars>`, `shot <file.bmp>`, `quit`, at seconds since start.
     fn run_script(&mut self) {
         while self.script.front().map_or(false, |(t, _)| self.start.elapsed().as_secs_f32() >= *t) {
             let (_, a) = self.script.pop_front().unwrap();
@@ -649,6 +659,8 @@ impl EmulatorApp {
                     });
                 },
                 Some("down" | "right") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: num(1), y: num(2) }),
+                Some("text") => self.handle_event(&Event::TextInput { timestamp: 0, window_id: 0, text: p[1..].join(" ") }),
+                Some("double") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 2, x: num(1), y: num(2) }),
                 Some("up") => self.handle_event(&Event::MouseButtonUp { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: 0.0, y: 0.0 }),
                 Some("shot") => {
                     let _ = self.render();

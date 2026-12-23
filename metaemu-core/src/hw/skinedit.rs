@@ -14,6 +14,10 @@ pub enum Edit {
     KnobPress(usize, Option<String>),
     /// `panel_encoder:` of `rotary_buttons[i]`.
     KnobEncoder(usize, Option<usize>),
+    /// `button_id:` of `buttons[i]`.
+    ButtonName(usize, String),
+    /// `label:` of `rotary_buttons[i]`.
+    KnobName(usize, String),
     /// New round button: name, centre and radius (image pixels), panel action.
     NewButton { id: String, cx: f32, cy: f32, r: f32, panel: String },
     /// Direction (`invert:`) of the two encoders; the wiring is only written
@@ -56,6 +60,21 @@ fn items(lines: &[String], h: usize) -> Vec<(usize, usize)> {
     }).collect()
 }
 
+/// Trailing comment of a `key: value  # comment` line, with its spacing.
+fn comment(l: &str) -> &str {
+    let (mut quote, mut prev) = (None, ' ');
+    for (i, c) in l.char_indices() {
+        match quote {
+            Some(q) => if c == q { quote = None; },
+            None if (c == '"' || c == '\'') && (prev == ' ' || prev == c) => quote = Some(c),
+            None if c == '#' && prev.is_whitespace() => return &l[l[..i].trim_end().len()..],
+            None => {}
+        }
+        prev = c;
+    }
+    ""
+}
+
 fn set_field(lines: &mut Vec<String>, section: &str, list: &str, i: usize, key: &str, val: Option<String>) -> Result<()> {
     let sk = lines.iter().position(|l| l.starts_with(&format!("{section}:"))).ok_or_else(|| anyhow!("no {section}: section"))?;
     let h = find_key(lines, sk + 1, block_end(lines, sk), list).ok_or_else(|| anyhow!("no {list}: in the {section} section"))?;
@@ -64,7 +83,8 @@ fn set_field(lines: &mut Vec<String>, section: &str, list: &str, i: usize, key: 
         (Some(k), Some(v)) => {
             let ind = " ".repeat(indent(&lines[k]));
             let dash = if lines[k].trim_start().starts_with("- ") { "- " } else { "" };
-            lines[k] = format!("{ind}{dash}{key}: {v}");
+            let tail = comment(&lines[k]).to_string();
+            lines[k] = format!("{ind}{dash}{key}: {v}{tail}");
         }
         (Some(k), None) => {
             anyhow::ensure!(!lines[k].trim_start().starts_with("- "), "{key} is the first field of its item");
@@ -148,6 +168,14 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String> {
                 want.buttons.get_mut(*i).ok_or_else(|| anyhow!("buttons[{i}]"))?.panel = v.clone();
                 set_field(&mut lines, "skin", "buttons", *i, "panel", q(v))?;
             }
+            Edit::ButtonName(i, n) => {
+                want.buttons.get_mut(*i).ok_or_else(|| anyhow!("buttons[{i}]"))?.button_id = n.clone();
+                set_field(&mut lines, "skin", "buttons", *i, "button_id", Some(format!("'{}'", n.replace('\'', "''"))))?;
+            }
+            Edit::KnobName(i, n) => {
+                want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.label = n.clone();
+                set_field(&mut lines, "skin", "rotary_buttons", *i, "label", Some(format!("'{}'", n.replace('\'', "''"))))?;
+            }
             Edit::KnobPress(i, v) => {
                 want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.panel_press = v.clone();
                 set_field(&mut lines, "skin", "rotary_buttons", *i, "panel_press", q(v))?;
@@ -204,6 +232,17 @@ mod tests {
         assert!(out.contains("      panel: \"ladder:2:2\"\n") && !out.contains("ladder:1:4"));
         assert!(out.contains("      r: 9\n      panel_press: \"ladder:1:7\"\n      panel_encoder: 1\npanel:\n"));
         assert_eq!(out.lines().count(), Y.lines().count() + 3);
+    }
+
+    #[test]
+    fn renames() {
+        let out = apply(Y, &[
+            Edit::ButtonName(0, "Radio's #1".into()), Edit::KnobName(0, "Volume".into()),
+            Edit::NewButton { id: "key 1:5".into(), cx: 1.0, cy: 2.0, r: 3.0, panel: "ladder:1:5".into() },
+            Edit::ButtonName(2, "Sleep".into()),
+        ]).unwrap();
+        assert!(out.contains("    - button_id: 'Radio''s #1'   # keep\n"), "{out}");
+        assert!(out.contains("    - label: 'Volume'\n") && out.contains("- button_id: 'Sleep'\n") && !out.contains("key 1:5"));
     }
 
     #[test]

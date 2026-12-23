@@ -38,6 +38,10 @@ pub struct KeySetup {
     edits: Vec<Edit>,
     /// An encoder direction changed (I).
     enc_dirty: bool,
+    /// Control last clicked on the photo.
+    cur: Option<usize>,
+    /// Name being typed, and whether it is still the old one (F2).
+    rename: Option<(String, bool)>,
     /// Product config to save to.
     pub path: Option<std::path::PathBuf>,
 }
@@ -110,15 +114,20 @@ impl KeySetup {
         (i < self.rows.len()).then_some(i)
     }
 
-    pub fn mouse_down(&mut self, x: f32, y: f32, right: bool, win_w: u32, skin: Option<&mut SkinView>, bg: Option<Rect>) {
+    pub fn mouse_down(&mut self, x: f32, y: f32, right: bool, win_w: u32, skin: Option<&mut SkinView>, bg: Option<Rect>, clicks: u8) {
+        let mut skin = skin;
+        if self.rename.is_some() { self.end_rename(skin.as_deref_mut(), true); }
         if let Some(i) = self.row_at(x, y, win_w) {
             self.sel = i;
+            self.cur = None;
             if !right { self.press(); }
             return;
         }
         if x >= win_w.saturating_sub(PANEL_W) as f32 { return; }
         let (Some(skin), Some(bg)) = (skin, bg) else { return };
         let hit = skin.control_index(bg, x, y);
+        self.cur = hit;
+        if hit.is_some() && !right && clicks == 2 { self.start_rename(Some(skin)); return; }
         if right {
             if let Some(i) = hit { self.assign(skin, i, None); }
             return;
@@ -127,7 +136,7 @@ impl KeySetup {
             (Some(i), true) => { let a = self.rows[self.sel].act; self.assign(skin, i, Some(a)); self.armed = false; }
             (Some(i), false) => {
                 let c = &skin.controls[i];
-                let Some((ch, idx)) = c.ladder else { self.msg = format!("'{}' has no key: try the keys on the right", c.id); return };
+                let Some((ch, idx)) = c.ladder else { self.msg = format!("'{}' has no key yet (F2: rename)", c.id); return };
                 if let Some(k) = self.rows.iter().position(|r| r.act == Action::Ladder(ch, idx)) { self.sel = k; }
                 panel_ladder(ch, Some(idx));
                 self.held = Some(ch);
@@ -136,12 +145,15 @@ impl KeySetup {
             (None, true) => {
                 let (Action::Ladder(ch, idx), Some((px, py))) = (self.rows[self.sel].act, skin.to_image(bg, x, y)) else { return };
                 let name = self.rows[self.sel].name.trim_end_matches('?').to_string();
-                let id = if name.is_empty() { format!("key {ch}:{idx}") } else { name };
+                let unnamed = name.is_empty();
+                let id = if unnamed { format!("key {ch}:{idx}") } else { name };
                 let panel = format!("ladder:{ch}:{idx}");
                 let r = skin.add_button(&id, px, py, (ch, idx));
                 self.edits.push(Edit::NewButton { id: id.clone(), cx: px, cy: py, r, panel });
                 self.msg = format!("new button '{id}'");
                 self.armed = false;
+                self.cur = Some(skin.controls.len() - 1);
+                if unnamed { self.start_rename(Some(skin)); }
             }
             (None, false) => {}
         }
@@ -192,6 +204,41 @@ impl KeySetup {
         self.msg = format!("{n} keys assigned by name");
     }
 
+    /// Text input is wanted while a name is being typed.
+    pub fn typing(&self) -> bool { self.on && self.rename.is_some() }
+
+    /// Rename the button clicked last, or the one that has the selected key.
+    fn start_rename(&mut self, skin: Option<&mut SkinView>) {
+        let Some(skin) = skin else { return };
+        self.release();
+        if self.cur.is_none() {
+            if let Some(Action::Ladder(ch, i)) = self.rows.get(self.sel).map(|r| r.act) { self.cur = skin.controls.iter().position(|c| c.ladder == Some((ch, i))); }
+        }
+        let Some(c) = self.cur.and_then(|i| skin.controls.get(i)) else { self.msg = "F2: click a button on the photo first".into(); return };
+        self.armed = false;
+        self.rename = Some((c.id.clone(), true));
+        self.msg = "type the name, Enter = ok, Esc = cancel".into();
+    }
+
+    fn end_rename(&mut self, skin: Option<&mut SkinView>, keep: bool) {
+        let (Some((name, _)), Some(skin), Some(i)) = (self.rename.take(), skin, self.cur) else { return };
+        let c = &mut skin.controls[i];
+        let name = name.trim().to_string();
+        if !keep || name.is_empty() || name == c.id { self.msg = format!("'{}' not renamed", c.id); return; }
+        self.msg = format!("'{}' is now '{name}'", c.id);
+        self.edits.push(match c.src { Src::Button(b) => Edit::ButtonName(b, name.clone()), Src::Knob(k) => Edit::KnobName(k, name.clone()) });
+        c.id = name;
+    }
+
+    /// Typed characters; the first one replaces the old name.
+    pub fn text(&mut self, t: &str) {
+        if let Some((s, old)) = self.rename.as_mut() {
+            if *old { s.clear(); *old = false; }
+            s.extend(t.chars().filter(|c| !c.is_control()));
+            while s.chars().count() > 32 { s.pop(); }
+        }
+    }
+
     fn dirty(&self) -> bool { self.enc_dirty || !self.edits.is_empty() }
 
     /// Reverse the encoder of the selected `knob` row.
@@ -217,10 +264,20 @@ impl KeySetup {
     }
 
     pub fn key_down(&mut self, key: Keycode, skin: Option<&mut SkinView>) {
+        if let Some((s, old)) = self.rename.as_mut() {
+            match key {
+                Keycode::Return | Keycode::KpEnter => self.end_rename(skin, true),
+                Keycode::Escape => self.end_rename(skin, false),
+                Keycode::Backspace => { s.pop(); *old = false; }
+                _ => {}
+            }
+            return;
+        }
         match (key, skin) {
-            (Keycode::Up, _) => { self.sel = self.sel.saturating_sub(1); self.armed = false; }
-            (Keycode::Down, _) => { self.sel = (self.sel + 1).min(self.rows.len().saturating_sub(1)); self.armed = false; }
+            (Keycode::Up, _) => { self.cur = None; self.sel = self.sel.saturating_sub(1); self.armed = false; }
+            (Keycode::Down, _) => { self.cur = None; self.sel = (self.sel + 1).min(self.rows.len().saturating_sub(1)); self.armed = false; }
             (Keycode::Space | Keycode::Return, _) => self.press(),
+            (Keycode::F2, s) => self.start_rename(s),
             (Keycode::A, Some(s)) => self.auto(s),
             (Keycode::S, _) => self.save(),
             (Keycode::I, _) => self.invert(),
@@ -236,17 +293,20 @@ impl KeySetup {
         if let (Some(s), Some(bg)) = (skin, bg) {
             let cur = self.rows.get(self.sel).map(|r| r.act);
             let mut used: Vec<(f32, f32, f32)> = Vec::new();
-            for ctl in &s.controls {
+            for (n, ctl) in s.controls.iter().enumerate() {
                 let mine = match cur {
                     Some(Action::Ladder(ch, i)) => ctl.ladder == Some((ch, i)),
                     Some(Action::Encoder(e)) => matches!(ctl.src, Src::Knob(_)) && ctl.encoder == Some(e),
                     None => false,
                 };
                 let col = if mine { Color::RGB(80, 200, 255) } else if ctl.ladder.is_some() { Color::RGB(60, 220, 90) } else { Color::RGB(255, 150, 30) };
+                let picked = self.cur == Some(n);
+                let typed = if picked { self.rename.as_ref() } else { None };
+                let col = if typed.is_some() { Color::RGB(255, 240, 90) } else if picked { Color::RGB(255, 255, 255) } else { col };
                 let r = s.control_rect(bg, ctl);
                 c.set_draw_color(col);
                 for k in 0..2 { let _ = c.draw_rect(FRect::new(r.x - k as f32, r.y - k as f32, r.w + 2.0 * k as f32, r.h + 2.0 * k as f32)); }
-                let l = match ctl.ladder { Some((ch, i)) => format!("{} {ch}:{i}", ctl.id), None => format!("{} ?", ctl.id) };
+                let l = if let Some((t, _)) = typed { format!("{t}_") } else { match ctl.ladder { Some((ch, i)) => format!("{} {ch}:{i}", ctl.id), None => format!("{} ?", ctl.id) } };
                 let tw = 8.0 * l.chars().count() as f32;
                 let tx = (r.x + r.w / 2.0 - tw / 2.0).clamp(0.0, (win_w.saturating_sub(PANEL_W) as f32 - tw).max(0.0));
                 // First free line above the button, then below it.
@@ -260,7 +320,9 @@ impl KeySetup {
         c.set_draw_color(Color::RGB(24, 26, 34));
         let _ = c.fill_rect(FRect::new(x, 0.0, PANEL_W as f32, win_h as f32));
         text(c, x + 8.0, 8.0, &format!("KEY SETUP{}", if !self.dirty() { "" } else { "  * not saved" }), Color::RGB(255, 255, 255));
-        let help = ["1 click a key here: watch the display", "2 click its button on the photo", "  (empty spot = new button)", "right click on the photo: clear", "arrows + space: try with the keyboard", "A: assign the known names  S: save", "I: reverse the selected knob  K: leave"];
+        let help = ["1 click a key here: watch the display", "2 click its button on the photo", "  (empty spot = new button)", "right click on the photo: clear its key",
+            "F2 or double click on the photo: rename", "arrows + space: try with the keyboard",
+            "A: assign the known names  S: save", "I: reverse the selected knob  K: leave"];
         let foot = win_h as f32 - 12.0 * help.len() as f32 - 34.0;
         let vis = (((foot - LIST_Y) / ROW_H) as usize).max(1);
         let enc = encoder_config();
