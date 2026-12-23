@@ -1090,7 +1090,9 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
             } else {
                 ctx.spim0(d.has("ksz"))
             };
-            Arc::new(Mutex::new(Spi1Master::new(base, bus)))
+            let mut m = Spi1Master::new(base, bus);
+            if !d.has("at45") { m = m.with_boot_flash(ctx.spi1(0x0200_1000)); }
+            Arc::new(Mutex::new(m))
         }
         DevKind::GpioBanks => {
             let spi = ctx.spi1(0x0200_1000);

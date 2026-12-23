@@ -166,15 +166,30 @@ pub struct Spi1Master {
     base: u32,
     regs: [u32; 0x100], // indexed by byte offset
     bus: Arc<Mutex<Spi1Bus>>,
+    /// SPIM0 only: the bus with the AT45, see `with_boot_flash`.
+    boot_flash: Option<Arc<Mutex<Spi1Bus>>>,
 }
 
 impl Spi1Master {
     pub fn new(base: u32, bus: Arc<Mutex<Spi1Bus>>) -> Self {
-        Self { base, regs: [0; 0x100], bus }
+        Self { base, regs: [0; 0x100], bus, boot_flash: None }
+    }
+
+    /// Image B can read the boot script through port 0 (this master, CS bank 0
+    /// pin 1) instead of port 1, with the same DMA peripheral select
+    /// (0x01010CD8): 0203, 0259, 0260, 0289. Its transfers are recognised by the
+    /// DMA burst fields of +0x00 (bits 31:24), which the core driver never
+    /// sets; only then the AT45 answers here. In the core the port belongs to
+    /// the KSZ8851, with its own FIFO and interrupt line.
+    pub fn with_boot_flash(mut self, flash: Arc<Mutex<Spi1Bus>>) -> Self { self.boot_flash = Some(flash); self }
+
+    /// Bus addressed by the current configuration.
+    fn sel(&self) -> &Arc<Mutex<Spi1Bus>> {
+        match &self.boot_flash { Some(b) if self.regs[0] & 0xFF00_0000 != 0 => b, _ => &self.bus }
     }
 
     fn read_fifo(&mut self) -> u32 {
-        let mut bus = self.bus.lock().unwrap();
+        let mut bus = self.sel().lock().unwrap();
         if !bus.rx.is_empty() { bus.rx.pop_front().unwrap() as u32 } else { 0xFF }
     }
 }
@@ -187,23 +202,23 @@ impl Peripheral for Spi1Master {
             0x00 => {
                 // Config register. After a DMA transfer completes, image B polls
                 // this until it equals the end-of-buffer address (dst + len).
-                let end = self.bus.lock().unwrap().dma_end;
+                let end = self.sel().lock().unwrap().dma_end;
                 if end != 0 { end } else { self.regs[o] }
             }
             0x04 => self.regs[o] & 0xFFF,
             0x08 => 0, // start register reads as 0 (transfer complete; bit0 self-clears)
-            0x24 => self.bus.lock().unwrap().rx.len() as u32,
+            0x24 => self.sel().lock().unwrap().rx.len() as u32,
             // FIFO flags: 0x8 RX not empty, 0x4 complete, 0x2 TX not full.
-            0x28 => (if self.bus.lock().unwrap().rx.is_empty() { 0 } else { 0x8 }) | 0x4 | 0x2,
-            0x30 => self.bus.lock().unwrap().status(),
+            0x28 => (if self.sel().lock().unwrap().rx.is_empty() { 0 } else { 0x8 }) | 0x4 | 0x2,
+            0x30 => self.sel().lock().unwrap().status(),
             // spim_isr reads +0x48 when handling status bit 0x40 (read-to-clear).
             // Per-event status clear registers read by spim_isr / pio_done:
             // +0x38 bit1, +0x3C bit3 (done), +0x40 bit2, +0x44 bit5, +0x48 bit6 (DMA).
             0x38 | 0x3C | 0x40 | 0x44 | 0x48 => {
                 let bit = match o { 0x38 => 0x02, 0x3C => 0x08, 0x40 => 0x04, 0x44 => 0x20, _ => 0x40 };
-                let mut b = self.bus.lock().unwrap(); b.spim_status &= !bit; b.update_irq(); self.regs[o]
+                let mut b = self.sel().lock().unwrap(); b.spim_status &= !bit; b.update_irq(); self.regs[o]
             }
-            0x60 => { let v = self.read_fifo(); self.bus.lock().unwrap().update_irq(); v }
+            0x60 => { let v = self.read_fifo(); self.sel().lock().unwrap().update_irq(); v }
             _ => self.regs.get(o).copied().unwrap_or(0),
         })
     }
@@ -212,27 +227,27 @@ impl Peripheral for Spi1Master {
         if trace_mmio() { eprintln!("[SPI1] W {:#x} reg[{}] <- {:#x}", addr, o, val); }
         if o < self.regs.len() { self.regs[o] = val; }
         if o == 0x2C && crate::env_flag!("METAEMU_TRACE_SPIM_IE") {
-            eprintln!("[SPIM_IE] {:#x} <- {:#x} status={:#x}", self.base, val, self.bus.lock().unwrap().status());
+            eprintln!("[SPIM_IE] {:#x} <- {:#x} status={:#x}", self.base, val, self.sel().lock().unwrap().status());
         }
-        if o == 0x2C { let mut b = self.bus.lock().unwrap(); b.spim_ie = val & 0x7F; b.update_irq(); }
+        if o == 0x2C { let mut b = self.sel().lock().unwrap(); b.spim_ie = val & 0x7F; b.update_irq(); }
         // A config write supersedes the ROM/imageB end-of-DMA poll value.
-        if o == 0x00 { self.bus.lock().unwrap().dma_end = 0; }
-        if o == 0x08 && val & 1 == 0 { self.bus.lock().unwrap().dma_rx_early = 0; }
+        if o == 0x00 { self.sel().lock().unwrap().dma_end = 0; }
+        if o == 0x08 && val & 1 == 0 { self.sel().lock().unwrap().dma_rx_early = 0; }
         // (Re)configuring or (re)starting the master flushes the RX FIFO, so
         // bytes clocked in by earlier TX-only transfers (e.g. the LCD) do not
         // raise a stale RX-data interrupt in a later PIO transfer.
-        if o == 0x00 || o == 0x08 { let mut b = self.bus.lock().unwrap(); if b.dma_end == 0 { b.rx.clear(); } b.update_irq(); }
+        if o == 0x00 || o == 0x08 { let mut b = self.sel().lock().unwrap(); if b.dma_end == 0 { b.rx.clear(); } b.update_irq(); }
         // +0x04 = byte count - 1 (spim_write_dma: param_4 - 1).
         // +0x04 bit16 set: open-ended transfer (no count / no done event).
         if o == 0x08 && val & 1 != 0 {
             let c = self.regs[0x04];
-            self.bus.lock().unwrap().xfer_left = if c & 0x10000 != 0 { 0 } else { (c & 0xFFFF) + 1 };
+            self.sel().lock().unwrap().xfer_left = if c & 0x10000 != 0 { 0 } else { (c & 0xFFFF) + 1 };
         }
         // PIO data: full-duplex byte exchange with the selected slave.
         // With RX DMA requests enabled (+0x4C bit0) the received bytes are
         // delivered by the MDC RX list instead of the PIO FIFO.
         if o == 0x60 {
-            let mut b = self.bus.lock().unwrap();
+            let mut b = self.sel().lock().unwrap();
             if self.regs[0x00] & 0x300 == 0x200 {
                 // cfg bits[9:8] = 2: receive-only. spim_write_dma writes one
                 // dummy to +0x60 and the master clocks the whole count: the

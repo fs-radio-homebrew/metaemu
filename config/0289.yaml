@@ -4,10 +4,6 @@ soc:
   model: fs1230
   module: fs2026-5-WB
 devices:
-# fsccp-scb: the boot AT45 is on the second SPI master (0x02043500), not on 0x02043300
-- kind: spi_master
-  base: '0x02043500'
-  flags: [at45]
 - kind: adc
   base: '0x02047000'
   name: adc

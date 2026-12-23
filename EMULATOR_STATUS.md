@@ -739,3 +739,15 @@ Five independent causes, all in the emulator or in the board configs:
 
 `METAEMU_FWLOG=<log_enabled>:<log>` (hex) prints the firmware log of other cores
 (0041 V2.10.13c: `8003e9b0:8003f080`).
+
+### Boot flash on SPI port 0 (0203, 0259, 0260, 0289)
+
+Image B reads the boot script of these products through SPIM0 (0x02043500, CS
+bank 0 pin 1). The PIO tail of every record came from an empty FIFO (0xFF) and
+corrupted the code (`A3011CFF`). `Spi1Master::with_boot_flash` lets the AT45
+answer there only while +0x00 holds the boot loader's DMA burst fields (bits
+31:24); in the core the port belongs to the KSZ8851 with its own interrupt line,
+so no `at45` entry is needed in the board config (sharing the bus made the
+SPIM1 interrupt storm on 0203). 0203/0259/0260 now run the core, but their
+display transport is still unknown. 0289 still stops with a T2 stack overflow
+(0xB2000018).
