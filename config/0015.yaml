@@ -92,6 +92,7 @@ skin:
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 472, cy: 259, r: 14 }
+      panel: "ladder:1:4"
   rotary_buttons:
     - label: volume
       cx: 426

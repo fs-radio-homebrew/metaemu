@@ -104,18 +104,23 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 62, cy: 437, r: 24 }
+      panel: "ladder:2:6"
     - button_id: Preset1
       keycode: 'f1'
       shape: { cx: 254, cy: 437, r: 13 }
+      panel: "ladder:2:0"
     - button_id: Preset2
       keycode: 'f2'
       shape: { cx: 306, cy: 437, r: 13 }
+      panel: "ladder:2:1"
     - button_id: Preset3
       keycode: 'f3'
       shape: { cx: 356, cy: 437, r: 13 }
+      panel: "ladder:2:3"
     - button_id: Preset4
       keycode: 'f4'
       shape: { cx: 408, cy: 437, r: 13 }
+      panel: "ladder:2:4"
     - button_id: Menu
       keycode: 'm'
       panel: "ladder:1:3"
@@ -123,6 +128,7 @@ skin:
     - button_id: Info
       keycode: 'i'
       shape: { cx: 910, cy: 437, r: 13 }
+      panel: "ladder:1:1"
     - button_id: Favourite
       keycode: 'f1'
       shape: { cx: 961, cy: 437, r: 13 }
@@ -139,3 +145,4 @@ skin:
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
       panel_press: "ladder:1:8"
+      panel_encoder: 1
