@@ -80,7 +80,7 @@ declared:
 # thresholds: 77,188,300,411,522,633,744,856,967; ladder:<ch>:<idx>, bit = idx + 9*(ch-1)
 #   bit  0  ladder:1:0   code 0x34  Play/Pause (CD cmd 0c02 alla pressione = play: il fw la usa per avviare il Program)
 #   bit  1  ladder:1:1   code 0x01  Select
-#   bit  2  ladder:1:2   code 0x02  Info? (per esclusione: chiude i popup, non cicla pagine; da verificare)
+#   bit  2  ladder:1:2   code 0x02  Back (corretto: Info/Back erano invertiti — codice 0x02 = Back)
 #   bit  3  ladder:1:3   code 0x26  Preset (0286)
 #   bit  4  ladder:1:4   code 0x00  Menu
 #   bit  5  ladder:1:5   code 0x12  Bluetooth (verificato: apre la sorgente Bluetooth)
@@ -90,7 +90,7 @@ declared:
 #   bit 10  ladder:2:1   code 0x2B  Stop (CD cmd 0c01 al rilascio = stop: il fw la manda anche come stop automatico)
 #   bit 11  ladder:2:2   code 0x29  Prev (in CD invia cmd 03 [0c 43])
 #   bit 12  ladder:2:3   code 0x2A  Next (in CD invia cmd 03 [0c 44])
-#   bit 13  ladder:2:4   code 0x03  Back
+#   bit 13  ladder:2:4   code 0x03  Info (corretto: Info/Back erano invertiti — codice 0x03 = Info)
 #   bit 14  ladder:2:5   code 0x16  Sleep
 #   bit 15  ladder:2:6   code 0x0B  Mute
 skin:
@@ -113,11 +113,11 @@ skin:
     - button_id: Info
       keycode: 'i'
       shape: { x: 310, y: 284, w: 90, h: 20 }
-      panel: "ladder:1:2"   # da verificare: per esclusione (chiude i popup, non cicla pagine)
+      panel: "ladder:2:4"   # codice 0x03 — corretto: Info era invertito con Back
     - button_id: Back
       keycode: 'backspace'
       shape: { cx: 549, cy: 372, r: 22 }
-      panel: "ladder:2:4"
+      panel: "ladder:1:2"   # codice 0x02 — corretto: Back era invertito con Info
     - button_id: Mute
       keycode: 'mute'
       shape: { x: 40, y: 284, w: 90, h: 20 }

@@ -312,8 +312,7 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
       Corretto `sdk/docs/KEYMAP.md` §5b/§7.
 - [x] Tutti i 144 core decompressi in `unpack/core/<id>_<ver>/core.bin`
       (`extra-tools/extract_all_versions.py`).
-- [x] Ladder applicati a 64 config; corretti 0037, 0286 (Back 2:4, alarm 1:6,
-      standby 1:2, select 1:1) e 0020 (valori copiati da 0037).
+- [x] Ladder applicati a 64 config; corretti 0037, 0286 (Back 1:2 codice 0x02, Info 2:4 codice 0x03 — scambiati perché invertiti, alarm 1:6, standby 1:7, select 1:1) e 0020 (valori copiati da 0037).
 - [x] Sezione `panel.encoders` nello YAML (`ladder:<ch>:<idx>` / `gpio:<bank>:<pin>`,
       `invert`), default = cablaggio 0037. 0286: volume ladder 1:8/2:7, scroll
       GPIO 7 pin 9/8 (letti dal blocco keypad del kernel a runtime). Volume 0286
@@ -356,7 +355,7 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
       radio code | lcd | wifi | eth 
       0286       | OK  |....
 
-- [ ] capire come si fa a fare il boot dfu su hardware vero di 0286 (vedi sezione USB DFU: tasti Menu + `ladder:2:2`, finestre ADC ch1=450..488/ch2=219..257, scratch `0x02000008=0x10`, reset `0x02000004` bit0 — da verificare sull'hardware reale).
+- [ ] DFU su hardware reale 0286: procedura documentata nella sezione "USB DFU" (tasti Menu ch1=450..488 + `ladder:2:2` ch2=219..257, codice 0x29 Prev, scratch `0x02000008=0x10`, reset `0x02000004` bit0). Da verificare fisicamente sulla board. Con la correzione Info/Back (Back=1:2 codice 0x02, Info=2:4 codice 0x03), `ladder:2:2` rimane invariato (Prev).
 
 - [x] premendo standby, il display non si oscura → risolto su 0286 (Standby = ladder:1:7, schermo si annerisce)
 - [ ] gestire backlight
