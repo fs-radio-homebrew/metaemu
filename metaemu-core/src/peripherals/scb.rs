@@ -101,12 +101,17 @@ struct Pt2314 {
     spk_att_l: u8,        // 0..31
     spk_att_r: u8,
     stage: Option<AudioStage>,
+    /// Apply the speaker-attenuator mute (0x1F) to the host audio.
+    honor_mute: bool,
+    /// Last speaker attenuation other than the 0x1F mute code (L, R).
+    spk_open: (u8, u8),
 }
 
 impl Pt2314 {
     fn new() -> Self {
         Self { volume: 0, input_sel: 0, input_gain: 0, loudness_off: false,
-               bass: 0, treble: 0, spk_att_l: 0, spk_att_r: 0, stage: None }
+               bass: 0, treble: 0, spk_att_l: 0, spk_att_r: 0, stage: None,
+               honor_mute: crate::env_flag!("METAEMU_AMP_MUTE"), spk_open: (0, 0) }
     }
 
     fn with_stage(stage: AudioStage) -> Self {
@@ -120,12 +125,22 @@ impl Pt2314 {
     /// gain 0/3.75/7.5/11.25 dB. Speaker attenuator 0x1F is mute.
     fn refresh_stage(&self) {
         let Some(stage) = &self.stage else { return };
-        let spk = (self.spk_att_l.min(30) as f32 + self.spk_att_r.min(30) as f32) / 2.0;
+        // Without the mute, a channel set to 0x1F keeps its last open level.
+        let (l, r) = if self.honor_mute { (self.spk_att_l, self.spk_att_r) } else {
+            (if self.spk_att_l == 0x1F { self.spk_open.0 } else { self.spk_att_l },
+             if self.spk_att_r == 0x1F { self.spk_open.1 } else { self.spk_att_r })
+        };
+        let spk = (l.min(30) as f32 + r.min(30) as f32) / 2.0;
         let db = self.input_gain as f32 * 3.75
             - self.volume as f32 * 1.25
             - spk * 1.25;
         stage.set_gain_db(db);
-        stage.set_muted(self.spk_att_l == 0x1F || self.spk_att_r == 0x1F);
+        // The firmware keeps the amplifier muted for 30 UI ticks (~1.5 s) after
+        // the player enters "playing" (0xB0427370, pop suppression). On the
+        // radio the USB read and buffering fill that window; here audio starts
+        // at once and the first 1.5 s of every track were lost. The mute is
+        // therefore not applied unless METAEMU_AMP_MUTE=1.
+        stage.set_muted(self.honor_mute && (self.spk_att_l == 0x1F || self.spk_att_r == 0x1F));
     }
 
     fn parse_cmd(&mut self, cmd: u8) {
@@ -138,8 +153,8 @@ impl Pt2314 {
                 let db = if code & 8 != 0 { -(((code & 7) as i8) + 1) * 2 } else { (code & 7) as i8 * 2 };
                 if cmd & 0x10 == 0 { self.bass = db; } else { self.treble = db; }
             }
-            0b110 => self.spk_att_l = cmd & 0x1F,                           // spk att L
-            0b111 => self.spk_att_r = cmd & 0x1F,                           // spk att R
+            0b110 => { self.spk_att_l = cmd & 0x1F; if self.spk_att_l != 0x1F { self.spk_open.0 = self.spk_att_l; } } // spk att L
+            0b111 => { self.spk_att_r = cmd & 0x1F; if self.spk_att_r != 0x1F { self.spk_open.1 = self.spk_att_r; } } // spk att R
             _ => {}
         }
         self.refresh_stage();
@@ -836,9 +851,12 @@ mod tests {
         // Speaker attenuator 0x1F on both channels (0b110xxxxx / 0b111xxxxx).
         send(&mut scb, 0xDF);
         send(&mut scb, 0xFF);
-        assert!(stage.is_muted(), "speaker attenuation 31 dB must mute the host sink");
+        // The mute is not applied by default (see refresh_stage /
+        // METAEMU_AMP_MUTE): the level stays the one before the mute.
+        assert!(!stage.is_muted(), "the 0x1F mute is honoured only with METAEMU_AMP_MUTE=1");
+        assert!((stage.gain() - 0.1778).abs() < 0.001, "gain = {}", stage.gain());
         path.push(&[1000, -1000]);
-        assert_eq!(bus.drain(8), vec![0, 0], "a muted chain keeps the sink fed with silence");
+        assert_eq!(bus.drain(8).len(), 2, "the chain keeps the sink fed");
         let _ = irq;
     }
 
