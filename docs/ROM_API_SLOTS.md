@@ -253,28 +253,34 @@ sito che usi il valore di ritorno come `dst`).
    `loaders/rom/rom.S`, orfani zero in entrambe le direzioni).
 5. Riconciliare 0x268/0x26c (§6) con `AUDIO_RX_LOADBASE.md`.
 
-## Soft-float double slots of the SDK <= 2.6 cores (2026-12-20)
+## Soft-float slots of the SDK <= 2.6 cores (2026-12-20, completed 2026-12-23)
 
-0015 V2.5.15/V2.6.17, 0036 V2.5.15, 0052 V2.6.17 and the other 2.5/2.6 cores
-call libgcc double helpers through the ROM table. Unimplemented, they spun in
-`_rom_api_unimpl` and the boot never reached the UI. They are identified from
-the call sites (0015 V2.6.17 `@0x40074A9C`: ratio `b/a*256` and `a/b*2^28`;
-`@0x40351100`: `if (x < 32.0) x += y`, `max(x - n, 0)`; `@0x403027FC`: ring
-buffer shift) and serviced natively in `metaemu-core/src/cpu.rs`
-(`METAEMU_NO_ROM_DF=1` disables). A double travels in a register pair with
-the **high word in D1** (`D1Ar1`/`D1Ar3`/`D1Re0`) and the **low word in D0**
-(`D0Ar2`/`D0Ar4`/`D0Re0`), like the 64-bit integer helpers.
+The 2.5/2.6 cores call the libgcc soft-float helpers through the ROM table.
+Unimplemented, the calling thread spins in `_rom_api_unimpl` for ever: 0020
+V2.5.15 lost T3 in libm `floor()` (slot 0x028) as soon as WiFi was associated,
+which looked like a saturated CPU (0.3x). Serviced natively by
+`rom_soft_float` in `metaemu-core/src/cpu.rs` (`METAEMU_NO_ROM_DF=1` disables).
 
-| slot | function | evidence |
-|---|---|---|
-| 0x004 | `__adddf3` | accumulator capped at 32.0 |
-| 0x018 | `__divdf3` | used both ways (`b/a`, `a/b`) |
-| 0x024, 0x030 | double compare (`< 0` if a < b, NaN -> 1) | `CMP D0Re0,#0` + `BLT`/`BGE`/`SETLLT` |
-| 0x058 | `__fixdfsi` (unsigned for a >= 0) | result stored as an int |
-| 0x07c | `__floatunsidf` | argument `D1Ar1` |
-| 0x084 | `__muldf3` | `x 256.0`, `x 2^28` |
-| 0x094 | `__subdf3` | result clamped at 0 by the caller |
-| 0x0a4 | `memmove(dst, src, n)` | ring-buffer shift (overlapping) |
+A double travels in a register pair, **high word in D1** (`D1Ar1`/`D1Ar3`/
+`D1Re0`), **low word in D0** (`D0Ar2`/`D0Ar4`/`D0Re0`). A float takes one
+register: `D1Ar1`, `D0Ar2` -> `D0Re0`. The slots follow the alphabetical order
+of the libgcc names. Evidence: call sites of 0020 V2.5.15 (28 slots used).
 
-Which of 0x024/0x030 is `__ltdf2` and which `__ledf2`/`__cmpdf2` is not
-settled: both call sites only test `< 0`.
+| slot | function | slot | function |
+|---|---|---|---|
+| 0x004 / 0x008 | `__adddf3` / `__addsf3` | 0x050 | `__extendsfdf2` |
+| 0x018 / 0x01c | `__divdf3` / `__divsf3` | 0x058 / 0x060 | `__fixdfsi` / `__fixsfsi` |
+| 0x020 / 0x038 * | `__eqdf2` / `__eqsf2` | 0x068 / 0x070 | `__fixunsdfsi` / `__fixunssfsi` |
+| 0x024 / 0x03c | `__gedf2` / `__gesf2` | 0x07c / 0x080 | `__floatsidf` / `__floatsisf` (signed) |
+| 0x028 / 0x040 * | `__gtdf2` / `__gtsf2` | 0x084 / 0x088 | `__muldf3` / `__mulsf3` |
+| 0x02c / 0x044 | `__ledf2` / `__lesf2` | 0x08c / 0x090 | `__negdf2` / `__negsf2` |
+| 0x030 / 0x048 | `__ltdf2` / `__ltsf2` | 0x094 / 0x098 | `__subdf3` / `__subsf3` |
+| 0x034 / 0x04c * | `__nedf2` / `__nesf2` | 0x09c | `__truncdfsf2` |
+
+(*) float slots 0x038, 0x040, 0x04c: from the position only, no caller seen.
+Not implemented, no caller seen: 0x00c, 0x010, 0x014 and the 64-bit integer
+conversions expected at 0x054, 0x05c, 0x064, 0x06c, 0x074, 0x078.
+0x0a4 is `memmove(dst, src, n)` (ring-buffer shift, 0015 V2.6.17 `@0x403027FC`).
+
+A thread entering the trap is reported once per slot:
+`[ROM] T3 stuck: ROM API slot 0x028 not implemented, called from 8001e45c`.

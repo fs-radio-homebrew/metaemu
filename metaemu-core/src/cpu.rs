@@ -380,6 +380,61 @@ pub enum ExceptionKind { IllegalInstruction, MemoryFault, DivideByZero, Debug }
 #[derive(Debug, Clone, Default)]
 pub struct Fault { pub pc: u32, pub insn: u32, pub what: String }
 
+/// ROM API slots 0x004..0x09C: libgcc soft-float helpers, in the alphabetical
+/// order of their names (docs/ROM_API_SLOTS.md). `a` = D1Ar1, D0Ar2, D1Ar3,
+/// D0Ar4: a double is (high word in D1, low word in D0), a float takes one
+/// register. Returns (D0Re0, D1Re0 when the result is a double).
+fn rom_soft_float(slot: u32, a: [u32; 4]) -> Option<(u32, Option<u32>)> {
+    let (x, y) = (f64::from_bits((a[0] as u64) << 32 | a[1] as u64), f64::from_bits((a[2] as u64) << 32 | a[3] as u64));
+    let (f, g) = (f32::from_bits(a[0]), f32::from_bits(a[1]));
+    let d = |v: f64| { let v = v.to_bits(); Some((v as u32, Some((v >> 32) as u32))) };
+    let s = |v: f32| Some((v.to_bits(), None));
+    let i = |v: i32| Some((v as u32, None));
+    // Comparison result; an unordered pair gives -1 for ge/gt, 1 for the others.
+    let cmp = |o: Option<std::cmp::Ordering>, nan: i32| i(o.map_or(nan, |o| o as i32));
+    match slot {
+        0x004 => d(x + y), 0x008 => s(f + g),
+        0x018 => d(x / y), 0x01c => s(f / g),
+        0x024 | 0x028 => cmp(x.partial_cmp(&y), -1),                 // ge gt
+        0x020 | 0x02c | 0x030 | 0x034 => cmp(x.partial_cmp(&y), 1),  // eq le lt ne
+        0x03c | 0x040 => cmp(f.partial_cmp(&g), -1),
+        0x038 | 0x044 | 0x048 | 0x04c => cmp(f.partial_cmp(&g), 1),
+        0x050 => d(f as f64),
+        0x058 => i(x as i32), 0x060 => i(f as i32),
+        0x068 => i(x as u32 as i32), 0x070 => i(f as u32 as i32),
+        0x07c => d(a[0] as i32 as f64), 0x080 => s(a[0] as i32 as f32),
+        0x084 => d(x * y), 0x088 => s(f * g),
+        0x08c => d(-x), 0x090 => s(-f),
+        0x094 => d(x - y), 0x098 => s(f - g),
+        0x09c => s(x as f32),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod rom_soft_float_tests {
+    use super::rom_soft_float as rf;
+    fn dd(x: f64, y: f64) -> [u32; 4] { let (x, y) = (x.to_bits(), y.to_bits()); [(x >> 32) as u32, x as u32, (y >> 32) as u32, y as u32] }
+    fn rd(r: Option<(u32, Option<u32>)>) -> f64 { let (l, h) = r.unwrap(); f64::from_bits((h.unwrap() as u64) << 32 | l as u64) }
+    #[test]
+    fn doubles() {
+        assert_eq!(rd(rf(0x94, dd(1.5, 4.0))), -2.5);
+        assert_eq!(rd(rf(0x7c, [-3i32 as u32, 0, 0, 0])), -3.0);
+        assert_eq!(rf(0x58, dd(-2.9, 0.0)).unwrap().0 as i32, -2);
+        assert_eq!(rf(0x28, dd(1e300, 0.0)).unwrap().0 as i32, 1);
+        assert_eq!(rf(0x24, dd(f64::NAN, 0.0)).unwrap().0 as i32, -1);
+        assert_eq!(rf(0x30, dd(f64::NAN, 0.0)).unwrap().0 as i32, 1);
+    }
+    #[test]
+    fn floats() {
+        let ff = |a: f32, b: f32| [a.to_bits(), b.to_bits(), 0, 0];
+        assert_eq!(f32::from_bits(rf(0x98, ff(1.0, 0.5)).unwrap().0), 0.5);
+        assert_eq!(rf(0x48, ff(-1.0, 0.0)).unwrap().0 as i32, -1);
+        assert_eq!(rf(0x60, ff(-7.9, 0.0)).unwrap().0 as i32, -7);
+        assert_eq!(rf(0x98, ff(1.0, 0.5)).unwrap().1, None); // D1Re0 untouched
+    }
+}
+
 /// A METAEMU_CALLWATCH entry that has not returned yet.
 #[derive(Debug, Clone)]
 pub struct PendingCall { pub thread: u8, pub func: u32, pub ret: u32, pub sp: u32, pub args: [u32; 5], pub insn: u64 }
@@ -1864,6 +1919,28 @@ impl MetaCpu {
         pc = next; tr = nt; tn = nt.n; end = nend; last = nlast;
         self.slice_left -= 1;
         }
+        // METAEMU_JIT_PROF=from:every (decimal insns): instructions run natively per
+        // (thread, trace start), printed and cleared every `every` instructions.
+        // Unlike METAEMU_PCSAMPLE it leaves the JIT on.
+        if crate::env_flag!("METAEMU_JIT_PROF") {
+            static CFG: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+            let (from, every) = *CFG.get_or_init(|| std::env::var("METAEMU_JIT_PROF").ok()
+                .and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or((0, 200_000_000)));
+            static H: std::sync::Mutex<Option<(HashMap<(usize, u32), u64>, u64)>> = std::sync::Mutex::new(None);
+            if self.instruction_count >= from {
+                let mut g = H.lock().unwrap();
+                let (h, next) = g.get_or_insert_with(|| (HashMap::new(), self.instruction_count + every));
+                *h.entry((t, pc)).or_insert(0) += total;
+                if self.instruction_count >= *next {
+                    *next = self.instruction_count + every;
+                    let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, *k)).collect();
+                    v.sort_unstable_by(|a, b| b.cmp(a));
+                    eprintln!("\n[JITPROF] insn {} t={:.2}s native {:.1}%", self.instruction_count, self.emulated_us() as f64 / 1e6, v.iter().map(|x| x.0).sum::<u64>() as f64 * 100.0 / every as f64);
+                    for (n, (th, p)) in v.iter().take(40) { eprintln!("[JITPROF] T{} {:08x} {:.2}%", th, p, *n as f64 * 100.0 / every as f64); }
+                    h.clear();
+                }
+            }
+        }
         self.pending_cycles = acc_cyc.min(u32::MAX as u64) as u32;
         Some(total as u32)
     }
@@ -2254,9 +2331,7 @@ impl MetaCpu {
         // sites (0015 V2.6.17 @0x40074A9C, @0x40351100): a double travels in a
         // register pair with the HIGH word in D1 (D1Ar1/D1Ar3/D1Re0) and the
         // LOW word in D0 (D0Ar2/D0Ar4/D0Re0), like the 64-bit integer helpers.
-        //   0x004 __adddf3   0x018 __divdf3   0x024/0x030 compare (<0 if a<b, NaN -> 1)
-        //   0x058 __fixdfsi  0x07c __floatunsidf   0x084 __muldf3
-        //   0x094 __subdf3 (x - n, then clamped at 0 by the caller)
+        //   0x004..0x09c: see rom_soft_float (table in docs/ROM_API_SLOTS.md)
         //   0x0a4 memmove(dst, src, n) (ring-buffer shift @0x403027FC)
         // Stubs at 0x80001FFC + slot. METAEMU_NO_ROM_DF=1 disables.
         if (0x8000_1FFC..0x8000_2100).contains(&pc) && !env_on!("METAEMU_NO_ROM_DF") {
@@ -2270,23 +2345,14 @@ impl MetaCpu {
                 r.d0[0] = dst; r.pc = ret;
                 return Ok(StopReason::None);
             }
-            if matches!(slot, 0x004 | 0x018 | 0x024 | 0x030 | 0x058 | 0x07c | 0x084 | 0x094) {
+            if let Some((lo, hi)) = {
                 let r = self.active_regs_ref();
-                let ret = r.d1[4];
-                let a = f64::from_bits((r.d1[3] as u64) << 32 | r.d0[3] as u64);
-                let b = f64::from_bits((r.d1[2] as u64) << 32 | r.d0[2] as u64);
-                let ia = r.d1[3];
-                let (lo, hi): (u32, u32) = match slot {
-                    0x018 => { let v = (a / b).to_bits(); (v as u32, (v >> 32) as u32) }
-                    0x084 => { let v = (a * b).to_bits(); (v as u32, (v >> 32) as u32) }
-                    0x004 => { let v = (a + b).to_bits(); (v as u32, (v >> 32) as u32) }
-                    0x094 => { let v = (a - b).to_bits(); (v as u32, (v >> 32) as u32) }
-                    0x07c => { let v = (ia as f64).to_bits(); (v as u32, (v >> 32) as u32) }
-                    0x058 => { let v = if a < 0.0 { a as i32 as u32 } else { a as u32 }; (v, 0) }
-                    _ => { let v: i32 = if a < b { -1 } else if a == b { 0 } else { 1 }; (v as u32, 0) }
-                };
+                rom_soft_float(slot, [r.d1[3], r.d0[3], r.d1[2], r.d0[2]])
+            } {
                 let r = self.active_regs();
-                r.d0[0] = lo; r.d1[0] = hi; r.pc = ret;
+                r.d0[0] = lo;
+                if let Some(hi) = hi { r.d1[0] = hi; }
+                r.pc = r.d1[4];
                 return Ok(StopReason::None);
             }
         }
@@ -2328,6 +2394,17 @@ impl MetaCpu {
             let r = self.active_regs();
             r.d0[0] = 1; r.pc = ret;
             return Ok(StopReason::None);
+        }
+        // A thread that enters the trap never comes back: say so once per slot,
+        // or it only shows up as a saturated CPU.
+        if pc == 0x8000_2314 {
+            let slot = self.last_rom_slot[t as usize];
+            static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap();
+            if !seen.contains(&slot) {
+                seen.push(slot);
+                eprintln!("[ROM] T{} stuck: ROM API slot {:#05x} not implemented, called from {:08x}", t, slot, self.active_regs_ref().d1[4]);
+            }
         }
         // METAEMU_ROM_UNIMPL_RET0=1 (diagnostic, opt-in): an unimplemented ROM
         // API slot returns 0 instead of spinning, logging slot/caller/args once
