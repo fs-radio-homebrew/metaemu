@@ -2964,11 +2964,20 @@ impl MetaCpu {
             let r = &mut self.threads[t].regs;
             r.d1[3] = a[0]; r.d0[3] = a[1]; r.d1[2] = a[2]; r.d0[2] = a[3]; r.d1[1] = a[4];
             r.d1[4] = MAGIC; r.pc = f;
+            // The interrupted code can be a DSP kernel with modulo addressing on
+            // (0015 V2.5.15 synthesis window: TXMODE 0x31E, TXMRSIZE 0xBB0). It
+            // must not apply to the handler: A0StP wrapped inside the DSP
+            // buffer size and the handler returned to 0.
+            r.ct[1] = 0;
         }
         self.pinned = Some(t as u8);
         let mut n = 0u32;
         while self.threads[t].regs.pc != MAGIC {
-            if n > 500_000 { self.pinned = saved_pin; anyhow::bail!("guest_call {:#x} on T{} did not return", f, t); }
+            if n > 500_000 {
+                let (pc, sp) = (self.threads[t].regs.pc, self.threads[t].regs.a0[0]);
+                self.pinned = saved_pin;
+                anyhow::bail!("guest_call {:#x} on T{} did not return (pc {:08x} sp {:08x}, called at pc {:08x} sp {:08x} txmode {:x})", f, t, pc, sp, saved.pc, saved.a0[0], saved.ct[1]);
+            }
             self.step()?; n += 1;
         }
         let res = (self.threads[t].regs.d0[0], self.threads[t].regs.d1[0]);
