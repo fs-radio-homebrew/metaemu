@@ -114,6 +114,9 @@ struct App {
 }
 
 /// A move/resize-in-progress on a surface.
+/// DragState index used when the display rectangle is being dragged.
+const DISPLAY_IDX: usize = usize::MAX;
+
 struct DragState {
     index: usize,
     mode: DragMode,
@@ -146,6 +149,8 @@ struct Editor {
     orig_display: Option<DisplayRegion>,
     /// True once the user draws a new display surface.
     display_dirty: bool,
+    /// True while the display rectangle is the selected surface (move/resize).
+    display_sel: bool,
     /// The original config file text (comments and all), so saving splices the
     /// `skin:` block without touching the rest.
     orig_config: String,
@@ -298,7 +303,7 @@ impl App {
         Ok(Self {
             sdl,
             canvas,
-            ed: Editor { image, display, surfaces, preserved, orig_display, display_dirty: false, orig_config, selected: None, tool: Tool::Select, anchor: None, scroll: 0, status, dirty: false },
+            ed: Editor { image, display, surfaces, preserved, orig_display, display_dirty: false, display_sel: false, orig_config, selected: None, tool: Tool::Select, anchor: None, scroll: 0, status, dirty: false },
             png: PathBuf::from(png),
             out: out.to_path_buf(),
             mouse: (0.0, 0.0),
@@ -550,6 +555,30 @@ impl App {
             (MouseButton::Left, Tool::Rect | Tool::Circle | Tool::Rotary | Tool::Display | Tool::Led) => e.anchor = Some((ix, iy)),
             (MouseButton::Left, Tool::Select) => {
                 let hit_i = e.surfaces.iter().position(|s| s.shape.contains(ix, iy));
+                // The display rectangle is selectable/movable like a surface
+                // (buttons on top of it win the hit test).
+                let hit_d = hit_i.is_none()
+                    && e.display.map_or(false, |r| Shape::Rect(r).contains(ix, iy));
+                if hit_d {
+                    if e.display_sel {
+                        let r = e.display.unwrap();
+                        let mode = if self.shift { DragMode::Resize } else { DragMode::Move };
+                        let orig = Shape::Rect(r);
+                        let anchor = if mode == DragMode::Resize { resize_anchor(&orig, ix, iy) } else { (ix, iy) };
+                        self.drag = Some(DragState { index: DISPLAY_IDX, mode, anchor, orig });
+                        e.status = match mode {
+                            DragMode::Move => "moving display... (release to finish)".into(),
+                            DragMode::Resize => "resizing display... (release to finish)".into(),
+                        };
+                    } else {
+                        e.display_sel = true;
+                        e.selected = None;
+                        self.drag = None;
+                        e.status = "display selected - drag=move, Shift+drag=resize".into();
+                    }
+                    return;
+                }
+                e.display_sel = false;
                 // Pressing the already-selected surface starts a drag: move by
                 // default, resize while Shift is held. Pressing a new surface
                 // selects it (press again to move/resize).
@@ -617,6 +646,7 @@ impl App {
                 let r = Rect::new(PALETTE_MARGIN, row, (PANEL_W as i32 - 2 * PALETTE_MARGIN) as u32, (LINE_H - 4) as u32);
                 if hit(&r, px, y) {
                     self.ed.selected = Some(i);
+                    self.ed.display_sel = false;
                     self.ed.status = format!("selected surface {i}: '{}' (F = assign function)", self.ed.surfaces[i].function);
                     return;
                 }
@@ -655,7 +685,12 @@ impl App {
                 }
             }
         };
-        self.ed.surfaces[i].shape = shape;
+        if i == DISPLAY_IDX {
+            self.ed.display = Some(shape.bounds());
+            self.ed.display_dirty = true;
+        } else {
+            self.ed.surfaces[i].shape = shape;
+        }
         self.ed.dirty = true;
     }
 
@@ -801,7 +836,8 @@ impl App {
         };
         let e = &self.ed;
         if let Some(r) = &e.display {
-            self.canvas.set_draw_color(Color::RGBA(0, 255, 255, 255));
+            let c = if e.display_sel { Color::RGBA(255, 80, 80, 255) } else { Color::RGBA(0, 255, 255, 255) };
+            self.canvas.set_draw_color(c);
             self.canvas.draw_rect(map(r))?;
         }
         for (i, s) in e.surfaces.iter().enumerate() {
