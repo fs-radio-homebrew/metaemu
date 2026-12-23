@@ -66,9 +66,11 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 378, cy: 172, r: 14 }
+      panel: "ladder:1:0"
     - button_id: Mode
       keycode: 'f11'
       shape: { cx: 426, cy: 172, r: 14 }
+      panel: "ladder:1:1"
     - button_id: prev
       keycode: 'f6'
       shape: { cx: 378, cy: 216, r: 14 }
@@ -97,6 +99,7 @@ skin:
       r: 37
       cw_keycode: '+'
       ccw_keycode: '-'
+      panel_encoder: 0
     - label: scroll-select
       cx: 622
       cy: 301
@@ -104,3 +107,11 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_encoder: 1
+      panel_press: "ladder:1:2"
+
+# Front-panel encoders 0 and 1: phase inputs and direction.
+panel:
+  encoders:
+    - { a: "ladder:1:4", b: "ladder:2:4", invert: false }
+    - { a: "gpio:7:8", b: "gpio:7:9", invert: false }

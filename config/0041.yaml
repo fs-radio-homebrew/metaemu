@@ -78,7 +78,7 @@ skin:
     - button_id: Power
       keycode: 'escape'
       shape: { cx: 130, cy: 597, r: 25 }
-      panel: "ladder:2:5"
+      panel: "ladder:1:1"
     - button_id: alarm
       keycode: 'f12'
       shape: { cx: 208, cy: 597, r: 14 }
@@ -134,3 +134,4 @@ skin:
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
       panel_press: "ladder:2:6"
+      panel_encoder: 0

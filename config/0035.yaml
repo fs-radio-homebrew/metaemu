@@ -85,15 +85,19 @@ skin:
     - button_id: alarm
       keycode: 'f12'
       shape: { x: 764, y: 525, w: 58, h: 28 }
+      panel: "ladder:1:3"
     - button_id: Mode
       keycode: 'f11'
       shape: { x: 825, y: 525, w: 58, h: 28 }
+      panel: "ladder:1:7"
     - button_id: sleep
       keycode: 'end'
       shape: { x: 886, y: 525, w: 59, h: 28 }
+      panel: "ladder:1:2"
     - button_id: Power
       keycode: 'escape'
       shape: { x: 948, y: 525, w: 59, h: 28 }
+      panel: "ladder:1:1"
   rotary_buttons:
     - label: tuning-select
       cx: 707
@@ -102,9 +106,17 @@ skin:
       cw_keycode: 'pageup'
       ccw_keycode: 'pagedown'
       press_keycode: 'insert'
+      panel_encoder: 0
     - label: volume
       cx: 940
       cy: 643
       r: 48
       cw_keycode: '+'
       ccw_keycode: '-'
+      panel_encoder: 1
+
+# Front-panel encoders 0 and 1: phase inputs and direction.
+panel:
+  encoders:
+    - { a: "ladder:1:4", b: "ladder:2:4", invert: false }
+    - { a: "gpio:7:8", b: "gpio:7:9", invert: false }
