@@ -713,3 +713,29 @@ The firmware then polls TEST UNIT READY and never issues READ(10): the known
   1:0, Stop 2:1, Prev 2:2, Next 2:3, Mode 2:0, Bluetooth 1:5, Info 1:2 (to
   confirm); Eject is on the CD mechanism MCU. USB DFU = Menu + Prev at
   power-on. CD MCU protocol details: `sdk/docs/INPUT_SEARCH.md`.
+
+## Update 2026-12-23 — firmwares stuck on the splash screen
+
+Five independent causes, all in the emulator or in the board configs:
+
+- **Inter-thread channels (`itc_layout`):** the GbP-relative slots of the
+  kernel's channel globals move with every kernel build and SDK <= 2.6 cores use
+  0x4000_0000 pointers. They are now decoded from the kernel routine that
+  allocates a receive handle (0037: 0x80023C74; found in all 144 extracted
+  cores). Before, the open reply was dropped and T2 blocked in its first RPC.
+- **Colour TFT:** only the boot loader bit-bangs the panel (splash). The core
+  drives the same HX8347/ST7789 from the SPI1 master (`Spi1Bus::shift_out`).
+  The ST7789 picture is no longer mirrored (MADCTL MY compensates the mounting).
+- **AT45 read tail:** image B reads a core tail shorter than 8 bytes by PIO and
+  waits for an empty RX FIFO; the slave now returns only the programmed count
+  (0058 V2.9.10c).
+- **KSZ8851 by DMA:** SDK 2.5/2.6 drivers access SPIM0 (0x02043500) through the
+  MDC (peripheral select 0x10D58). The driver probes the chip at boot (first
+  command: write GRR, `70 90`) and hangs or jumps to 0 when it is missing, so
+  the products that do this are now `fs2026-5-WEF`: 0036 0054 0077 0092 0097
+  0099 0106 0115 0125 0142 0150 0152 0154 0284.
+- **RSA key generation:** the native bignum routines are also registered at the
+  0x4000_0000 alias of the DDR (`METAEMU_HLE_VERIFY=1` on 0015: no mismatch).
+
+`METAEMU_FWLOG=<log_enabled>:<log>` (hex) prints the firmware log of other cores
+(0041 V2.10.13c: `8003e9b0:8003f080`).

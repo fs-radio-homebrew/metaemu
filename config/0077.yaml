@@ -2,7 +2,7 @@ id: '0077'
 product: "Hama DIR3000 v2 (autodetected)"
 soc:
   model: fs1230
-  module: fs2026-5-WF
+  module: fs2026-5-WEF
 devices:
 # Front panel on SPI1 (GPIO CS + D/C) with a controller init, not the
 # 0x02041200 3-lane engine that the OLED_FP_242 byte pattern suggests

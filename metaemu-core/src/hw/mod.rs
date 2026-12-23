@@ -1095,6 +1095,7 @@ fn make(d: &DevCfg, ctx: &mut Ctx) -> Result<Option<Arc<Mutex<dyn Peripheral>>>>
         DevKind::GpioBanks => {
             let spi = ctx.spi1(0x0200_1000);
             let spim0 = ctx.spim0(false);
+            ctx.fsb(0x0200_1000).lock().unwrap().spim0 = Some(spim0.clone());
             let banks = gpio_bank::GpioBanks::new(spi)
                 .with_spim0(spim0)
                 .with_irq(ctx.gpio_irq.clone());

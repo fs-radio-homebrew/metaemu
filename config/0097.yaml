@@ -2,7 +2,7 @@ id: 0097
 product: "Medion Life P85035 (autodetected)"
 soc:
   model: fs1230
-  module: fs2026-5-WF
+  module: fs2026-5-WEF
 devices:
 - kind: front_panel
   base: '0x02040000'

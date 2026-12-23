@@ -16,6 +16,10 @@
 //! panel mounted landscape and the firmware draws rotated, so the picture
 //! shown to the user is the panel RAM transposed (rows become columns), with
 //! red and blue swapped.
+//!
+//! Only the boot loader (splash) bit-bangs the bus: once the core runs, it
+//! drives the same controller from the SPI1 master (0x02043300, CS bank 1
+//! pin 7, same D/C pin), see `Spi1Bus::shift_out`.
 
 use crate::peripherals::Peripheral;
 use std::sync::{Arc, Mutex};
@@ -98,7 +102,9 @@ impl TftGpio {
         }
     }
 
-    fn byte(&mut self, data: bool, x: u8) {
+    /// One byte received by the controller (`data` = D/C level), from the
+    /// bit-banged GPIO stream or from the SPI1 master.
+    pub fn byte(&mut self, data: bool, x: u8) {
         let trace = crate::env_flag!("METAEMU_TRACE_TFT");
         if !data {
             self.cmd = x;
@@ -129,8 +135,12 @@ impl TftGpio {
         match self.hi.take() {
             None => self.hi = Some(x),
             Some(h) => {
-                // ST7789 MADCTL MY (bit 7): row addresses count from the bottom.
-                let row = if self.st7789 && self.madctl & 0x80 != 0 { RAM_H.wrapping_sub(1 + self.y) } else { self.y };
+                // The ST7789 products all set MADCTL = 0x80 (MY) because their
+                // glass is mounted with the opposite row order: the logical
+                // row is already the one the user sees (undoing MY mirrored
+                // the splash and the UI text of 0445/0612/0659/0748/0770/
+                // 0783/0789).
+                let row = self.y;
                 if self.x < RAM_W && row < RAM_H { self.fb[row * RAM_W + self.x] = (h as u16) << 8 | x as u16; }
                 let (xs, xe, ys, ye) = self.window();
                 if self.x >= xe { self.x = xs; self.y = if self.y >= ye { ys } else { self.y + 1 }; } else { self.x += 1; }

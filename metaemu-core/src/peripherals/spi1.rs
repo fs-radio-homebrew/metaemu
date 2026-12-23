@@ -115,6 +115,13 @@ impl Spi1Bus {
         if let Some(k) = self.ksz.as_mut() { for &b in tx { k.xfer(b); } return; }
         if self.lcd_cs {
             if crate::env_flag!("METAEMU_TRACE_LCDCS") { eprintln!("[SPITR] shift_out lcd_cs=true dc={} {} bytes", self.lcd_dc, tx.len()); }
+            // Colour panel: the boot loader bit-bangs the splash on the GPIOs,
+            // the core drives the same HX8347/ST7789 (same CS and D/C pins)
+            // from this master (one byte per PIO, pixels by DMA).
+            {
+                let mut t = self.tft.lock().unwrap();
+                if t.enabled { for &b in tx { t.byte(self.lcd_dc, b); } return; }
+            }
             let mut l = self.lcd.lock().unwrap();
             for &b in tx { if self.lcd_dc { l.data(b) } else { l.command(b) } }
         } else {

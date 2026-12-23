@@ -2,7 +2,7 @@ id: '0054'
 product: "NUMAN One (autodetected)"
 soc:
   model: fs1230
-  module: fs2026-5-WF
+  module: fs2026-5-WEF
 devices:
 # Front panel: 320x240 RGB565 colour TFT (HX8347) on bit-banged
 # GPIO SPI (SCK/MOSI bank1 pins 3/4, D/C bank8 pin10), not on the LCDC.

@@ -528,6 +528,8 @@ pub struct MetaCpu {
     pub last_rom_slot: [u32; NUM_HW_THREADS],
     /// ITC opens waiting for the target's receive handle (opener thread, args).
     itc_pending: Vec<(u8, [u32; 5])>,
+    /// Decoded kernel channel layout, see `itc_layout`.
+    itc_slots: Option<[u32; 3]>,
     /// ITC deliveries postponed until the target is interruptible: (target, handler, args).
     itc_deferred: std::collections::VecDeque<(usize, u32, [u32; 5])>,
     itc_delivering: bool,
@@ -896,7 +898,7 @@ impl MetaCpu {
 
             uxx_dt: 0,
             last_rom_slot: [0; NUM_HW_THREADS],
-            itc_pending: Vec::new(),
+            itc_pending: Vec::new(), itc_slots: None,
             itc_deferred: std::collections::VecDeque::new(),
             itc_delivering: false,
             hw_lock: None,
@@ -1452,7 +1454,7 @@ impl MetaCpu {
         if (0x8000_1FFC..0x8000_2400).contains(&pc) { return false; }
         // METAEMU_FWLOG hooks the logger entries in step_body: keep those two
         // PCs on the full path so the logger also works with the JIT on.
-        if (pc == 0x8003_DE50 || pc == 0x8003_E520) && env_on!("METAEMU_FWLOG") { return false; }
+        if env_on!("METAEMU_FWLOG") { let (e, l) = Self::fwlog_pcs(); if pc == e || pc == l { return false; } }
         if env_on!("METAEMU_KDUMP") {
             static KPCS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
             let k = KPCS.get_or_init(|| std::env::var("METAEMU_KDUMP").ok().map(|v| v.split(',')
@@ -2303,11 +2305,11 @@ impl MetaCpu {
         // METAEMU_FWLOG=1 (0286 core, opt-in): firmware logger. 0x8003DE50 =
         // log_enabled(module, level) -> forced true; 0x8003E520 =
         // log(module, level, fmt, ...) -> printed here (register varargs only).
-        if env_on!("METAEMU_FWLOG") && (pc == 0x8003_DE50 || pc == 0x8003_E520) {
+        if env_on!("METAEMU_FWLOG") && (pc == Self::fwlog_pcs().0 || pc == Self::fwlog_pcs().1) {
             let r = self.active_regs_ref();
             let (m, lvl, fmt, ret) = (r.d1[3], r.d0[3], r.d1[2], r.d1[4]);
             let va = [r.d0[2], r.d1[1], r.d0[1]];
-            if pc == 0x8003_E520 {
+            if pc == Self::fwlog_pcs().1 {
                 let msg = self.fwlog_format(fmt, &va);
                 eprintln!("[FWLOG] T{} m{} l{} insn={} {}", t, m, lvl, self.instruction_count, msg.trim_end());
             }
@@ -2829,6 +2831,16 @@ impl MetaCpu {
         while v.len() < max { match self.memory.read8(a) { Ok(0) | Err(_) => break, Ok(b) => v.push(b) } a = a.wrapping_add(1); }
         String::from_utf8_lossy(&v).into_owned()
     }
+    /// (log_enabled, log) entry points: METAEMU_FWLOG=<hex>:<hex> for other
+    /// cores (0041 V2.10.13c: 8003e9b0:8003f080), default = 0286 V2.11.12.
+    fn fwlog_pcs() -> (u32, u32) {
+        static P: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+        *P.get_or_init(|| std::env::var("METAEMU_FWLOG").ok().and_then(|v| {
+            let (a, b) = v.split_once(':')?;
+            Some((u32::from_str_radix(a, 16).ok()?, u32::from_str_radix(b, 16).ok()?))
+        }).unwrap_or((0x8003_DE50, 0x8003_E520)))
+    }
+
     /// Minimal printf for METAEMU_FWLOG (%s %d %i %u %x %X %c %p, flags/width ignored).
     fn fwlog_format(&self, fmt: u32, va: &[u32]) -> String {
         let f = self.rd_cstr(fmt, 256);
@@ -2949,18 +2961,45 @@ impl MetaCpu {
         Ok(res)
     }
 
-    /// TBI pointer of a thread (`[GbP-324]` on 0037/0286). Later kernels
-    /// (0067 V2.11.13c) have 6 more words below GbP: same field at `[GbP-348]`.
-    /// Pick the slot whose fnSigs (+16..+44) look like handler addresses.
-    fn itc_ptbi(&self, gbp: u32) -> u32 {
-        let code = |v: u32| v == 0 || (0x8000_0000..0xC000_0000).contains(&v);
-        for off in [324u32, 348] {
-            let p = self.rd32(gbp.wrapping_sub(off));
-            if !(0x8000_0000..0xC000_0000).contains(&p) { continue; }
-            let h: Vec<u32> = (0..8).map(|i| self.rd32(p + 16 + 4 * i)).collect();
-            if h.iter().all(|&v| code(v)) && h.iter().any(|&v| v != 0) { return p; }
+    /// GbP-relative slots of the kernel's inter-thread channel globals:
+    /// (receive-handle count, receive-handle pool, TBI/fnSigs pointer).
+    ///
+    /// They move with every kernel build (about 30 layouts over the 144 known
+    /// cores: fnSigs is at GbP-316 on SDK 2.5/2.6, -324 on 0037 V2.10, -332 on
+    /// 2.10.13c, -348 on 2.11.13c, ... -756 on 2.12.23c), so they are decoded
+    /// from the kernel routine that allocates a receive handle (0037:
+    /// 0x80023C74), which loads all three:
+    ///   GETD D1Re0,[A1GbP+#n] ; CMP D1Re0,#0 ; BLT ; GETD D1Ar5,[A1GbP+#pool]
+    ///   GETD D0FrT,[D1Ar5+#12] ... GETD D1Ar3,[A1GbP+#tbi] ; MOV ; GETD D0FrT,[D1Ar3+#20]
+    fn itc_layout(&mut self) -> Option<[u32; 3]> {
+        if self.itc_slots.is_some() { return self.itc_slots; }
+        const IMM: u32 = 0x0007_FF80; // signed word offset, bits 18:7
+        let same = |w: u32, r: u32| (w ^ r) & !IMM == 0;
+        let slot = |w: u32| ((((w & IMM) << 13) as i32) >> 20 << 2) as u32;
+        const LO: u32 = 0x8001_0000;
+        let w: Vec<u32> = (0..0xC000u32).map(|i| self.rd32(LO + 4 * i)).collect();
+        for i in 0..w.len() - 26 {
+            if !same(w[i], 0xA707_F894) || !same(w[i + 3], 0xA70F_F814) || w[i + 4] != 0xA720_01CD { continue; }
+            for j in i + 5..i + 24 {
+                if same(w[j], 0xA717_D794) && w[j + 2] == 0xC620_8542 {
+                    let l = [slot(w[i]), slot(w[i + 3]), slot(w[j])];
+                    if env_on!("METAEMU_ITC_TRACE") {
+                        eprintln!("[ITC] kernel layout at {:08x}: count GbP{} pool GbP{} fnSigs GbP{}", LO + 4 * i as u32, l[0] as i32, l[1] as i32, l[2] as i32);
+                    }
+                    self.itc_slots = Some(l);
+                    return self.itc_slots;
+                }
+            }
         }
-        0
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("[ITC] kernel channel layout not found: inter-thread channels will not work on this core"));
+        None
+    }
+
+    /// TBI pointer (table of the channel handlers, fnSigs at +16) of a thread.
+    fn itc_ptbi(&mut self, gbp: u32) -> u32 {
+        let Some(l) = self.itc_layout() else { return 0 };
+        self.rd32(gbp.wrapping_add(l[2]))
     }
 
     /// Bind an op-4 open from thread `s` (args `a`) to the target's receive
@@ -2971,14 +3010,10 @@ impl MetaCpu {
         let t = ((a[3] as i32) >> 26) as usize;
         let gbp_t = self.threads[t].regs.a1[0];
         let key = a[2];
-        // Receive-handle pool / count: [GbP-64]/[GbP-60] on 0037, shifted by
-        // one word on 0286 ([GbP-68]/[GbP-64], kernel 0x80023B3C/0x80023B30).
-        let (mut pool, mut n) = (self.rd32(gbp_t.wrapping_sub(64)), self.rd32(gbp_t.wrapping_sub(60)) as i32);
-        if !(0..=256).contains(&n) || pool < 0x8000_0000 {
-            pool = self.rd32(gbp_t.wrapping_sub(68)); n = self.rd32(gbp_t.wrapping_sub(64)) as i32;
-        }
+        let Some(l) = self.itc_layout() else { return Ok(false) };
+        let (pool, n) = (self.rd32(gbp_t.wrapping_add(l[1])), self.rd32(gbp_t.wrapping_add(l[0])) as i32);
         let mut hr = 0;
-        for i in 0..=n.max(0) as u32 {
+        for i in 0..=n.clamp(0, 256) as u32 {
             let h = pool + i * 0x28;
             if self.rd32(h + 12) == key && self.rd32(h + 36) != 0 { hr = h; break; }
         }
@@ -4579,6 +4614,7 @@ impl MetaCpu {
 
     /// Resets thread state (memory is left as loaded).
     pub fn reset(&mut self) {
+        self.itc_slots = None; // another image may bring another kernel
         for t in &mut self.threads { *t = ThreadContext::default(); }
         self.threads[0].running = true;
         self.active_thread = 0;
@@ -4595,6 +4631,7 @@ impl MetaCpu {
     /// peripheral state are kept (the ROM and the firmware re-initialise
     /// them); keys held at power-on are released.
     pub fn soft_reset(&mut self, boot_flags: u32) {
+        self.itc_slots = None; // another image may bring another kernel
         eprintln!("[RESET] SoC soft reset, boot flags {:#x}", boot_flags);
         if let Some(p) = self.memory.get_peripheral(crate::peripherals::EMU_STRAP_BASE) {
             if let Some(s) = p.lock().unwrap().as_any_mut().downcast_mut::<crate::peripherals::EmuStrap>() { s.flags = boot_flags; }

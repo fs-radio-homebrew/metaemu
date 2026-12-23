@@ -2,7 +2,7 @@ id: '0036'
 product: customisation 0036 (autodetected)
 soc:
   model: fs1230
-  module: fs2026-5-WF
+  module: fs2026-5-WEF
 devices:
 # Front panel: 128x64 mono panel on SPI1 (GPIO CS + D/C), ST7565-style init
 # kept as a rodata table (core+0x180EE5), as on 0015; not the 0x02041200

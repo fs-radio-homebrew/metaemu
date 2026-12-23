@@ -38,6 +38,8 @@ pub struct FsbChannel {
 /// SPIM data register (0x02043360) as encoded in a descriptor/config word:
 /// (addr & 0x1fffffc) >> 2.
 pub const MDC_PERIPH_SPIM_DATA: u32 = (0x0204_3360 & 0x01ff_fffc) >> 2;
+/// Same for the SPIM0 data register (0x02043560, KSZ8851 Ethernet).
+pub const MDC_PERIPH_SPIM0_DATA: u32 = (0x0204_3560 & 0x01ff_fffc) >> 2;
 /// System IRQ raised by MDC channel `ch` (imageA irq_register_handler(.., 0x1c+ch) -> 32+ch).
 pub const fn mdc_irq(ch: u32) -> u32 { 32 + ch }
 /// SPIM interrupt line (imageA irq_register_handler(.., 8, spim_isr) -> IRQ 12).
@@ -55,6 +57,10 @@ pub struct FsbEngine {
     /// RX-buffer writes queued after a full-duplex TX exchange, drained by the
     /// memory layer via take_bus_writes().
     pending_bus_writes: Vec<(u32, u32)>,
+    /// SPIM0 bus (0x02043500): SDK 2.5/2.6 drive the KSZ8851 by DMA.
+    pub spim0: Option<Arc<Mutex<Spi1Bus>>>,
+    /// The list being completed moved SPIM0 data (its done event goes there).
+    spim0_done: bool,
 }
 
 impl FsbEngine {
@@ -66,6 +72,8 @@ impl FsbEngine {
             at45: None,
             irq,
             pending_bus_writes: Vec::new(),
+            spim0: None,
+            spim0_done: false,
         }
     }
 
@@ -107,7 +115,12 @@ impl FsbEngine {
                 // remember how many bytes the paired RX channel still has to
                 // drain; the remainder is dropped on completion so the next
                 // command starts at a page boundary (page-aligned transfers).
-                let n = 528usize;
+                // The master stops the clock after the programmed count
+                // (+0x04 + 1, loaded in xfer_left by the start bit): image B
+                // reads a tail shorter than 8 bytes by PIO only and then waits
+                // for the RX FIFO to be empty (+0x28 bit 3), so a whole page
+                // left there hung the boot (0058 V2.9.10c, 3-byte tail).
+                let n = match bus.xfer_left as usize { 0 => 528, c => c.min(528) };
                 let rx = At45Slave::respond(&bus.flash, tx, n);
                 bus.rx = rx.into();
                 bus.rx_page_len = job.len as usize;
@@ -181,10 +194,12 @@ impl FsbEngine {
             let ch = if periph & 0x7f_ffff == 0x5c00 { 5 } else { 6 };
             self.chans[ch].mcp_tx.extend_from_slice(tx);
         }
-        if periph & 0x7F_FFFF != MDC_PERIPH_SPIM_DATA {
-            return if to_periph { Vec::new() } else { vec![0xFF; len] };
-        }
-        let mut bus = self.spi1.lock().unwrap();
+        let bus = match periph & 0x7F_FFFF {
+            MDC_PERIPH_SPIM_DATA => &self.spi1,
+            MDC_PERIPH_SPIM0_DATA if self.spim0.is_some() => { self.spim0_done = true; self.spim0.as_ref().unwrap() }
+            _ => return if to_periph { Vec::new() } else { vec![0xFF; len] },
+        };
+        let mut bus = bus.lock().unwrap();
         if to_periph {
             bus.shift_out(tx);
             bus.count_bytes(tx.len() as u32);
@@ -246,7 +261,9 @@ impl FsbEngine {
         }
         let chan_irq = c.ctrl_raw & 0x8000_0000 != 0;
         let spim_irq = {
-            let mut bus = self.spi1.lock().unwrap();
+            let spim0 = std::mem::take(&mut self.spim0_done);
+            let bus = match &self.spim0 { Some(b) if spim0 => b, _ => &self.spi1 };
+            let mut bus = bus.lock().unwrap();
             bus.spim_status |= 0x40;
             bus.update_irq();
             bus.spim_ie & 0x40 != 0

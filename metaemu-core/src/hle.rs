@@ -355,10 +355,16 @@ impl MetaCpu {
             let rd = |i: usize| data.get(4 * i..4 * i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
             scan_words(base, rd, data.len() / 4, &mut found);
         }
+        // SDK <= 2.6 cores run from the 0x4000_0000 alias of the DDR: register
+        // the routines there too, or the RSA key generation is never native.
+        use crate::memory::{DDR_ALIAS_BASE, DDR_ALIAS_SIZE, DDR_BASE};
+        let alias: Vec<_> = found.iter().filter(|f| f.0.wrapping_sub(DDR_BASE) < DDR_ALIAS_SIZE)
+            .map(|f| (f.0 - DDR_BASE + DDR_ALIAS_BASE, f.1, f.2)).collect();
+        found.extend(alias);
         // Every copy of a routine is registered (the boot stages keep staging
         // copies around); the code words are re-checked on each hit anyway.
         if !env_on!("METAEMU_HLE_QUIET") {
-            for f in &found {
+            for f in found.iter().filter(|f| f.0 >= 0x8000_0000) {
                 if !self.hle.found.iter().any(|g| g.0 == f.0 && g.1 == f.1) { eprintln!("[HLE] {:?} at {:08x}", f.1, f.0); }
             }
         }
