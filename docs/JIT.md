@@ -432,3 +432,50 @@ Misura: `/tmp/pc.sh` (tempo emulato / tempo reale tra 650 M e 990 M insn, dopo i
   escluse dalla guardia): solo con `METAEMU_JIT_TMPL=1`; di default `Op::Interp`.
 - TmplMac usa di nuovo `tdef_w[n]` come `dw`.
 - Verifica: `/tmp/r6.sh`, 1,2 G insn, WAV e LCD identici byte per byte a b15ecb8.
+
+## 2026-12-23 — copertura completa: ogni istruzione entra in una trace
+
+Prima: ~20% delle istruzioni in riproduzione passava dall'interprete (7% fuori dalle
+trace, 12% via `jit_exec`, il resto da `step_body`). Ora fuori dalle trace resta solo
+il codice freddo (sotto `METAEMU_JIT_HOT`, default 300) e gli ingressi HLE/slot ROM.
+
+- **`jit/ext.rs`**: seconda metà del traduttore. Nativi: template H11 in tutte le forme
+  (ALU, shift, NORM/ABS/NEG, MUL, accumulatori, DSP RAM, load via RD, store) e loro
+  definizioni; ALU/shift/MOV DSP con DSP RAM e accumulatori; pipeline RD (MOVx RA, pop,
+  MDRD, SET da RD, RD come sorgente ALU); forme condizionate di shift, CMP, ALU, SWAP,
+  MOV PC, SETcc; MOV da/verso CT, TXMASK/TXMASKI. `Op::TmplMac` e il vecchio `Op::Tmpl`
+  incompleto non esistono più.
+- **`JitClass`** (`cpu.rs`): cosa succede a una forma senza traduzione. `Call` =
+  chiamata all'interprete dentro la trace; `CallMem` = idem se la memoria è RAM semplice
+  (XFR, accessi non allineati); `Tail` = ultima della trace; `Sync` = trace a sé.
+- **Trace di sincronizzazione** (`Op::Sync`, `jit_sync`): MMIO, TXSTAT/TXSTATI,
+  TXTIMER/TXTIMERI, LOCK, RTI/RTH, PC come operando. Vengono eseguite solo subito dopo
+  `step_prologue` (mai in una trace collegata), quindi con lo stesso stato e la stessa
+  temporizzazione dell'interprete. È il motivo per cui la vecchia prova di mettere i MOV
+  TR a metà trace cambiava il PCM. Per queste non c'è guadagno di velocità: è voluto.
+- **Loop TXL**: una trace che contiene la fine di un loop viene ricompilata tagliata lì
+  (`jit_loop_ends`); prima restava interpretata per tutto il loop.
+- **Memoria in linea**: load e store sulle finestre DDR, core memory `0xE0000000` e
+  `0x82000000`; gli store aggiornano `code_gen`. `METAEMU_JIT_NO_RAMST=1` torna
+  all'helper. Modulo TXMODE in linea.
+- **Collegamento**: ogni trace ricorda il successore (`Trace::link`, validato da
+  `jit_stamp`). Cache a 256 K slot più lo slot vicino in caso di collisione.
+- Il primo passo di ogni finestra e le sezioni sotto LOCK passano ora dal JIT.
+
+**Verifica.** `jit_test.rs` confronta codice nativo e `exec` su operandi e stato casuali
+(registri, CT, accumulatori, DSP RAM, pipeline RD, memoria):
+`cargo test --release -p metaemu-core --lib jit_fuzz` (`METAEMU_FUZZ_N`,
+`METAEMU_FUZZ_SEED`). Con N=4000 / 8000: 152 K istruzioni singole e 40 K sequenze da 10,
+0 differenze. PCM identico campione per campione (cambia solo il punto in cui il limite
+di istruzioni taglia il file) su 0037 e 0286 in riproduzione USB-MP3.
+
+| Prova (VM, da sola) | prima | dopo |
+|---|---|---|
+| 0037, 1,2 G istruzioni | 71,9 s | 41,2 s |
+| 0037, a regime (800 M–1,2 G) | 0,64× | 1,44× |
+
+Diagnostica: `METAEMU_JIT_CALL_STATS=1` (istruzioni eseguite via `jit_exec` dentro le
+trace), `METAEMU_JIT_NO_EXT=1` (esclude `ext.rs`). Non hanno più effetto:
+`METAEMU_JIT_NO_TMAC`, `_NO_DRAM`, `_TMPL`, `_INTERP_WIDE`, `_NO_INTERP`,
+`_NO_TAILEXEC`, `_NO_BITOP`. `METAEMU_JIT_NO_RAMLD=1` toglie ora le finestre sia ai
+load sia agli store.

@@ -146,8 +146,8 @@ pub struct HleState {
     page_bits: Vec<u64>,
     /// Bit (pc >> 2) & 0xFFFF set for every entry and ROM slot: exact-PC
     /// prefilter so hot code pages skip the linear searches.
-    pc_bits: Vec<u64>,
-    next_scan: u64,
+    pub(super) pc_bits: Vec<u64>,
+    pub(super) next_scan: u64,
     scans: u32,
 }
 
@@ -365,6 +365,7 @@ impl MetaCpu {
         self.hle.pages.clear();
         self.hle.page_bits = vec![0u64; 1024];
         self.hle.pc_bits = vec![0u64; 1024];
+        self.jit_stamp += 1;
         for b in found.iter().map(|f| f.0).chain(ROM_SLOTS.iter().map(|e| e.0)) {
             let b = ((b >> 2) & 0xFFFF) as usize;
             self.hle.pc_bits[b >> 6] |= 1 << (b & 63);
@@ -390,7 +391,13 @@ impl MetaCpu {
         match self.hle.pc_bits.get(pb >> 6) { Some(w) => w >> (pb & 63) & 1 == 0, None => false }
     }
 
-        pub(super) fn hle_step(&mut self, t: usize, pc: u32) -> Option<StopReason> {
+        /// Instruction count of the next HLE scan (u64::MAX: none will run).
+    #[inline]
+    pub(super) fn hle_scan_due(&self) -> u64 {
+        if !hle_on() || env_on!("METAEMU_NO_BN_HLE") || env_on!("METAEMU_NO_HLE") { u64::MAX } else { self.hle.next_scan }
+    }
+
+    pub(super) fn hle_step(&mut self, t: usize, pc: u32) -> Option<StopReason> {
         let verify = env_on!("METAEMU_HLE_VERIFY");
         if verify && !self.hle.checks.is_empty() { self.hle_verify_return(t, pc); }
         // ROM division slots stay native even with HLE off: the clean-room

@@ -36,6 +36,9 @@ macro_rules! env_val { ($n:literal) => {{
 mod hle;
 #[path = "cdmcu.rs"]
 mod cdmcu;
+#[cfg(all(test, feature = "jit"))]
+#[path = "jit_test.rs"]
+mod jit_test;
 
 pub const NUM_HW_THREADS: usize = 4;
 
@@ -58,13 +61,88 @@ pub(crate) fn cyc_note(key: &'static str, insns: u64, cycles: u64, ic: u64) {
         h.clear();
     }
 }
-/// Slot of `pc` in the trace cache (64 K entries, direct-mapped). The plain
-/// `(pc >> 2) & 0xFFFF` index aliases code 256 KB apart (0037: the decoder at
-/// 0xB008F848 and bignum code at 0xB040F848 evicted each other); folding in the
-/// higher address bits separates such regions.
+/// Slot of `pc` in the trace cache (256 K entries, direct-mapped: one word per
+/// slot over 1 MB of code, higher address bits folded in).
+const JIT_SLOTS: usize = 1 << 18;
 #[inline]
-fn jit_idx(pc: u32) -> usize { (((pc >> 2) ^ (pc >> 14)) & 0xFFFF) as usize }
+fn jit_idx(pc: u32) -> usize { ((pc >> 2) ^ ((pc >> 20).wrapping_mul(0x9E37_79B1) >> 14)) as usize & (JIT_SLOTS - 1) }
 
+/// Native DSP translation allowed: H11 model with none of the diagnostic
+/// options that alter it.
+pub(crate) fn jit_dsp_ok() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| tmpl_h11() && !trace_tmpl()
+        && !["METAEMU_JIT_NO_DSP", "METAEMU_TMPL_NORD", "METAEMU_TMPL_SWAPDIR", "METAEMU_TMPL_NOSWAP", "METAEMU_TMPL_NOSWAPLD",
+             "METAEMU_TMPL_NOSWAPST", "METAEMU_TMPL_NOHI", "METAEMU_TMPL_NOFRAC", "METAEMU_TMPL_ACC16", "METAEMU_NO_DRMOD",
+             "METAEMU_NO_ACSHIFT", "METAEMU_TMPL_DEF_STATS"].iter().any(|v| std::env::var_os(v).is_some())
+        && std::env::var("METAEMU_TMPL_IDX").map_or(true, |v| v != "pre"))
+}
+
+/// How the trace builder runs an instruction without native translation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum JitClass {
+    /// Interpreter call inside the trace (registers and DSP state only).
+    Call,
+    /// Same, last instruction of the trace (TXMASKI swaps, loop registers).
+    Tail,
+    /// Interpreter call if the memory range is plain RAM.
+    CallMem,
+    /// Alone, right after a step prologue.
+    Sync,
+}
+fn jit_class(w: u32, tp: &Template) -> JitClass {
+    use JitClass::*;
+    if tp.ty != InsnType::Gp && !matches!(tp.enc, Enc::Dalu | Enc::Dtemplate) { return Sync; }
+    if matches!(tp.name, "RTH" | "RTI" | "LOCK0" | "LOCK1" | "LOCK2") { return Sync; }
+    let (cond, ca, imm) = ((w >> 26) & 1 != 0, (w >> 5) & 1 != 0, (w >> 25) & 1 != 0);
+    let (f19, f14, f9) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
+    let data = |u: u32| matches!(u, U_D0 | U_D1 | U_A0 | U_A1);
+    let is_a = |u: u32| matches!(u, U_A0 | U_A1);
+    // A?.16 reads as the PC, which is only exact at the start of a trace.
+    let pc_alias = |u: u32, n: u32| is_a(u) && n == 16;
+    let ct_ok = |n: u32| !crate::jit::ext::ct_special(n) && !crate::jit::ext::ct_loop(n);
+    match tp.enc {
+        Enc::Dtemplate => Call,
+        Enc::Dalu => if cond && !imm { Sync } else { Call },
+        Enc::Bitop | Enc::MinMax | Enc::Cmp | Enc::Mdrd => Call,
+        Enc::Shift => if cond && ca && !data((w >> 1) & 0xf) { Sync } else { Call },
+        Enc::Alu => {
+            let du = if !cond { U_D0 } else if imm || tp.opc >> 28 == 6 { if ca { (w >> 1) & 0xf } else { U_D0 } } else { (w >> 5) & 0xf };
+            if !data(du) || (tp.opc >> 28 == 8 && (f14 == 16 || f9 == 16 || f19 == 16)) { Sync } else { Call }
+        }
+        Enc::MovPort => {
+            if (w >> 24) & 0xf != 2 && !data((w >> 5) & 0xf) { Sync } else { Call }
+        }
+        Enc::MovU2U => {
+            if w & 1 != 0 && (w >> 9) & 1 == 0 { return Sync; }
+            let (du, su) = ((w >> 5) & 0xf, (w >> 10) & 0xf);
+            let src = (data(su) && !pc_alias(su, f19)) || su == U_RD || (su == U_CT && ct_ok(f19)) || (su == U_TR && matches!(f19 & 7, 1 | 3));
+            if !src || w == 0xa340_04a0 { return Sync; }
+            if data(du) || du == U_TT || (du == U_CT && ct_ok(f14)) { Call }
+            else if du == U_CT && crate::jit::ext::ct_loop(f14) { Tail } else { Sync }
+        }
+        Enc::MovCt => if ct_ok(f19) { Call } else if crate::jit::ext::ct_loop(f19) { Tail } else { Sync },
+        // Control-register swaps (TXMASKI critical sections): last op of the
+        // trace, so a mask change is seen by the next prologue.
+        Enc::Swap => {
+            let (su, du) = ((w >> 10) & 0xf, (w >> 5) & 0xf);
+            let ok = |u: u32, n: u32| (data(u) && !pc_alias(u, n)) || u == U_TR;
+            if (su == U_TR || du == U_TR) && ok(su, f19) && ok(du, f14) { Tail } else { Sync }
+        }
+        Enc::GetSet => {
+            let (ru, bu) = ((w >> 1) & 0xf, short_unit(w >> 5));
+            if !(data(ru) || ru == U_RD) || pc_alias(ru, f19) || pc_alias(bu, f14) || (!imm && pc_alias(bu, f9)) { Sync } else { CallMem }
+        }
+        Enc::GetSetExt => if pc_alias(short_unit(w >> 3), f19) { Sync } else { CallMem },
+        Enc::MgetMset => if pc_alias(short_unit(w >> 5), f14) || (is_a(short_unit(w >> 3)) && f19 + 7 >= 16) { Sync } else { CallMem },
+        Enc::CondSet => {
+            let su = (w >> 10) & 0xf;
+            if !(data(su) || su == U_RD) || pc_alias(su, f19) || pc_alias(short_unit(w >> 5), f14) { Sync } else { CallMem }
+        }
+        Enc::Xfr => if [f19, f14, f9, (w >> 4) & 31].contains(&16) { Sync } else { CallMem },
+        _ => Sync,
+    }
+}
 
 /// DSP RAM word access (64 KB per unit, byte-addressed, wraps): fast path for
 /// an in-range aligned-or-not word, byte loop only at the wrap point.
@@ -86,7 +164,7 @@ fn dram_wr(ram: &mut [u8], a: u32, v: u32) {
 /// accumulator (DSP_ARGS_ACC dest + bits 0x84), a load through the read
 /// pipeline from a register-addressed buffer (not DSP RAM), with no option
 /// that changes the generic path (H11 defaults only).
-fn tmpl_mac_shape(dw: u32, dtp: &Template) -> bool {
+pub(crate) fn tmpl_mac_shape(dw: u32, dtp: &Template) -> bool {
     if env_on!("METAEMU_TMPL_NO_FAST") || env_on!("METAEMU_TMPL_NORD") || env_on!("METAEMU_TMPL_SWAPDIR")
         || env_on!("METAEMU_TMPL_NOSWAP") || env_on!("METAEMU_TMPL_NOSWAPLD") || env_on!("METAEMU_TMPL_NOHI")
         || env_on!("METAEMU_TMPL_NOFRAC") || env_on!("METAEMU_TMPL_ACC16") || env_on!("METAEMU_NO_DRMOD")
@@ -219,7 +297,8 @@ pub struct RegisterFile {
     pub tmpl: [[u32; 4]; 16],
     /// H11: template definitions recorded by DaOpPaMe 't' ALU insns
     /// (`DT/DLT.. [mem],Tn`): defining word + its template.
-    pub tdef: [Option<(u32, &'static Template)>; 16],
+    /// Template part (null pointer = none); the word is in `tdef_w`.
+    pub tdef_t: [Option<&'static Template>; 16],
     /// DSP RAM pointer registers per data unit (index: D0=0, D1=1;
     /// regs 0..15 = AR.0 AR.1 AW.0 AW.1 BR.0 BR.1 BW.0 BW.1 ARI.0
     /// ARI.1 AWI.0 AWI.1 BRI.0 BRI.1 BWI.0 BWI.1, binutils dsp_regtab).
@@ -243,12 +322,13 @@ pub struct RegisterFile {
 
 impl Default for RegisterFile {
     fn default() -> Self {
-        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: RdCell::default(), tmpl: [[0; 4]; 16], tdef: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: new_dsp_ram(), tdef_mac: [false; 16], tdef_w: [0; 16] }
+        Self { d0: [0; 32], d1: [0; 32], a0: [0; 32], a1: [0; 32], ct: [0; 32], tr: [0; 8], pc: 0, pcx: 0, istat: false, kicks: 0, kicks_i: 0, waiting: false, wait_i: false, rd_fifo: RdCell::default(), tmpl: [[0; 4]; 16], tdef_t: [None; 16], dsp_ram_regs: [[0; 16]; 2], acc: [[0; 4]; 2], dsp_ram: new_dsp_ram(), tdef_mac: [false; 16], tdef_w: [0; 16] }
     }
 }
 
 impl RegisterFile {
     pub fn new() -> Self { Self::default() }
+    pub fn tdef(&self, n: usize) -> Option<(u32, &'static Template)> { self.tdef_t[n].map(|t| (self.tdef_w[n], t)) }
     pub fn sp(&self) -> u32 { self.a0[0] }   // A0StP
     pub fn fp(&self) -> u32 { self.a0[1] }   // A0FrP
     pub fn gbp(&self) -> u32 { self.a1[0] }  // A1GbP
@@ -352,7 +432,7 @@ pub struct MetaCpu {
     jit_native: bool,
     #[cfg(feature = "jit")]
     jit_comp: Option<crate::jit::Compiler>,
-    jit_traces: Vec<Option<crate::jit::Trace>>,
+    jit_traces: Vec<Option<Box<crate::jit::Trace>>>,
     /// Compact (pc, gen, epoch) of each jit_traces slot (pc = 1: empty), so
     /// the per-call hit test touches 12 bytes instead of a ~200-byte Trace.
     jit_keys: Vec<(u32, u32, u32)>,
@@ -362,6 +442,17 @@ pub struct MetaCpu {
     /// Set by `jit_exec` when an interpreted instruction inside a trace
     /// redirected the PC (target) or failed (error message).
     jit_redirect: Option<u32>,
+    /// `jit_sync` may run: the step prologue has just been executed.
+    jit_sync_ok: bool,
+    /// Generated code may store to the RAM windows in line (no watchpoint,
+    /// write log or LED watch); address of `memory.code_gen` for it.
+    pub(crate) jit_st_inline: u32,
+    pub(crate) jit_gen_ptr: usize,
+    /// Changes whenever a resolved trace successor may have become invalid
+    /// (trace installed / dropped, PC filter or HLE map changed).
+    jit_stamp: u64,
+    /// Known ends of TXL hardware loops: traces are always cut there.
+    jit_loop_ends: HashSet<u32>,
     jit_err: Option<String>,
     jit_pending_err: Option<String>,
     /// Instruction words of each compiled trace (revalidation after a page
@@ -381,6 +472,9 @@ pub struct MetaCpu {
     pub(crate) jit_ram_base2: u32,
     pub(crate) jit_ram_len2: u32,
     pub(crate) jit_ram_ptr2: usize,
+    pub(crate) jit_ram_base3: u32,
+    pub(crate) jit_ram_len3: u32,
+    pub(crate) jit_ram_ptr3: usize,
     jit_ram_epoch: u32,
     /// Core cycles charged per hardware thread (per-thread load).
     pub thread_cycles: [u64; NUM_HW_THREADS],
@@ -512,36 +606,10 @@ extern "C" fn jit_ld(cpu: *mut MetaCpu, dlo: *mut u32, dhi: *mut u32, a: u32, si
 /// Interpreter call-out from a native trace: execute one instruction exactly
 /// as `step_body` would (`exec`). 1 = flow continues, 2 = PC redirected
 /// (target in `jit_redirect`; counted as executed), 0 = error (`jit_err`).
-/// Native-trace helper: modulo wrap of an address-unit pointer update (same
-/// rule as exec_alu, including METAEMU_NO_MODULO_ADD).
-extern "C" fn jit_mod(cpu: *mut MetaCpu, unit: u32, old: u32, new: u32) -> u32 {
-    let cpu = unsafe { &*cpu };
-    if env_on!("METAEMU_NO_MODULO_ADD") { return new; }
-    cpu.modwrap(unit, old, new)
-}
-
-/// JIT helpers for the native MAC template: DSP-RAM operand read / write
-/// (pointer update included) and the memory side (read pipeline + post-modify).
-extern "C" fn jit_drd(cpu: *mut MetaCpu, unit1: u32, code: u32) -> u32 {
-    let cpu = unsafe { &mut *cpu };
-    if code < 32 { cpu.h11_read(unit1 != 0, code) }
-    else { dram_rd(&cpu.active_regs_ref().dsp_ram[(unit1 & 1) as usize], code) } // wrapped byte address (>= 0xFFFD)
-}
-extern "C" fn jit_dwr(cpu: *mut MetaCpu, unit1: u32, code: u32, v: u32) -> u32 {
-    let cpu = unsafe { &mut *cpu };
-    cpu.h11_write(unit1 != 0, code, v); 1
-}
-extern "C" fn jit_tmem(cpu: *mut MetaCpu, dw: u32, out: *mut u64) -> u32 {
-    let cpu = unsafe { &mut *cpu };
-    match cpu.tmpl_mac_mem(dw) {
-        Ok(v) => { unsafe { *out = v; } 1 }
-        Err(e) => { cpu.jit_err = Some(e.to_string()); 0 }
-    }
-}
-
 extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
     let cpu = unsafe { &mut *cpu };
     let tp: &'static Template = unsafe { &*tp };
+    if crate::env_flag!("METAEMU_JIT_CALL_STATS") { jit_call_note(w, tp, cpu.instruction_count); }
     let res = if tp.enc == Enc::Dtemplate && tmpl_h11() { cpu.exec_tmpl_h11(w, tp) } else { cpu.exec(w, pc, tp) };
     match res {
         Ok(Flow::Next) => 1,
@@ -549,6 +617,25 @@ extern "C" fn jit_exec(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) 
         Ok(Flow::Stop(e)) => { cpu.jit_err = Some(e); 0 }
         Err(e) => { cpu.jit_err = Some(e.to_string()); 0 }
     }
+}
+
+/// First instruction of a trace entered right after `step_prologue`: run it
+/// exactly as the interpreter would (MMIO, timers, triggers, locks). Returns 0
+/// without doing anything when the prologue is not fresh (linked / chained
+/// traces, later loop turns); the trace then exits before the instruction.
+extern "C" fn jit_sync(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
+    { let c = unsafe { &mut *cpu };
+      if !c.jit_sync_ok || c.jit_err.is_some() { return 0; }
+      c.jit_sync_ok = false; }
+    jit_exec(cpu, w, pc, tp)
+}
+
+/// Memory instruction through the interpreter, only if everything it touches
+/// is plain RAM (else 0, nothing done).
+extern "C" fn jit_cmem(cpu: *mut MetaCpu, w: u32, pc: u32, tp: *const Template) -> u32 {
+    let c = unsafe { &mut *cpu };
+    if !c.jit_mem_plain(w, unsafe { &*tp }) { return 0; }
+    jit_exec(cpu, w, pc, tp)
 }
 
 /// Native-trace check for MGET/MSET blocks: the whole range is plain RAM
@@ -571,11 +658,12 @@ extern "C" fn jit_range(cpu: *mut MetaCpu, a: u32, len: u32, store: u32) -> u32 
 /// generated code to chain traces without returning to Rust.
 extern "C" fn jit_trace_lookup(cpu: *mut MetaCpu, pc: u32) -> *const u8 {
     let cpu = unsafe { &mut *cpu };
-    let jix = jit_idx(pc);
+    let jix = cpu.jit_slot(pc);
     let (gen, epoch) = (cpu.memory.code_gen[(pc >> 12) as usize], cpu.memory.code_epoch);
     if cpu.jit_keys[jix] != (pc, gen, epoch) { return std::ptr::null(); }
     if !cpu.fast_pc_ok(pc) { return std::ptr::null(); }
     let Some(nt) = cpu.jit_traces[jix].as_ref() else { return std::ptr::null(); };
+    if nt.sync { return std::ptr::null(); }
     // No TXL loop end inside the next trace (same rule as jit_chain).
     let nend = pc.wrapping_add(4 * nt.n);
     let nlast = nend.wrapping_sub(4);
@@ -601,6 +689,24 @@ extern "C" fn jit_st(cpu: *mut MetaCpu, a: u32, size: u32, lo: u32, hi: u32) -> 
         _ => m.write32(a, lo).is_ok() && m.write32(a.wrapping_add(4), hi).is_ok(),
     };
     ok as u32
+}
+
+/// METAEMU_JIT_CALL_STATS: instructions run through `jit_exec` from inside the
+/// native traces (i.e. still interpreted), top 40 printed every 50M instructions.
+fn jit_call_note(w: u32, tp: &'static Template, ic: u64) {
+    static H: std::sync::Mutex<Option<(HashMap<(Enc, InsnType, &'static str, u32), u64>, u64)>> = std::sync::Mutex::new(None);
+    let mut g = H.lock().unwrap();
+    let (h, next) = g.get_or_insert_with(|| (HashMap::new(), 50_000_000));
+    *h.entry((tp.enc, tp.ty, tp.name, w)).or_insert(0) += 1;
+    if ic >= *next {
+        *next = ic + 50_000_000;
+        let tot: u64 = h.values().sum();
+        let mut v: Vec<_> = h.iter().map(|(k, n)| (*n, *k)).collect();
+        v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        eprintln!("[JITCALL] insn {} calls {}", ic, tot);
+        for (n, k) in v.iter().take(40) { eprintln!("[JITCALL]   {:08x} {:10} {:?}/{:?} {:.2}%", k.3, k.2, k.0, k.1, *n as f64 * 100.0 / tot as f64); }
+        h.clear();
+    }
 }
 
 /// METAEMU_JIT_MISS_STATS: instructions the block runner still interprets
@@ -739,22 +845,27 @@ impl MetaCpu {
             jit_on: std::env::var_os("METAEMU_NO_JIT").is_none()
                 && ["METAEMU_TRACE_DRAIN", "METAEMU_TRACE_TMPL_AT", "METAEMU_HLE_VERIFY", "METAEMU_TRACE_BOOTFN"].iter().all(|v| std::env::var_os(v).is_none()),
             jit_stats: (0, 0, 0, 0),
-            jit_ram_base: 0, jit_ram_len: 0, jit_ram_ptr: 0, jit_ram_base2: 0, jit_ram_len2: 0, jit_ram_ptr2: 0, jit_ram_epoch: u32::MAX,
+            jit_ram_base: 0, jit_ram_len: 0, jit_ram_ptr: 0, jit_ram_base2: 0, jit_ram_len2: 0, jit_ram_ptr2: 0, jit_ram_base3: 0, jit_ram_len3: 0, jit_ram_ptr3: 0, jit_ram_epoch: u32::MAX,
             thread_cycles: [0; NUM_HW_THREADS],
             jit_chain_stop: false,
             jit_chain_links: 0,
             jit_native: std::env::var_os("METAEMU_NO_JIT_NATIVE").is_none(),
             #[cfg(feature = "jit")]
             jit_comp: None,
-            jit_traces: vec![None; 1 << 16],
-            jit_keys: vec![(1, 0, 0); 1 << 16],
-            jit_hot: vec![0; 1 << 16],
-            jit_fail: vec![(1, 0, 0); 1 << 16],
+            jit_traces: vec![None; JIT_SLOTS],
+            jit_keys: vec![(1, 0, 0); JIT_SLOTS],
+            jit_hot: vec![0; JIT_SLOTS],
+            jit_fail: vec![(1, 0, 0); JIT_SLOTS],
             jit_redirect: None,
+            jit_sync_ok: false,
+            jit_st_inline: 0,
+            jit_gen_ptr: 0,
+            jit_stamp: 1,
+            jit_loop_ends: HashSet::new(),
             jit_err: None,
             jit_pending_err: None,
-            jit_words: vec![Vec::new(); 1 << 16],
-            jit_hot_min: std::env::var("METAEMU_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or(1000),
+            jit_words: vec![Vec::new(); JIT_SLOTS],
+            jit_hot_min: std::env::var("METAEMU_JIT_HOT").ok().and_then(|v| v.parse().ok()).unwrap_or(300),
             keys_until: std::env::var("METAEMU_KEYS").ok().and_then(|v| v.split(',').filter_map(|e| e.split(':').next()?.parse::<u64>().ok()).max()).unwrap_or(0),
             keys_on: std::env::var_os("METAEMU_KEYS").is_some() || std::env::var_os("METAEMU_KEYS_US").is_some(),
             icache: vec![(1, 0, None, 0, 0); 1 << 16],
@@ -1227,11 +1338,8 @@ impl MetaCpu {
     // ---------------- main step ----------------
     pub fn step(&mut self) -> Result<StopReason> {
         self.step_prologue();
-        let r = self.step_body()?;
-        if self.jit_on && r == StopReason::None && !self.single_step && self.pinned.is_none() && !self.dbg_any {
-            return self.fast_run();
-        }
-        Ok(r)
+        if self.jit_on && !self.single_step && self.pinned.is_none() && !self.dbg_any { return self.fast_run(); }
+        self.step_body()
     }
 
     /// Per-instruction bookkeeping before fetch: soft reset, bus masters,
@@ -1362,16 +1470,28 @@ impl MetaCpu {
     /// effect happens exactly once. Step 2 of docs/JIT.md: the block runner
     /// the Cranelift code will plug into.
     fn fast_run(&mut self) -> Result<StopReason> {
-        for _ in 0..63 {
-            if self.slice_left == 0 || self.hw_lock.is_some() || crate::peripherals::soft_reset_pending() { break; }
-            self.step_prologue();
+        for turn in 0..64 {
+            // The first prologue was run by `step`.
+            if turn > 0 {
+                if self.slice_left == 0 || crate::peripherals::soft_reset_pending() { break; }
+                self.step_prologue();
+            }
             let t = self.active_thread as usize;
             if !self.threads[t].running || self.threads[t].halted { return Ok(StopReason::Halt); }
             let pc = self.threads[t].regs.pc;
             let ici = ((pc >> 2) & 0xFFFF) as usize;
             let e = self.icache[ici];
-            if !self.fast_pc_ok(pc) || !(self.icache_on && e.0 == pc && e.3 == self.memory.code_gen[(pc >> 12) as usize] && e.4 == self.memory.code_epoch) {
-                return self.step_body();
+            if !self.fast_pc_ok(pc) {
+                let r = self.step_body()?;
+                self.jit_stats.0 += 1;
+                if r != StopReason::None { return Ok(r); }
+                continue;
+            }
+            if !(self.icache_on && e.0 == pc && e.3 == self.memory.code_gen[(pc >> 12) as usize] && e.4 == self.memory.code_epoch) {
+                let r = self.step_body()?;
+                self.jit_stats.0 += 1;
+                if r != StopReason::None { return Ok(r); }
+                continue;
             }
             let (insn, tpl) = (e.1, e.2);
             if self.instruction_count % 4096 == 0 && !self.itc_pending.is_empty() { self.itc_retry_pending()?; }
@@ -1380,7 +1500,10 @@ impl MetaCpu {
             if self.trace_enabled { self.trace.push((t as u8, pc, insn)); }
             self.idle_skip();
             if self.jit_native && self.instruction_count >= self.keys_until {
-                if let Some(n) = self.jit_try_native(t, pc, ici) {
+                self.jit_sync_ok = true;
+                let done = self.jit_try_native(t, pc, ici);
+                self.jit_sync_ok = false;
+                if let Some(n) = done {
                     self.jit_stats.1 += n as u64;
                     if !crate::env_flag!("METAEMU_JIT_NO_CHAIN") { self.jit_chain(t); }
                     continue;
@@ -1398,8 +1521,8 @@ impl MetaCpu {
                             let mut v: Vec<_> = h.iter().map(|(a, b)| (*a, *b)).collect();
                             v.sort_unstable_by(|a, b| b.1.cmp(&a.1));
                             for (p, n) in v.iter().take(12) {
-                                let i = ((p >> 2) & 0xFFFF) as usize;
-                                let tr = self.jit_traces[i].map(|t| (t.pc, t.n));
+                                let i = jit_idx(*p);
+                                let tr = self.jit_traces[i].as_ref().map(|t| (t.pc, t.n));
                                 eprintln!("[MISSPC] {:08x} {} hot={} fail={:x?} tr={:x?} fastok={} insn={:08x}", p, n, self.jit_hot[i], self.jit_fail[i], tr, self.fast_pc_ok(*p), self.memory.read32(*p).unwrap_or(0));
                             }
                             h.clear();
@@ -1480,15 +1603,15 @@ impl MetaCpu {
         let mut acc = self.pending_cycles;
         let mut links = 0u64;
         loop {
-            if self.jit_chain_stop || self.slice_left == 0 || self.hw_lock.is_some() || crate::peripherals::soft_reset_pending() { break; }
+            if self.jit_chain_stop || self.slice_left == 0 || crate::peripherals::soft_reset_pending() { break; }
             if self.instruction_count >> sh != win || self.instruction_count & ((1u64 << sh) - 1) == 0 { break; }
             if self.threads.iter().any(|th| th.regs.tr[2] != 0) { break; }
             let pc = self.threads[t].regs.pc;
             let ici = ((pc >> 2) & 0xFFFF) as usize;
-            let jix = jit_idx(pc);
+            let jix = self.jit_slot(pc);
             let (gen, epoch) = (self.memory.code_gen[(pc >> 12) as usize], self.memory.code_epoch);
             if self.jit_keys[jix] != (pc, gen, epoch) { break; }
-            if !self.fast_pc_ok(pc) { break; }
+            if !self.fast_pc_ok(pc) || self.jit_traces[jix].as_ref().map_or(true, |t| t.sync) { break; }
             if self.trace_enabled { let w = self.icache[ici].1; self.trace.push((t as u8, pc, w)); }
             self.slice_left -= 1;
             match self.jit_try_native(t, pc, ici) {
@@ -1518,15 +1641,21 @@ impl MetaCpu {
     fn jit_try_native2(&mut self, t: usize, pc: u32, _ici: usize) -> Option<u32> {
         if self.jit_ram_epoch != self.memory.code_epoch {
             self.jit_ram_epoch = self.memory.code_epoch;
+            self.jit_stamp += 1;
+            self.jit_gen_ptr = self.memory.code_gen.as_ptr() as usize;
+            self.jit_st_inline = (self.watch.is_empty() && self.pc_write_log.is_none() && self.memory.plain_writes()
+                && !env_on!("METAEMU_TRACE_STRINGS") && !env_on!("METAEMU_JIT_NO_RAMST")) as u32;
             let w = if crate::env_flag!("METAEMU_JIT_NO_RAMLD") { Vec::new() } else { self.memory.ram_windows() };
             let z = (0u32, 0u32, std::ptr::null_mut::<u8>());
             let (b, l, p) = w.first().copied().unwrap_or(z);
             let (b2, l2, p2) = w.get(1).copied().unwrap_or(z);
             self.jit_ram_base = b; self.jit_ram_len = l; self.jit_ram_ptr = p as usize;
+            let (b3, l3, p3) = w.get(2).copied().unwrap_or(z);
+            self.jit_ram_base3 = b3; self.jit_ram_len3 = l3; self.jit_ram_ptr3 = p3 as usize;
             self.jit_ram_base2 = b2; self.jit_ram_len2 = l2; self.jit_ram_ptr2 = p2 as usize;
             if crate::env_flag!("METAEMU_JIT_RAM_TRACE") { eprintln!("[JITRAM] epoch {} window {:08x}+{:x}", self.jit_ram_epoch, b, l); }
         }
-        let ici = jit_idx(pc);
+        let ici = self.jit_slot(pc);
         let why = |n: usize| JIT_WHY.with(|w| w.set(n));
         let gen = self.memory.code_gen[(pc >> 12) as usize];
         let epoch = self.memory.code_epoch;
@@ -1538,31 +1667,41 @@ impl MetaCpu {
         }
         // Fast check by reference (a Trace is ~200 bytes).
         let hit = self.jit_keys[ici] == (pc, gen, epoch);
-        if !hit { match self.jit_traces[ici] {
-            Some(mut tr) if tr.pc == pc && tr.epoch == epoch && {
-                // Page written since compile: still valid if the code words
-                // are unchanged (data next to code).
-                let ws = &self.jit_words[ici];
-                ws.iter().enumerate().all(|(k, &w)| self.memory.read32(pc.wrapping_add(4 * k as u32)).ok() == Some(w))
-            } => { tr.gen = gen; self.jit_traces[ici] = Some(tr); self.jit_keys[ici] = (pc, gen, epoch); self.jit_stats.3 += 1; }
+        if !hit { match self.jit_traces[ici].as_deref().map(|t| (t.pc, t.epoch)) {
+            // Page written since compile: still valid if the code words are
+            // unchanged (data next to code). Updated in place: other traces
+            // may hold a link to it.
+            Some((tpc, tep)) if tpc == pc && tep == epoch
+                && self.jit_words[ici].iter().enumerate().all(|(k, &w)| self.memory.read32(pc.wrapping_add(4 * k as u32)).ok() == Some(w)) => {
+                if let Some(tr) = self.jit_traces[ici].as_mut() { tr.gen = gen; }
+                self.jit_keys[ici] = (pc, gen, epoch); self.jit_stats.3 += 1;
+            }
             _ => {
                 let h = &mut self.jit_hot[ici];
                 *h = h.saturating_add(1);
                 if *h < self.jit_hot_min { why(2); return None; }
                 *h = 0;
-                self.jit_traces[ici] = self.jit_build(pc, gen, epoch);
-                self.jit_keys[ici] = if self.jit_traces[ici].is_some() { (pc, gen, epoch) } else { (1, 0, 0) };
-                if let Some(tr) = self.jit_traces[ici] {
-                    self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
-                } else {
-                    self.jit_fail[ici] = (pc, gen, epoch); why(1);
-                }
-                self.jit_traces[ici]?;
+                if !self.jit_install(ici, pc, gen, epoch) { why(1); return None; }
             }
         } }
         // The entry stays in place for the rest of this call (nothing below
         // rebuilds or evicts traces), so borrow it instead of copying ~200 B.
-        let trp: *const crate::jit::Trace = self.jit_traces[ici].as_ref()?;
+        // TXL hardware loop ending inside the trace (compiled before the loop
+        // was known): cut it there and rebuild, once per loop end.
+        {
+            let tr = self.jit_traces[ici].as_deref()?;
+            let last = pc.wrapping_add(4 * tr.n - 4);
+            let r = &self.threads[t].regs;
+            let inside = |a: u32| a >= pc && a < last;
+            let end = if r.ct[8] != 0 && r.ct[10] != 0 && inside(r.ct[9]) { r.ct[9] }
+                else if r.ct[5] != 0 && r.ct[7] != 0 && inside(r.ct[6]) { r.ct[6] } else { 0 };
+            if end != 0 {
+                if end & 3 != 0 || !self.jit_loop_ends.insert(end) { why(3); return None; }
+                if !self.jit_install(ici, pc, gen, epoch) { why(1); return None; }
+            }
+        }
+        self.jit_pending_err = None;
+        let trp: *const crate::jit::Trace = self.jit_traces[ici].as_deref()?;
         let mut tr = unsafe { &*trp };
         let mut pc = pc;
         // METAEMU_JIT_TOP_FROM=<insn> (default 650 M), METAEMU_JIT_TOP_N=<rows> (default 20).
@@ -1635,6 +1774,7 @@ impl MetaCpu {
         let redirected = self.jit_redirect.take();
         if redirected.is_some() || self.jit_pending_err.is_some() { self.jit_chain_stop = true; }
         if let Some(t) = redirected { next = t; }
+        self.jit_sync_ok = false;
         if k == 0 { if total > 0 { break; } why(4); return None; } // first op not executed natively
         // Fallthrough past the last instruction: TXL2 (inner) then TXL1 loop-back.
         if redirected.is_none() && k == n && next == end {
@@ -1646,7 +1786,9 @@ impl MetaCpu {
         let fall = pc.wrapping_add(4 * k);
         let next_for_cycles = if redirected.is_none() && k == n && (next == self.threads[t].regs.ct[8] || next == self.threads[t].regs.ct[5]) && next != end { end } else { next };
         let next = next;
-        let cyc = if redirected.is_some() { tr.prefix[(k as usize).min(32)] as u32 } else if next_for_cycles != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
+        // Linked traces (METAEMU_JIT_LINK) return the total count over all the
+        // traces run (k > n): charge the average cost per insn of the first one.
+        let cyc = if k > n { ((tr.cycles as u64 * k as u64) / n.max(1) as u64) as u32 } else if redirected.is_some() { tr.taken[(k as usize).min(32)].max(tr.prefix[(k as usize).min(32)]) as u32 } else if next_for_cycles != fall { tr.taken[k as usize] as u32 } else if k < n { tr.prefix[k as usize] as u32 } else { tr.cycles };
         let n = k;
         let ic0 = self.instruction_count;
         self.instruction_count += n as u64;
@@ -1658,12 +1800,15 @@ impl MetaCpu {
         // Periodic work that fell on the skipped instructions (ic0, ic0+n-1].
         let (a, b) = (ic0, ic0 + n as u64 - 1);
         let crossed = |m: u64| if m.is_power_of_two() { (a ^ b) >= m && (a & !(m - 1)) != (b & !(m - 1)) } else { b / m != a / m };
+        // Nothing below is due more often than every min(irq_batch, 64) insns.
+        if self.irq_batch != 8 || (a ^ b) >> 3 != 0 {
         if crossed(0x400) { self.memory.poll_masters(); }
         if crossed(0x40) { self.memory.now_us = self.emulated_us(); self.memory.poll_deferred_dma(); crate::peripherals::panel_tick_at(self.memory.now_us); }
         if crossed(self.irq_batch) { self.tick_irq_sources(); self.deliver_irqs(); }
         if crossed(4096) && !self.itc_pending.is_empty() { let _ = self.itc_retry_pending(); }
         if crossed(64) && !self.itc_deferred.is_empty() { let _ = self.itc_flush_deferred(); }
         if crossed(2048) { let _ = self.cdmcu_poll(); }
+        }
         total += n as u64;
         acc_cyc += cyc as u64;
         // Trace linking: continue with the trace compiled at `next` (any target,
@@ -1672,7 +1817,7 @@ impl MetaCpu {
         // no hardware lock / soft reset / pending trigger, an instruction budget,
         // a PC that needs no per-step handling, and no TXL loop end inside it.
         let th_ok = { let th = &self.threads[t]; th.running && !th.halted && !th.regs.waiting };
-        let common = th_ok && self.jit_pending_err.is_none() && total < budget && self.slice_left > 0 && self.hw_lock.is_none()
+        let common = th_ok && self.jit_pending_err.is_none() && total < budget && self.slice_left > 0
             && !crate::peripherals::soft_reset_pending() && self.threads.iter().all(|th| th.regs.tr[2] == 0);
         if !common { break; }
         if next == pc && redirected.is_none() && n == tn && total + tn as u64 <= budget {
@@ -1680,11 +1825,20 @@ impl MetaCpu {
             continue;
         }
         if !link { break; }
-        let jix = jit_idx(next);
-        let g2 = self.memory.code_gen[(next >> 12) as usize];
-        if self.jit_keys[jix] != (next, g2, self.memory.code_epoch) || !self.fast_pc_ok(next) { break; }
-        let Some(nt) = self.jit_traces[jix].as_ref() else { break };
-        let ntp: *const crate::jit::Trace = nt;
+        let (lpc, lptr, lst) = tr.link.get();
+        let lptr = lptr as *const crate::jit::Trace;
+        let ntp: *const crate::jit::Trace = if lpc == next && lst == self.jit_stamp && self.jit_ram_epoch == self.memory.code_epoch && self.instruction_count < self.hle_scan_due() && {
+            let l = unsafe { &*lptr };
+            l.gen == self.memory.code_gen[(next >> 12) as usize]
+        } { lptr } else {
+            let jix = self.jit_slot(next);
+            let g2 = self.memory.code_gen[(next >> 12) as usize];
+            if self.jit_keys[jix] != (next, g2, self.memory.code_epoch) || !self.fast_pc_ok(next) { break; }
+            let Some(nt) = self.jit_traces[jix].as_deref() else { break };
+            if nt.sync { break; }
+            tr.link.set((next, nt as *const crate::jit::Trace as usize, self.jit_stamp));
+            nt
+        };
         let nt = unsafe { &*ntp };
         let (nend, nlast) = (next.wrapping_add(4 * nt.n), next.wrapping_add(4 * nt.n).wrapping_sub(4));
         {
@@ -1700,13 +1854,92 @@ impl MetaCpu {
         Some(total as u32)
     }
 
-    /// Collect the covered straight-line run at `pc` and compile it.
+    /// Slot of the trace at `pc`: its home slot, or the neighbour when the
+    /// home is taken by a trace of another address.
+    #[inline]
+    fn jit_slot(&self, pc: u32) -> usize {
+        let i = jit_idx(pc);
+        let k = self.jit_keys[i].0;
+        if k == pc || k == 1 { return i; }
+        i ^ 1
+    }
+
+    /// Build the trace at `pc` into slot `ici`; false = not compilable
+    /// (remembered in the negative cache).
+    fn jit_install(&mut self, ici: usize, pc: u32, gen: u32, epoch: u32) -> bool {
+        self.jit_stamp += 1;
+        match self.jit_build(pc, gen, epoch) {
+            Some(tr) => {
+                self.jit_words[ici] = (0..tr.n).map(|k| self.memory.read32(pc.wrapping_add(4 * k)).unwrap_or(0)).collect();
+                self.jit_traces[ici] = Some(Box::new(tr));
+                self.jit_keys[ici] = (pc, gen, epoch);
+                true
+            }
+            None => {
+                self.jit_traces[ici] = None;
+                self.jit_keys[ici] = (1, 0, 0);
+                self.jit_fail[ici] = (pc, gen, epoch);
+                false
+            }
+        }
+    }
+
+    /// Every address the memory instruction `w` touches is plain RAM.
+    fn jit_mem_plain(&self, w: u32, tp: &Template) -> bool {
+        let (f19, f14, f9) = ((w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31);
+        let reg = |u: u32, n: u32| self.rd(u, n).unwrap_or(0);
+        let plain = |a: u32, len: u32| {
+            let z = a.wrapping_add(len - 1);
+            a >= 0x8000_0000 && z >= a && self.memory.is_plain_mem(a) && self.memory.is_plain_mem(z)
+        };
+        match tp.enc {
+            Enc::GetSet => {
+                let size = match (w >> 24) & 5 { 5 => 8, 4 => 4, 1 => 2, _ => 1 };
+                let bu = short_unit(w >> 5);
+                let off = if (w >> 25) & 1 != 0 { (sext((w >> 8) & 0x3f, 6) * size as i32) as u32 } else { reg(bu, f9) };
+                let b = reg(bu, f14);
+                plain(if (w >> 7) & 1 != 0 && w & 1 != 0 { b } else { b.wrapping_add(off) }, size)
+            }
+            Enc::GetSetExt => {
+                let size = match (w >> 1) & 3 { 3 => 8, 2 => 4, 1 => 2, _ => 1 };
+                plain(reg(short_unit(w >> 5), w & 1).wrapping_add((sext((w >> 7) & 0xfff, 12) * size as i32) as u32), size)
+            }
+            Enc::MgetMset => {
+                let n = 1 + ((w >> 7) & 0x7f).count_ones();
+                plain(reg(short_unit(w >> 5), f14), n * if (tp.opc >> 24) & 1 != 0 { 8 } else { 4 })
+            }
+            Enc::CondSet => plain(reg(short_unit(w >> 5), f14), match w & 0x201 { 0x201 => 8, 0x200 => 4, 1 => 2, _ => 1 }),
+            Enc::Xfr => {
+                if !tmpl_h11() || env_on!("METAEMU_XFR_PRE") { return false; }
+                let size = if tp.name.starts_with("XFRL") { 8 } else { 4 };
+                let (su, du) = (short_unit(w >> 2), short_unit(w));
+                // Registers updated by the transfer must not feed its offsets.
+                if (su, f14) == (su, f19) || (su, f14) == (du, f9) || (du, (w >> 4) & 31) == (du, f9) || (du, (w >> 4) & 31) == (su, f19) || (su, f19) == (du, f9) { return false; }
+                let (mut s, so, mut d, d_o) = (reg(su, f19), reg(su, f14), reg(du, f9), reg(du, (w >> 4) & 31));
+                for _ in 0..self.active_regs_ref().ct[3].wrapping_add(1).min(0x10000) {
+                    if !plain(d, size) || !plain(s, size) { return false; }
+                    if (w >> 27) & 1 != 0 { s = self.modwrap(su, s, s.wrapping_add(so)); }
+                    if (w >> 26) & 1 != 0 { d = self.modwrap(du, d, d.wrapping_add(d_o)); }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Collect the straight-line run at `pc` and compile it. Every instruction
+    /// the emulator implements gets into a trace: translated, or as a call to
+    /// the interpreter (`JitClass`), or alone when it needs a fresh prologue.
     fn jit_build(&mut self, pc: u32, gen: u32, epoch: u32) -> Option<crate::jit::Trace> {
-        let mut ops = Vec::new();
+        use crate::jit::{Ins, Op};
+        let mut ops: Vec<Ins> = Vec::new();
         let (mut cycles, mut cycles_t) = (0u32, 0u32);
         let mut prefix = [0u16; 33];
         let mut taken = [0u16; 33];
-        let mut tail_exec = false;
+        let mut sync = false;
+        // Template definitions seen earlier in this trace win over the current ones.
+        let mut defs: [Option<(u32, &'static Template)>; 16] = std::array::from_fn(|n| self.active_regs_ref().tdef(n));
+        let cap = |c: u32| c.min(u16::MAX as u32) as u16;
         for k in 0..32u32 {
             let a = pc.wrapping_add(4 * k);
             if crate::env_flag!("METAEMU_JIT_BUILD_DBG") && k == 0 {
@@ -1719,96 +1952,67 @@ impl MetaCpu {
             let Some(tp) = self.decode.get(w) else { break };
             let loop_end = {
                 let r = &self.threads[self.active_thread as usize].regs;
-                (r.ct[5] != 0 && a == r.ct[6]) || (r.ct[8] != 0 && a == r.ct[9])
+                (r.ct[5] != 0 && a == r.ct[6]) || (r.ct[8] != 0 && a == r.ct[9]) || self.jit_loop_ends.contains(&a)
             };
-            let op = if tp.enc == Enc::Dtemplate && tmpl_h11() {
-                let n = (tp.opc & 0xf) as usize;
-                let o = [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31];
-                let tdef = self.active_regs_ref().tdef[n];
-                if let Some((dw, dtp)) = tdef {
-                    let major = dtp.opc >> 28;
-                    let args = dtp.args;
-                    let shift_kind = if major == 5 {
-                        if dtp.name.starts_with("LSL") || dtp.name.starts_with("ASL") { 0 }
-                        else if dtp.name.starts_with("LSR") { 1 }
-                        else { 2 } // ASR
-                    } else { 0 };
-                    if !crate::env_flag!("METAEMU_JIT_NO_TMAC")
-                        && self.active_regs_ref().tdef_mac[n] && (w >> 24) & 0xf != 3
-                    {
-                        // MAC fast path.
-                        let dw = self.active_regs_ref().tdef_w[n];
-                        crate::jit::Op::TmplMac { n: n as u32, o, dw, w, pc: a, tp: tp as *const Template as usize }
-                    } else {
-                        // Generic template. The native Op::Tmpl path is incomplete
-                        // (no tmpl[n] write, memory/DSPRAM forms not guarded): opt-in
-                        // only with METAEMU_JIT_TMPL=1, otherwise interpreted as before.
-                        if crate::env_flag!("METAEMU_JIT_TMPL") && !crate::env_flag!("METAEMU_JIT_NO_TMPL") {
-                            crate::jit::Op::Tmpl { n: n as u32, o, dw, major, args, shift_kind, w, pc: a, tp: tp as *const Template as usize }
-                        } else {
-                            crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize }
-                        }
-                    }
-                } else {
-                    // No definition yet: interpret.
-                    crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize }
+            let tpa = tp as *const Template as usize;
+            let call = Op::Interp { w, pc: a, tp: tpa };
+            let mut ends = false;
+            if tp.enc == Enc::Dalu && tp.ty == InsnType::Dsp && w & 0x0200_0002 == 2 && tp.opc >> 28 != 9 && !tp.cond {
+                defs[((w >> 9) & 0xf) as usize] = Some((w, tp));
+            }
+            let native = if tp.enc == Enc::Dtemplate {
+                match defs[(tp.opc & 0xf) as usize] {
+                    Some((dw, dtp)) if jit_dsp_ok() && !crate::env_flag!("METAEMU_JIT_NO_TMPL") => crate::jit::ext::template(w, tp, dw, dtp).map(|x| (0, Op::X(x))),
+                    _ => None,
                 }
             } else {
-                match crate::jit::decode(w, a, tp) {
-                    Some(op) => op,
-                    None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
-                        && tp.enc == Enc::Dtemplate && tmpl_h11() && (w >> 24) & 0xf != 3 && !crate::env_flag!("METAEMU_JIT_NO_TMAC")
-                        && self.active_regs_ref().tdef_mac[((tp.opc & 0xf) as usize)] => {
-                        let n = (tp.opc & 0xf) as u32;
-                        let dw = self.active_regs_ref().tdef_w[n as usize];
-                        crate::jit::Op::TmplMac { n, o: [(w >> 19) & 31, (w >> 14) & 31, (w >> 9) & 31, (w >> 4) & 31], dw, w, pc: a, tp: tp as *const Template as usize }
-                    }
-                    None if !crate::env_flag!("METAEMU_JIT_NO_INTERP")
-                        && (matches!(tp.enc, Enc::Dtemplate | Enc::Dalu | Enc::Bitop) || (crate::env_flag!("METAEMU_JIT_INTERP_WIDE") && !tp.cond && (matches!(tp.enc, Enc::Shift | Enc::Cmp | Enc::GetSet | Enc::GetSetExt) || (tp.enc == Enc::Alu && tp.opc >> 28 != 8)))) => crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize },
-                    // Control-register moves/swaps (TXMASKI critical sections, TR/CT
-                    // reads): executed through jit_exec as the LAST op of the trace,
-                    // so anything they change (masks, triggers) is seen by the next
-                    // prologue exactly as after an interpreted instruction.
-                    // (Restored: dropped by 6599da8.)
-                    None if !crate::env_flag!("METAEMU_JIT_NO_TAILEXEC") && k > 0
-                        && (tp.enc == Enc::Swap && ((w >> 10) & 0xf == 7 || (w >> 5) & 0xf == 7)) && (w >> 10) & 0xf != 5 && (w >> 5) & 0xf != 5 => { tail_exec = true; crate::jit::Op::Interp { w, pc: a, tp: tp as *const Template as usize } }
-                    None => break,
+                crate::jit::decode(w, a, tp).map(|op| (0, op)).or_else(|| if crate::env_flag!("METAEMU_JIT_NO_EXT") { None } else { crate::jit::ext::decode(w, a, tp) })
+            };
+            let (cc, op) = match native {
+                Some(x) => x,
+                None => {
+                    (0, match jit_class(w, tp) {
+                        JitClass::Call => call,
+                        JitClass::Tail => { ends = true; call }
+                        JitClass::CallMem => Op::CallMem { w, pc: a, tp: tpa },
+                        JitClass::Sync => { if k > 0 { break; } ends = true; sync = true; Op::Sync }
+                    })
                 }
             };
-            prefix[ops.len()] = cycles.min(u16::MAX as u32) as u16;
-            ops.push(op);
-            let c = self.insn_cycles(tp, w, false);
-            // Calls, register jumps and SWAP with the PC always redirect: end.
-            let ends = tail_exec || match op {
-                crate::jit::Op::Call { .. } | crate::jit::Op::Jump { .. } => true,
-                crate::jit::Op::Swap { a, b, .. } => a.is_none() || b.is_none(),
+            prefix[ops.len()] = cap(cycles);
+            ops.push(Ins { op, cc, w, tp: tpa });
+            taken[ops.len()] = cap(cycles + self.insn_cycles(tp, w, true));
+            // Calls, register jumps and SWAP with the PC always redirect
+            // (unless conditional: then a side exit); loop-register writes end
+            // the trace so that the next entry sees the new loop.
+            let jumps = match op {
+                Op::Call { .. } | Op::Jump { .. } => true,
+                Op::Swap { a, b, .. } => a.is_none() || b.is_none(),
+                Op::Branch { cc, rpt, .. } => cc == 0 && !rpt,
                 _ => false,
             };
-            if ends {
-                cycles_t = cycles + self.insn_cycles(tp, w, true);
-                taken[ops.len()] = cycles_t.min(u16::MAX as u32) as u16;
-                cycles += c;
-                break;
-            }
-            if let crate::jit::Op::Branch { cc, rpt, .. } = op {
-                cycles_t = cycles + self.insn_cycles(tp, w, true);
-                taken[ops.len()] = cycles_t.min(u16::MAX as u32) as u16;
-                cycles += c;
-                // Unconditional: ends the trace; conditional: side exit.
-                if cc == 0 && !rpt { break; }
-                continue;
-            }
-            cycles += c;
-            cycles_t = cycles;
-            if loop_end { break; } // TXL loop end: last instruction of the trace
+            ends |= jumps && cc == 0;
+            // Loop registers (checked on entry) and trigger masks (seen by the
+            // next prologue): last instruction of the trace, condition or not.
+            ends |= match op {
+                Op::X(crate::jit::Xop::CtSet { n, .. }) => crate::jit::ext::ct_loop(n),
+                Op::Alu { dst: (U_CT, n), .. } | Op::Shift { dst: (U_CT, n), .. } => crate::jit::ext::ct_loop(n),
+                Op::Mov { dst: (U_TR, _), .. } => true,
+                Op::Swap { a, b, .. } => matches!(a, Some((U_TR, _))) || matches!(b, Some((U_TR, _))),
+                _ => false,
+            };
+            cycles_t = cycles + self.insn_cycles(tp, w, jumps || matches!(op, Op::Branch { .. }));
+            cycles += self.insn_cycles(tp, w, false);
+            if ends || loop_end { break; }
         }
-        if ops.len() < 2 { return None; }
+        if ops.is_empty() { return None; }
+        if ops.len() < 33 { prefix[ops.len()] = cap(cycles); }
         #[cfg(feature = "jit")]
         {
-            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_mod as *const u8, jit_drd as *const u8, jit_dwr as *const u8, jit_tmem as *const u8, jit_trace_lookup as *const u8); }
+            if self.jit_comp.is_none() { self.jit_comp = crate::jit::Compiler::new(jit_ld as *const u8, jit_st as *const u8, jit_range as *const u8, jit_exec as *const u8, jit_sync as *const u8, jit_cmem as *const u8, jit_trace_lookup as *const u8); }
             let f = self.jit_comp.as_mut()?.compile(pc, &ops)?;
             self.jit_stats.2 += 1;
-            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, f });
+            return Some(crate::jit::Trace { pc, n: ops.len() as u32, cycles, cycles_t, prefix, taken, gen, epoch, sync, link: std::cell::Cell::new((1, 0, 0)), f });
         }
         #[cfg(not(feature = "jit"))]
         None
@@ -3320,7 +3524,7 @@ impl MetaCpu {
         }
         if tmpl_h11() {
             let n = ((w >> 9) & 0xf) as usize;
-            self.active_regs().tdef[n] = Some((w, tp));
+            self.active_regs().tdef_t[n] = Some(tp);
             self.active_regs().tdef_mac[n] = tmpl_mac_shape(w, tp);
             self.active_regs().tdef_w[n] = w;
             return Ok(Flow::Next);
@@ -3647,9 +3851,9 @@ impl MetaCpu {
         self.active_regs().tmpl[n] = o;
         let daop_only = (w >> 24) & 0xf == 0x3;
         if self.active_regs_ref().tdef_mac[n] && !daop_only {
-            if let Some((dw, _)) = self.active_regs_ref().tdef[n] { return self.tmpl_mac_fast(w, n, dw, o); }
+            if let Some((dw, _)) = self.active_regs_ref().tdef(n) { return self.tmpl_mac_fast(w, n, dw, o); }
         }
-        let Some((dw, dtp)) = self.active_regs_ref().tdef[n] else {
+        let Some((dw, dtp)) = self.active_regs_ref().tdef(n) else {
             if trace_tmpl() { eprintln!("[H11] T{:X} executed without definition", n); }
             return Ok(Flow::Next);
         };
@@ -4345,6 +4549,7 @@ impl MetaCpu {
         self.fix_hooks.insert(pc, hook);
     }
     fn mark_pc(&mut self, pc: u32) {
+        self.jit_stamp += 1;
         let b = ((pc >> 2) & 0xFFFF) as usize;
         self.pc_filter[b >> 6] |= 1 << (b & 63);
     }

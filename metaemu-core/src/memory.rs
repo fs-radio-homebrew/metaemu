@@ -173,9 +173,9 @@ impl Clone for Memory {
 /// into the DDR at 0xB000_0000 (nothing is ever written to 0x40xxxxxx), so on
 /// the hardware 0x4000_0000 is a second view of the same DDR. Accesses there
 /// are redirected to the 0xB000_0000 bank.
-const DDR_ALIAS_BASE: u32 = 0x4000_0000;
-const DDR_ALIAS_SIZE: u32 = 0x0200_0000;
-const DDR_BASE: u32 = 0xB000_0000;
+pub(crate) const DDR_ALIAS_BASE: u32 = 0x4000_0000;
+pub(crate) const DDR_ALIAS_SIZE: u32 = 0x0200_0000;
+pub(crate) const DDR_BASE: u32 = 0xB000_0000;
 
 #[inline(always)]
 fn xl(addr: u32) -> u32 {
@@ -321,6 +321,7 @@ impl Memory {
         if let Some(i) = self.led_watches.iter().position(|w| w.addr == addr && w.mask == mask) {
             return i;
         }
+        self.code_epoch = self.code_epoch.wrapping_add(1); // in-line JIT stores must be re-evaluated
         self.led_watches.push(LedWatch { addr, mask, level: false, toggles: 0, writes: 0 });
         self.led_watches.len() - 1
     }
@@ -624,6 +625,9 @@ impl Memory {
     }
 
     /// Read 8-bit byte
+    /// A 32-bit RAM write has no side effect besides the data and `code_gen`.
+    pub fn plain_writes(&self) -> bool { self.led_watches.is_empty() }
+
     /// Index of the ram_regions entry containing `addr` (hint first).
     #[inline]
     /// Largest plain-RAM region as (base, size, host pointer) for JIT loads.
@@ -635,7 +639,10 @@ impl Memory {
         let mut v: Vec<(u32, u32, *mut u8)> = self.ram_regions.iter_mut()
             .map(|r| (r.0, (r.1 as usize).min(r.2.len()) as u32, r.2.as_mut_ptr())).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
-        v.truncate(2);
+        // The two largest regions, then the DSP core memory (sample rings).
+        let core = v.iter().skip(2).position(|r| r.0 == 0x8200_0000).map(|i| i + 2);
+        if let Some(i) = core { v.swap(2, i); }
+        v.truncate(3);
         v
     }
 
