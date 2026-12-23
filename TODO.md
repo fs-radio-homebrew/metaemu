@@ -323,7 +323,7 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
       e 0x3C Mode sulla famiglia 0286/0309/0802): un controllo emulatore per famiglia.
 - [x] 0286: verificare il verso dello scroll (`invert` encoder 1) nella UI.
 - [ ] Cablaggio encoder statico per le radio senza flash (struct cfg di `keypad_open`).
-- [ ] `ladder_value()` assume le soglie standard 77..967: renderlo per-board
+- [x] `ladder_value()` assume le soglie standard 77..967: renderlo per-board
       (0084, 0240, 0203, 0259/0260 a 8 livelli, 0310/0723 a 6).
 - [ ] Radio senza tabella: 0015 (nessuna soglia), 0027/0289 (nessun firmware);
       0802 `1RC9B` ha la seconda copia soglie danneggiata (usato `1RC9`).

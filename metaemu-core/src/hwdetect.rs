@@ -316,13 +316,15 @@ pub fn customisation(flash: &[u8]) -> Option<String> {
 /// decodes to >= 1 MiB. Returns (flash offset, decompressed core).
 pub fn extract_core(flash: &[u8]) -> Option<(usize, Vec<u8>)> {
     let mut out = vec![0u8; 0x80_0000];
-    let known = [0x5D750usize];
+    // Application core: 0x5D750, or 0x1C32C0 where another image comes first.
+    let known = [0x5D750usize, 0x1C32C0];
     let cands = known.iter().copied().chain((0x40000..flash.len().saturating_sub(16)).step_by(4));
     for off in cands {
         if off >= flash.len() { continue; }
         if !known.contains(&off) && flash[off] <= 17 { continue; }
         if let Ok(n) = crate::flash::lzo1x_decompress(&flash[off..], &mut out) {
-            if n >= 0x10_0000 { out.truncate(n); return Some((off, out)); }
+            // Every core starts with the boot magic; anything else is a chance decode.
+            if n >= 0x10_0000 && out.starts_with(&[0x00, 0x55, 0xAA, 0x01]) { out.truncate(n); return Some((off, out)); }
         }
     }
     None

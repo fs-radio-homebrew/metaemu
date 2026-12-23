@@ -30,7 +30,9 @@
 pub mod autodetect;
 pub mod fs1230;
 pub mod fs2026_5;
+pub mod keytable;
 pub mod skin;
+pub mod skinedit;
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};

@@ -153,8 +153,8 @@ static ENC_PENDING: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 /// Encoder phase hold time in instructions (several scanner periods).
 pub const ENC_PHASE_INSNS: u64 = 1_000_000;
 
-/// Sample of a ladder window centre: index 0 -> 38, k -> 77 + 111*(k-1) + 55.
-pub fn ladder_value(idx: i32) -> u16 { if idx <= 0 { 38 } else { (77 + 111 * (idx - 1) + 55) as u16 } }
+/// Sample of a ladder window centre, from the thresholds of the running core.
+pub use crate::hw::keytable::ladder_value;
 /// Press (Some(index 0..8)) or release (None) a key on ladder `ch` (1 or 2).
 pub fn panel_ladder(ch: usize, idx: Option<i32>) {
     if (1..=2).contains(&ch) { LADDER[ch - 1].store(idx.unwrap_or(-1), Ordering::Relaxed); }

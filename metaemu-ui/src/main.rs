@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 mod oled;
 mod input;
 mod debug;
+mod keysetup;
 mod skin;
 mod audio;
 
@@ -177,6 +178,10 @@ pub struct EmulatorApp {
     last_bg: Option<Rect>,
     /// Ladder key held by a mouse click on a skin control.
     mouse_ladder: Option<usize>,
+    /// Key setup mode (K).
+    keys: keysetup::KeySetup,
+    /// METAEMU_UI_SCRIPT: scripted input for unattended UI tests.
+    script: std::collections::VecDeque<(f32, String)>,
 }
 
 /// Runtime state of a skin LED bound to a memory write watcher.
@@ -201,7 +206,7 @@ impl EmulatorApp {
         let map_str = map_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid map path"))?;
         let (path, cfg) = metaemu_core::hw::select(hw.as_deref(), id.as_deref())?;
         println!("  Machine: {} ({})", cfg.id, path.display());
-        let skin = skin::SkinView::load_from_config(&cfg)?;
+        let skin = skin::SkinView::load_from_config(&cfg, &path)?;
         let cpu = create_cpu_from_ram_image(map_str, &cfg, None)?;
         Self::new_internal_skin(cpu, scale, skin)
     }
@@ -324,6 +329,9 @@ impl EmulatorApp {
             audio,
             last_bg: None,
             mouse_ladder: None,
+            keys: Default::default(),
+            script: std::env::var("METAEMU_UI_SCRIPT").unwrap_or_default().split(';')
+                .filter_map(|s| { let (t, a) = s.split_once(':')?; Some((t.trim().parse().ok()?, a.trim().to_string())) }).collect(),
         })
     }
 
@@ -344,6 +352,8 @@ impl EmulatorApp {
             for event in event_pump.poll_iter() {
                 self.handle_event(&event);
             }
+
+            self.run_script();
 
             // Update input state
             self.input_handler.frame_end();
@@ -517,6 +527,20 @@ impl EmulatorApp {
 
         match event {
             Quit { .. } => self.running = false,
+            // Key setup mode takes the whole input.
+            KeyDown { keycode: Some(Keycode::K), repeat: false, .. } if !self.keys.on => self.keys.toggle(self.skin.as_ref()),
+            KeyDown { keycode: Some(key), repeat, .. } if self.keys.on => {
+                if !*repeat || matches!(*key, Keycode::Up | Keycode::Down) { self.keys.key_down(*key, self.skin.as_mut()); }
+            }
+            KeyUp { .. } | MouseButtonUp { .. } if self.keys.on => self.keys.release(),
+            MouseButtonDown { mouse_btn, x, y, .. } if self.keys.on => {
+                let w = self.canvas.output_size().map_or(0, |s| s.0);
+                self.keys.mouse_down(*x, *y, *mouse_btn == sdl3::mouse::MouseButton::Right, w, self.skin.as_mut(), self.last_bg);
+            }
+            MouseWheel { y, mouse_x, mouse_y, .. } if self.keys.on && *y != 0.0 && {
+                let w = self.canvas.output_size().map_or(0, |s| s.0);
+                self.keys.wheel(y.signum() as i32, *mouse_x, *mouse_y, w)
+            } => {}
             KeyDown { keycode: Some(key), repeat: false, .. } if self.skin_key(*key).is_some() => {
                 let (id, ch, idx) = self.skin_key(*key).unwrap();
                 metaemu_core::peripherals::panel_ladder(ch, Some(idx));
@@ -602,6 +626,40 @@ impl EmulatorApp {
                 self.input_handler.handle_event(event);
             }
             _ => {}
+        }
+    }
+
+    /// METAEMU_UI_SCRIPT="<s>:<action>;...": `key <name>`, `down <x> <y>`,
+    /// `right <x> <y>`, `up`, `shot <file.bmp>`, `quit`, at seconds since start.
+    fn run_script(&mut self) {
+        while self.script.front().map_or(false, |(t, _)| self.start.elapsed().as_secs_f32() >= *t) {
+            let (_, a) = self.script.pop_front().unwrap();
+            let p: Vec<&str> = a.split_whitespace().collect();
+            let num = |i: usize| p.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            use sdl3::mouse::MouseButton;
+            let btn = if p.first() == Some(&"right") { MouseButton::Right } else { MouseButton::Left };
+            match p.first().copied() {
+                Some("key") => for down in [true, false] {
+                    let keycode = p.get(1).and_then(|n| Keycode::from_name(n));
+                    let keymod = sdl3::keyboard::Mod::empty();
+                    self.handle_event(&if down {
+                        Event::KeyDown { timestamp: 0, window_id: 0, keycode, scancode: None, keymod, repeat: false, which: 0, raw: 0 }
+                    } else {
+                        Event::KeyUp { timestamp: 0, window_id: 0, keycode, scancode: None, keymod, repeat: false, which: 0, raw: 0 }
+                    });
+                },
+                Some("down" | "right") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: num(1), y: num(2) }),
+                Some("up") => self.handle_event(&Event::MouseButtonUp { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: 0.0, y: 0.0 }),
+                Some("shot") => {
+                    let _ = self.render();
+                    match self.canvas.read_pixels(None) {
+                        Ok(s) => { let _ = s.save_bmp(p.get(1).unwrap_or(&"shot.bmp")); }
+                        Err(e) => eprintln!("script: {e}"),
+                    }
+                }
+                Some("quit") => self.running = false,
+                _ => eprintln!("script: unknown action '{a}'"),
+            }
         }
     }
 
@@ -820,7 +878,7 @@ impl EmulatorApp {
 
         // Render the display (colour TFT or OLED) as large as the window
         // allows, clear of the status bar and of the debug panel.
-        let panel_w = if self.debug_overlay.is_visible() { debug::PANEL_W } else { 0 };
+        let panel_w = if self.keys.on { keysetup::PANEL_W } else if self.debug_overlay.is_visible() { debug::PANEL_W } else { 0 };
         let area = Rect::new(
             MARGIN as i32,
             MARGIN as i32,
@@ -852,6 +910,7 @@ impl EmulatorApp {
         // Present (the load badge goes in the status bar, off the display)
         self.draw_load_badge(status_y as f32 + 4.0);
         self.draw_load_graph();
+        if self.keys.on { self.keys.draw(&mut self.canvas, win_w, win_h, None, None); }
         self.canvas.present();
         Ok(())
     }
@@ -895,7 +954,8 @@ impl EmulatorApp {
         self.canvas.set_draw_color(Color::RGB(0, 0, 0));
         self.canvas.clear();
 
-        let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, win_w, win_h)?;
+        let view_w = if self.keys.on { win_w.saturating_sub(keysetup::PANEL_W).max(64) } else { win_w };
+        let bg = self.skin.as_ref().unwrap().draw_background(&mut self.canvas, view_w, win_h)?;
         self.last_bg = Some(bg);
         let dst = self.skin.as_ref().unwrap().display_rect(bg);
 
@@ -914,8 +974,12 @@ impl EmulatorApp {
             self.debug_overlay.render(&mut self.canvas, &st.cpu)?;
         }
 
-        self.draw_load_badge(6.0);
-        self.draw_load_graph();
+        if self.keys.on {
+            self.keys.draw(&mut self.canvas, win_w, win_h, self.skin.as_ref(), Some(bg));
+        } else {
+            self.draw_load_badge(6.0);
+            self.draw_load_graph();
+        }
         self.canvas.present();
         Ok(())
     }
@@ -1164,6 +1228,7 @@ fn main() -> anyhow::Result<()> {
     println!("  SPACE      - Pause/Resume");
     println!("  S          - Single step");
     println!("  R          - Reset CPU");
+    println!("  K          - Key setup: tie the firmware keys to the photo buttons");
     println!("  F12        - Toggle debug overlay");
     println!("  F1-F4      - Toggle debug panels");
     println!("  PgUp/PgDn  - Scroll disasm/memory");
@@ -1406,7 +1471,7 @@ fn resolve_skin(skin_id: Option<String>, explicit: bool) -> Option<SkinView> {
                     return None;
                 }
             };
-            match skin::SkinView::load_from_config(&cfg) {
+            match skin::SkinView::load_from_config(&cfg, &path) {
                 Ok(Some(sk)) => Some(sk),
                 Ok(None) => {
                     if explicit {

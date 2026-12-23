@@ -77,10 +77,25 @@ stored at flash offset `0x10800` (e.g. `ir-mmi-FS2026-0500-0037_V2.10.13...bin`
 | SPACE | Pause/resume |
 | S | Single step |
 | R | Reset CPU |
+| K | Key setup: tie the firmware's keys to the buttons on the photo (below) |
 | F12 | Toggle debug overlay |
 | F1-F4 | Toggle debug panels (Regs, Disasm, Memory, Peripherals) |
 | PgUp/PgDn | Scroll disassembly/memory |
 | ESC | Quit |
+
+### Key setup (K)
+
+The list on the right is the key table of the running firmware (ladder position,
+key code, name where the code tells it; `?` = probable). With the radio running:
+
+1. Click a row: the key is held down and its function shows on the display. For
+   the knobs, turn the mouse wheel over the `knob` rows.
+2. Click its button on the photo. An empty spot creates a new round button.
+
+Right click clears a button, `A` gives the keys with a certain name to the free
+buttons of the same name, `S` writes `config/<id>.yaml` (only the assignment
+lines change, comments stay), `K` leaves. Orange = no key yet, green = done.
+Display area, LEDs and precise shapes are still drawn with `metaemu-skinmap`.
 
 ### Front-panel input mapping
 | Key | Function |

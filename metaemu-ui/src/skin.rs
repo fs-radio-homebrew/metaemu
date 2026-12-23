@@ -36,6 +36,10 @@ pub struct SkinView {
     pub leds: Vec<LedDef>,
     /// Clickable buttons and knobs.
     pub controls: Vec<SkinControl>,
+    /// Product config the skin was read from.
+    pub path: std::path::PathBuf,
+    /// Entries of `skin.buttons` in the file (with or without a shape).
+    n_buttons: usize,
     /// Background texture, uploaded once on the first draw (re-uploading the
     /// whole photo every frame cost 30-50% of a host core at 60 fps).
     bg_tex: std::cell::RefCell<Option<sdl3::render::Texture<'static>>>,
@@ -48,7 +52,7 @@ impl SkinView {
     /// dirs (`METAEMU_SKIN_DIR`, `<exe>/skin`, `<cwd>/skin`). METAEMU_SKIN_RECT
     /// still overrides `display_region` if set. Returns `Ok(None)` when the
     /// product has no `skin:` section (plain UI).
-    pub fn load_from_config(cfg: &HwConfig) -> anyhow::Result<Option<Self>> {
+    pub fn load_from_config(cfg: &HwConfig, path: &std::path::Path) -> anyhow::Result<Option<Self>> {
         let Some(sk) = &cfg.skin else { return Ok(None) };
         if sk.source_file.is_empty() {
             return Ok(None);
@@ -58,6 +62,7 @@ impl SkinView {
 
         let rect = rect_from_skin(sk);
         let mut skin = Self::load_png(&png.to_string_lossy(), rect)?;
+        skin.path = path.to_path_buf();
 
         for l in &sk.leds {
             match LedDef::from_core(l) {
@@ -68,7 +73,7 @@ impl SkinView {
         for l in &skin.leds {
             println!("[skin] LED '{}' -> addr {:#010x} mask {:#x}", l.id, l.addr, l.mask);
         }
-        for b in &sk.buttons {
+        for (i, b) in sk.buttons.iter().enumerate() {
             let Some(shape) = b.shape.as_ref() else { continue };
             let ladder = b.panel.as_deref().and_then(parse_ladder);
             skin.controls.push(SkinControl {
@@ -77,9 +82,11 @@ impl SkinView {
                 ladder,
                 encoder: None,
                 shape: ShapeEncode::from(shape),
+                src: Src::Button(i),
             });
         }
-        for r in &sk.rotary_buttons {
+        skin.n_buttons = sk.buttons.len();
+        for (i, r) in sk.rotary_buttons.iter().enumerate() {
             let l = r.label.to_ascii_lowercase();
             let encoder = r.panel_encoder.or(if l.contains("volume") { Some(1) } else { Some(0) });
             let ladder = r.panel_press.as_deref().and_then(parse_ladder);
@@ -90,6 +97,7 @@ impl SkinView {
                 ladder,
                 encoder,
                 shape: ShapeEncode::Circle { cx: r.cx, cy: r.cy, r: r.r },
+                src: Src::Knob(i),
             });
         }
         for c in &skin.controls {
@@ -111,7 +119,7 @@ impl SkinView {
             ((x1 - x0) * tex_w as f32) as i32,
             ((y1 - y0) * tex_h as f32) as i32,
         );
-        Ok(Self { rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new(), bg_tex: Default::default() })
+        Ok(Self { path: Default::default(), n_buttons: 0, rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new(), bg_tex: Default::default() })
     }
 
     /// Draw the background letterboxed into the canvas, preserving aspect ratio.
@@ -166,10 +174,42 @@ impl SkinView {
 
     /// Control under window point (x, y), given the letterboxed background rect.
     pub fn control_at(&self, bg: Rect, x: f32, y: f32) -> Option<&SkinControl> {
+        self.control_index(bg, x, y).map(|i| &self.controls[i])
+    }
+
+    /// Index in `controls` of the control under a window point.
+    pub fn control_index(&self, bg: Rect, x: f32, y: f32) -> Option<usize> {
+        let (px, py) = self.to_image(bg, x, y)?;
+        self.controls.iter().position(|c| c.shape.contains(px, py))
+    }
+
+    /// Window point -> photo pixel, if it is on the photo.
+    pub fn to_image(&self, bg: Rect, x: f32, y: f32) -> Option<(f32, f32)> {
         if bg.width() == 0 || bg.height() == 0 { return None; }
         let px = (x - bg.x() as f32) * self.tex_w as f32 / bg.width() as f32;
         let py = (y - bg.y() as f32) * self.tex_h as f32 / bg.height() as f32;
-        self.controls.iter().find(|c| c.shape.contains(px, py))
+        (px >= 0.0 && py >= 0.0 && px < self.tex_w as f32 && py < self.tex_h as f32).then_some((px, py))
+    }
+
+    /// Bounding box of a control in window coordinates.
+    pub fn control_rect(&self, bg: Rect, c: &SkinControl) -> FRect {
+        let (sx, sy) = (bg.width() as f32 / self.tex_w as f32, bg.height() as f32 / self.tex_h as f32);
+        let (x, y, w, h) = match c.shape {
+            ShapeEncode::Circle { cx, cy, r } => (cx - r, cy - r, 2.0 * r, 2.0 * r),
+            ShapeEncode::Rect { x, y, w, h } => (x, y, w, h),
+        };
+        FRect::new(bg.x() as f32 + x * sx, bg.y() as f32 + y * sy, w * sx, h * sy)
+    }
+
+    /// Add a round button (key setup mode); returns its radius in photo pixels.
+    pub fn add_button(&mut self, id: &str, cx: f32, cy: f32, ladder: (usize, i32)) -> f32 {
+        let r = (self.tex_w as f32 * 0.018).max(6.0).round();
+        self.controls.push(SkinControl {
+            id: id.into(), keycode: String::new(), ladder: Some(ladder), encoder: None,
+            shape: ShapeEncode::Circle { cx, cy, r }, src: Src::Button(self.n_buttons),
+        });
+        self.n_buttons += 1;
+        r
     }
 
     /// Map the source-image display rectangle into the letterboxed destination.
@@ -197,6 +237,17 @@ pub struct SkinControl {
     pub encoder: Option<usize>,
     /// Circle or rect in source-image pixels.
     shape: ShapeEncode,
+    /// Entry of the config this control comes from.
+    pub src: Src,
+}
+
+/// Position of a control in the config's `skin:` section.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Src {
+    /// `skin.buttons[i]`
+    Button(usize),
+    /// `skin.rotary_buttons[i]`
+    Knob(usize),
 }
 
 /// Parse "ladder:<ch>:<index>".

@@ -125,6 +125,7 @@ pub fn create_cpu_from_flash_lle_mode(flash_path: &str, image_a: bool, usb_dir: 
             eprintln!("[HW] {}: {}", path.display(), e);
             e
         })?;
+    hw::keytable::load_from_flash(&flash.data);
     let cfg_attached_usb = hw.usb_attached;
 
     // Keys held at power-on (released on the next soft reset). The board config
