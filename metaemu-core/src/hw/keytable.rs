@@ -8,7 +8,7 @@
 //! <IR remote table>   { u16 nec_cmd, u16 code, u16 t_long, u16 t_repeat } ...
 //! <front-panel table> { u16 bit,     u16 code, u16 t_long, u16 t_repeat } ...  bit ascending
 //! <16-byte descriptor>
-//! <thresholds ch1> <thresholds ch2>      N ascending u16, stored twice
+//! <thresholds ch1> <thresholds ch2>      N ascending u16 each, (nearly) equal
 //! ```
 //!
 //! Older and some 2.11/2.14 cores store the panel table without the times, as
@@ -33,6 +33,13 @@ pub struct KeyTable {
 impl KeyTable {
     /// Find the table in a decompressed core image.
     pub fn find(d: &[u8]) -> Option<Self> {
+        // The two ladders are normally calibrated alike; 0015 has one step
+        // that differs (150 / 158), so a near copy is accepted as a last resort.
+        Self::search(d, 0).or_else(|| Self::search(d, 16).filter(|t| !t.keys.is_empty()))
+    }
+
+    /// `tol`: largest difference between the two copies of a threshold.
+    fn search(d: &[u8], tol: u16) -> Option<Self> {
         let w = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
         let mut best: Option<Self> = None;
         for off in (0..d.len().saturating_sub(40)).step_by(2) {
@@ -42,7 +49,7 @@ impl KeyTable {
             // the run ends exactly at the end of the first one.
             let mut n = 1;
             while n < 11 && off + 2 * n + 2 <= d.len() && w(off + 2 * n) > w(off + 2 * n - 2) && w(off + 2 * n) <= 1023 { n += 1; }
-            if !(5..=10).contains(&n) || off + 4 * n > d.len() || d[off..off + 2 * n] != d[off + 2 * n..off + 4 * n] { continue; }
+            if !(5..=10).contains(&n) || off + 4 * n > d.len() || (0..n).any(|i| w(off + 2 * i).abs_diff(w(off + 2 * (n + i))) > tol) { continue; }
             let t = Self { thresholds: (0..n).map(|i| w(off + 2 * i)).collect(), keys: Self::entries(d, off, n) };
             // Nine levels is the usual ladder; otherwise keep the fullest table.
             let rank = |t: &Self| (t.keys.len(), t.thresholds.len() == 9);
@@ -106,16 +113,17 @@ impl KeyTable {
                 _ => return None,
             }, true));
         }
+        // Elsewhere the enum shifts by one or more between products: only Menu
+        // and Select hold everywhere they were tried. Standby/Mode/Alarm are
+        // 0E/0F/0D (0015, 0037, 0084) or, with a code 0x10, 0F/10/0E (0034, 0035).
+        let up = has(0x10) as u16;
         Some(match code {
             0x00 => ("Menu", true),
             0x01 => ("Select", true),
-            0x03 => ("Back", true),
-            0x0D => ("Alarm", true),
-            0x0F => ("Mode", true),
-            // Volume-knob press on the two-knob radios, never verified.
-            0x02 => ("Standby", false),
-            // Next to Menu/Back/Mode on almost every panel.
-            0x0E => ("Info", false),
+            0x03 => ("Back", !has(0x04)),
+            c if c == 0x0D + up => ("Alarm", false),
+            c if c == 0x0E + up => ("Standby", false),
+            c if c == 0x0F + up => ("Mode", false),
             _ => return None,
         })
     }
@@ -195,11 +203,32 @@ mod tests {
     }
 
     #[test]
+    fn standby_and_mode_move_with_the_enum() {
+        let thr = [77, 188, 300, 411, 522, 633, 744, 856, 967];
+        // 0084, 0034
+        let a = KeyTable::find(&image(&thr, &[(0, 3), (2, 0x0F), (4, 0x0E)])).unwrap();
+        assert_eq!((a.key_name(0x0E), a.key_name(0x0F)), (Some(("Standby", false)), Some(("Mode", false))));
+        let b = KeyTable::find(&image(&thr, &[(0, 0x10), (1, 4), (3, 3), (4, 0x0F)])).unwrap();
+        assert_eq!((b.key_name(0x0F), b.key_name(0x10)), (Some(("Standby", false)), Some(("Mode", false))));
+    }
+
+    #[test]
+    fn ladders_with_different_steps() {
+        // 0015
+        let mut d = image(&[77, 150, 220, 270, 330, 420, 744, 856, 967], &[(4, 0x0F), (12, 0x27), (13, 1)]);
+        let p = d.windows(2).rposition(|w| w == [150, 0]).unwrap();
+        d[p] = 158;
+        let t = KeyTable::find(&d).unwrap();
+        assert_eq!(t.thresholds[1], 150);
+        assert_eq!(t.code_at(2, 4), Some(1));
+    }
+
+    #[test]
     fn code_two_is_back_only_in_the_0286_family() {
         let thr = [77, 188, 300, 411, 522, 633, 744, 856, 967];
         let a = KeyTable::find(&image(&thr, &[(2, 2), (3, 0x26), (9, 0x3C)])).unwrap();
         assert_eq!(a.key_name(2), Some(("Back", true)));
         let b = KeyTable::find(&image(&thr, &[(2, 2), (3, 3)])).unwrap();
-        assert_eq!(b.key_name(2), Some(("Standby", false)));
+        assert_eq!(b.key_name(2), None);
     }
 }

@@ -326,7 +326,7 @@ Verifica: `lsusb` sul PC deve mostrare un dispositivo Frontier Silicon "Test DFU
       se il config non ha `panel.encoders`: 0037/0286 confermati, 0041 = 1:8/2:8 e GPIO 7:9/7:8.
 - [x] `ladder_value()` assume le soglie standard 77..967: renderlo per-board
       (0084, 0240, 0203, 0259/0260 a 8 livelli, 0310/0723 a 6).
-- [ ] Radio senza tabella: 0015 (nessuna soglia), 0027/0289 (nessun firmware);
+- [ ] Radio senza tabella: 0027/0289 (nessun firmware);
       0802 `1RC9B` ha la seconda copia soglie danneggiata (usato `1RC9`).
 
 ## DAC
