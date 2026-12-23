@@ -357,6 +357,14 @@ impl EmulatorApp {
             }
 
             self.run_script();
+            // Drawing a product that has a photo but no skin section yet.
+            if self.skin.is_none() && self.keys.wants_skin() {
+                if let Some((s, png)) = self.keys.path.as_deref().and_then(SkinView::from_photo) {
+                    self.skin = Some(s);
+                    self.keys.new_skin(png);
+                }
+            }
+            if std::mem::take(&mut self.keys.leds_changed) { self.watch_leds(); }
             // The keyboard types text only while a name is being edited.
             if self.keys.typing() != self.typing {
                 self.typing = !self.typing;
@@ -538,10 +546,13 @@ impl EmulatorApp {
             Quit { .. } => self.running = false,
             // Key setup mode takes the whole input.
             KeyDown { keycode: Some(Keycode::K), repeat: false, .. } if !self.keys.on => self.keys.toggle(self.skin.as_ref()),
-            KeyDown { keycode: Some(key), repeat, .. } if self.keys.on => {
-                if !*repeat || matches!(*key, Keycode::Up | Keycode::Down) { self.keys.key_down(*key, self.skin.as_mut()); }
+            KeyDown { keycode: Some(key), keymod, repeat, .. } if self.keys.on => {
+                let ctrl = keymod.intersects(sdl3::keyboard::Mod::LCTRLMOD | sdl3::keyboard::Mod::RCTRLMOD);
+                if !*repeat || matches!(*key, Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right | Keycode::Backspace) { self.keys.key_down(*key, ctrl, self.skin.as_mut()); }
             }
-            KeyUp { .. } | MouseButtonUp { .. } if self.keys.on => self.keys.release(),
+            KeyUp { .. } if self.keys.on => self.keys.release(),
+            MouseButtonUp { .. } if self.keys.on => self.keys.mouse_up(self.skin.as_mut()),
+            MouseMotion { x, y, .. } if self.keys.on => self.keys.mouse_move(*x, *y, self.skin.as_mut(), self.last_bg),
             TextInput { text, .. } if self.keys.on => self.keys.text(text),
             MouseButtonDown { mouse_btn, x, y, clicks, .. } if self.keys.on => {
                 let w = self.canvas.output_size().map_or(0, |s| s.0);
@@ -639,7 +650,7 @@ impl EmulatorApp {
         }
     }
 
-    /// METAEMU_UI_SCRIPT="<s>:<action>;...": `key <name>`, `down <x> <y>`,
+    /// METAEMU_UI_SCRIPT="<s>:<action>;...": `key <name>`, `ctrl <name>`, `move <x> <y>`, `down <x> <y>`,
     /// `right <x> <y>`, `double <x> <y>`, `up`, `text <chars>`, `wheel <+-1> <x> <y>`, `shot <file.bmp>`, `quit`, at seconds since start.
     fn run_script(&mut self) {
         while self.script.front().map_or(false, |(t, _)| self.start.elapsed().as_secs_f32() >= *t) {
@@ -649,9 +660,9 @@ impl EmulatorApp {
             use sdl3::mouse::MouseButton;
             let btn = if p.first() == Some(&"right") { MouseButton::Right } else { MouseButton::Left };
             match p.first().copied() {
-                Some("key") => for down in [true, false] {
+                Some(k @ ("key" | "ctrl")) => for down in [true, false] {
                     let keycode = p.get(1).and_then(|n| Keycode::from_name(n));
-                    let keymod = sdl3::keyboard::Mod::empty();
+                    let keymod = if k == "ctrl" { sdl3::keyboard::Mod::LCTRLMOD } else { sdl3::keyboard::Mod::empty() };
                     self.handle_event(&if down {
                         Event::KeyDown { timestamp: 0, window_id: 0, keycode, scancode: None, keymod, repeat: false, which: 0, raw: 0 }
                     } else {
@@ -662,6 +673,7 @@ impl EmulatorApp {
                 Some("text") => self.handle_event(&Event::TextInput { timestamp: 0, window_id: 0, text: p[1..].join(" ") }),
                 Some("double") => self.handle_event(&Event::MouseButtonDown { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 2, x: num(1), y: num(2) }),
                 Some("wheel") => self.handle_event(&Event::MouseWheel { timestamp: 0, window_id: 0, which: 0, x: 0.0, y: num(1), direction: sdl3::mouse::MouseWheelDirection::Normal, mouse_x: num(2), mouse_y: num(3) }),
+                Some("move") => { let (x, y) = (num(1), num(2)); self.keys.mouse_move(x, y, self.skin.as_mut(), self.last_bg); }
                 Some("up") => self.handle_event(&Event::MouseButtonUp { timestamp: 0, window_id: 0, which: 0, mouse_btn: btn, clicks: 1, x: 0.0, y: 0.0 }),
                 Some("shot") => {
                     let _ = self.render();
@@ -702,6 +714,13 @@ impl EmulatorApp {
     /// the line more than once during the frame (e.g. panic_blink_loop, which
     /// toggles 0x02000004 millions of times per second), a visible blink at
     /// the LED's `blink_hz` is synthesized; otherwise the real level is shown.
+    /// Watch the GPIO registers of the skin's LEDs again after they changed.
+    fn watch_leds(&mut self) {
+        let Some(skin) = self.skin.as_ref() else { return };
+        let mut st = lock_emu(&self.emu);
+        self.leds = skin.leds.iter().map(|l| LedState { watch: st.cpu.memory.add_led_watch(l.addr, l.mask), last_toggles: 0, fast_until: None, lit: false }).collect();
+    }
+
     fn update_leds(&mut self, cpu: &MetaCpu) {
         let Some(skin) = &self.skin else { return };
         let now = Instant::now();

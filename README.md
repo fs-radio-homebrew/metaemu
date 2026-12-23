@@ -10,7 +10,7 @@ All Markdown documentation and source-code comments in this repository must be w
 - **Memory**: virtual RAM and MMIO; unmodelled accesses are logged and stored separately
 - **Experimental boot**: executes the 0037 core from an AT45DB dump; stage-3 loading is implemented in Rust (HLE), not yet as emulated META bootloader code
 - **SDL3 GUI**: 128x64 OLED, simulated input, debug overlay (registers, disassembly, memory, peripherals)
-- **Skin map editor** (`metaemu-skinmap`): draw display/button surfaces on a product photo and save `<nnnn>.json`
+- **Skin map editor** (`metaemu-skinmap`; also built into the UI, see Key setup): draw display/button surfaces on a product photo and save `<nnnn>.json`
 - **Headless CLI**: automated tests, single-step, breakpoints, register dumps
 - **Cross-platform**: Linux and Windows (x86_64-pc-windows-gnu)
 
@@ -98,7 +98,15 @@ buttons of the same name, `S` writes `config/<id>.yaml` (only the assignment
 lines change, comments stay), `K` leaves. If a knob turns the wrong way, click its
 `knob` row and press `I`: the direction changes at once and `S` stores it in
 `panel.encoders`. Orange = no key yet, green = done.
-Display area, LEDs and precise shapes are still drawn with `metaemu-skinmap`.
+`Ctrl+Z` undoes.
+
+`Tab` switches to the drawing page, for the surfaces themselves: pick a tool
+(`R` rectangular button, `C` round button, `O` knob, `D` display area, `L` LED)
+and drag it on the photo. With `V` click a surface to select it, drag it to move
+it, drag its white handles to resize it; arrows move it by one pixel, `T` swaps
+round and rectangular, `Del` deletes it, `J` binds a keyboard key, `E` sets the
+GPIO register (and mask) an LED follows. A product with a photo in
+`skin/<id>.png` and no `skin:` section yet gets one on the first save.
 
 ### Front-panel input mapping
 | Key | Function |

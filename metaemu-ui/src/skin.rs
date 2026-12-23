@@ -34,6 +34,9 @@ pub struct SkinView {
     rect: (i32, i32, i32, i32),
     /// LEDs defined by the skin (`leds` in the config's `skin:` section).
     pub leds: Vec<LedDef>,
+    /// Entries of `skin.leds` / `skin.rotary_buttons` in the file.
+    n_leds: usize,
+    n_knobs: usize,
     /// Clickable buttons and knobs.
     pub controls: Vec<SkinControl>,
     /// Product config the skin was read from.
@@ -64,9 +67,11 @@ impl SkinView {
         let mut skin = Self::load_png(&png.to_string_lossy(), rect)?;
         skin.path = path.to_path_buf();
 
-        for l in &sk.leds {
+        skin.n_leds = sk.leds.len();
+        skin.n_knobs = sk.rotary_buttons.len();
+        for (i, l) in sk.leds.iter().enumerate() {
             match LedDef::from_core(l) {
-                Ok(d) => skin.leds.push(d),
+                Ok(d) => skin.leds.push(LedDef { src: i, ..d }),
                 Err(e) => eprintln!("[skin] ignoring LED {:?}: {e}", l.id),
             }
         }
@@ -106,6 +111,16 @@ impl SkinView {
         Ok(Some(skin))
     }
 
+    /// Start a skin for a product that has a photo (`skin/<id>.png`) but no
+    /// `skin:` section yet. Returns it with the photo's file name.
+    pub fn from_photo(path: &std::path::Path) -> Option<(Self, String)> {
+        let id = path.file_stem()?.to_string_lossy().split('_').next()?.to_string();
+        let name = format!("{id}.png");
+        let mut s = Self::load_png(&find_skin_file(&name)?.to_string_lossy(), DEFAULT_RECT).ok()?;
+        s.path = path.to_path_buf();
+        Some((s, name))
+    }
+
     /// Decode `png_path` into RGBA8888 and compute the pixel-space display rect.
     fn load_png(png_path: &str, (x0, y0, x1, y1): (f32, f32, f32, f32)) -> anyhow::Result<Self> {
         let surface = sdl3::surface::Surface::from_file(png_path)?;
@@ -119,7 +134,7 @@ impl SkinView {
             ((x1 - x0) * tex_w as f32) as i32,
             ((y1 - y0) * tex_h as f32) as i32,
         );
-        Ok(Self { path: Default::default(), n_buttons: 0, rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new(), bg_tex: Default::default() })
+        Ok(Self { path: Default::default(), n_buttons: 0, n_leds: 0, n_knobs: 0, rgba, tex_w, tex_h, rect, leds: Vec::new(), controls: Vec::new(), bg_tex: Default::default() })
     }
 
     /// Draw the background letterboxed into the canvas, preserving aspect ratio.
@@ -193,23 +208,84 @@ impl SkinView {
 
     /// Bounding box of a control in window coordinates.
     pub fn control_rect(&self, bg: Rect, c: &SkinControl) -> FRect {
+        self.window_rect(bg, c.shape)
+    }
+
+    /// Bounding box of a shape in window coordinates.
+    pub fn window_rect(&self, bg: Rect, s: ShapeEncode) -> FRect {
         let (sx, sy) = (bg.width() as f32 / self.tex_w as f32, bg.height() as f32 / self.tex_h as f32);
-        let (x, y, w, h) = match c.shape {
-            ShapeEncode::Circle { cx, cy, r } => (cx - r, cy - r, 2.0 * r, 2.0 * r),
-            ShapeEncode::Rect { x, y, w, h } => (x, y, w, h),
-        };
+        let (x, y, w, h) = s.bounds();
         FRect::new(bg.x() as f32 + x * sx, bg.y() as f32 + y * sy, w * sx, h * sy)
     }
 
-    /// Add a round button (key setup mode); returns its radius in photo pixels.
-    pub fn add_button(&mut self, id: &str, cx: f32, cy: f32, ladder: (usize, i32)) -> f32 {
-        let r = (self.tex_w as f32 * 0.018).max(6.0).round();
-        self.controls.push(SkinControl {
-            id: id.into(), keycode: String::new(), ladder: Some(ladder), encoder: None,
-            shape: ShapeEncode::Circle { cx, cy, r }, src: Src::Button(self.n_buttons),
-        });
-        self.n_buttons += 1;
-        r
+    pub fn size(&self) -> (f32, f32) { (self.tex_w as f32, self.tex_h as f32) }
+
+    /// Copy of everything the drawing page can change, for undo.
+    pub fn layout(&self) -> Layout {
+        Layout { rect: self.rect, leds: self.leds.clone(), controls: self.controls.clone(), n: (self.n_buttons, self.n_knobs, self.n_leds) }
+    }
+    pub fn set_layout(&mut self, l: Layout) {
+        (self.rect, self.leds, self.controls) = (l.rect, l.leds, l.controls);
+        (self.n_buttons, self.n_knobs, self.n_leds) = l.n;
+    }
+
+    pub fn shape(&self, o: Obj) -> Option<ShapeEncode> {
+        match o {
+            Obj::Control(i) => self.controls.get(i).map(|c| c.shape),
+            Obj::Led(i) => self.leds.get(i).map(|l| if l.round { ShapeEncode::Circle { cx: l.cx, cy: l.cy, r: l.rx } }
+                else { ShapeEncode::Rect { x: l.cx - l.rx, y: l.cy - l.ry, w: 2.0 * l.rx, h: 2.0 * l.ry } }),
+            Obj::Display => { let (x, y, w, h) = self.rect; Some(ShapeEncode::Rect { x: x as f32, y: y as f32, w: w as f32, h: h as f32 }) }
+        }
+    }
+
+    pub fn set_shape(&mut self, o: Obj, s: ShapeEncode) {
+        let (x, y, w, h) = s.bounds();
+        match o {
+            Obj::Control(i) => if let Some(c) = self.controls.get_mut(i) { c.shape = s; },
+            Obj::Led(i) => if let Some(l) = self.leds.get_mut(i) {
+                (l.cx, l.cy, l.rx, l.ry) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+                l.round = matches!(s, ShapeEncode::Circle { .. });
+            },
+            Obj::Display => self.rect = (x.round() as i32, y.round() as i32, w.round() as i32, h.round() as i32),
+        }
+    }
+
+    /// Topmost surface at a photo pixel: LEDs, controls, then the display.
+    pub fn object_at(&self, px: f32, py: f32) -> Option<Obj> {
+        (0..self.leds.len()).map(Obj::Led).chain((0..self.controls.len()).map(Obj::Control)).chain([Obj::Display])
+            .find(|&o| self.shape(o).map_or(false, |s| s.contains(px, py)))
+    }
+
+    pub fn add_control(&mut self, id: &str, shape: ShapeEncode, knob: bool, ladder: Option<(usize, i32)>) -> Obj {
+        let n = if knob { &mut self.n_knobs } else { &mut self.n_buttons };
+        let src = if knob { Src::Knob(*n) } else { Src::Button(*n) };
+        *n += 1;
+        self.controls.push(SkinControl { id: id.into(), keycode: String::new(), ladder, encoder: None, shape, src });
+        Obj::Control(self.controls.len() - 1)
+    }
+
+    pub fn add_led(&mut self, id: &str, addr: u32, shape: ShapeEncode) -> Obj {
+        self.leds.push(LedDef { id: id.into(), addr, mask: 1, active_high: true, color: (255, 32, 32), blink_hz: 2.0, cx: 0.0, cy: 0.0, rx: 1.0, ry: 1.0, round: true, src: self.n_leds });
+        self.n_leds += 1;
+        let o = Obj::Led(self.leds.len() - 1);
+        self.set_shape(o, shape);
+        o
+    }
+
+    /// Remove a button, knob or LED; the entries after it move up in the file.
+    pub fn delete(&mut self, o: Obj) {
+        match o {
+            Obj::Control(i) if i < self.controls.len() => match self.controls.remove(i).src {
+                Src::Button(n) => { self.n_buttons -= 1; for c in &mut self.controls { if let Src::Button(k) = &mut c.src { if *k > n { *k -= 1; } } } }
+                Src::Knob(n) => { self.n_knobs -= 1; for c in &mut self.controls { if let Src::Knob(k) = &mut c.src { if *k > n { *k -= 1; } } } }
+            },
+            Obj::Led(i) if i < self.leds.len() => {
+                let n = self.leds.remove(i).src;
+                self.n_leds -= 1;
+                for l in &mut self.leds { if l.src > n { l.src -= 1; } }
+            }
+            _ => {}
+        }
     }
 
     /// Map the source-image display rectangle into the letterboxed destination.
@@ -224,6 +300,25 @@ impl SkinView {
             (rh as f32 * sy) as u32,
         )
     }
+}
+
+/// A surface of the skin, for the drawing page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Obj {
+    /// `controls[i]`
+    Control(usize),
+    /// `leds[i]`
+    Led(usize),
+    Display,
+}
+
+/// See [`SkinView::layout`].
+#[derive(Clone)]
+pub struct Layout {
+    rect: (i32, i32, i32, i32),
+    leds: Vec<LedDef>,
+    controls: Vec<SkinControl>,
+    n: (usize, usize, usize),
 }
 
 /// Something the user can click on the skin.
@@ -271,6 +366,10 @@ pub struct LedDef {
     pub cy: f32,
     pub rx: f32,
     pub ry: f32,
+    /// Written as a circle in the config.
+    pub round: bool,
+    /// Index in `skin.leds`.
+    pub src: usize,
 }
 
 impl LedDef {
@@ -296,11 +395,13 @@ impl LedDef {
             color,
             blink_hz: j.blink_hz.unwrap_or(2.0).max(0.1),
             cx, cy, rx, ry,
+            round: matches!(j.shape, SkinShape::Circle { .. }),
+            src: 0,
         })
     }
 }
 
-fn parse_u32(v: &serde_json::Value) -> Option<u32> {
+pub fn parse_u32(v: &serde_json::Value) -> Option<u32> {
     match v {
         serde_json::Value::Number(n) => n.as_u64().map(|x| x as u32),
         serde_json::Value::String(s) => {
@@ -383,8 +484,8 @@ fn find_skin_file(name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Compact boxed shape used by the control struct.
-#[derive(Debug, Clone, Copy)]
-enum ShapeEncode {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShapeEncode {
     Circle { cx: f32, cy: f32, r: f32 },
     Rect { x: f32, y: f32, w: f32, h: f32 },
 }
@@ -398,8 +499,30 @@ impl From<&SkinShape> for ShapeEncode {
     }
 }
 
+impl From<ShapeEncode> for SkinShape {
+    fn from(s: ShapeEncode) -> Self {
+        match s {
+            ShapeEncode::Rect { x, y, w, h } => SkinShape::Rect { x, y, w, h },
+            ShapeEncode::Circle { cx, cy, r } => SkinShape::Circle { cx, cy, r },
+        }
+    }
+}
+
 impl ShapeEncode {
-    fn contains(&self, px: f32, py: f32) -> bool {
+    /// (left, top, width, height)
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match *self {
+            ShapeEncode::Circle { cx, cy, r } => (cx - r, cy - r, 2.0 * r, 2.0 * r),
+            ShapeEncode::Rect { x, y, w, h } => (x, y, w, h),
+        }
+    }
+    pub fn moved(&self, dx: f32, dy: f32) -> Self {
+        match *self {
+            ShapeEncode::Circle { cx, cy, r } => ShapeEncode::Circle { cx: cx + dx, cy: cy + dy, r },
+            ShapeEncode::Rect { x, y, w, h } => ShapeEncode::Rect { x: x + dx, y: y + dy, w, h },
+        }
+    }
+    pub fn contains(&self, px: f32, py: f32) -> bool {
         match self {
             ShapeEncode::Circle { cx, cy, r } => (px - cx).powi(2) + (py - cy).powi(2) <= r * r,
             ShapeEncode::Rect { x, y, w, h } => px >= *x && px < x + w && py >= *y && py < y + h,

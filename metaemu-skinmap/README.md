@@ -1,5 +1,8 @@
 # metaemu-skinmap
 
+> The same editing is available inside `metaemu-ui` with the radio running
+> (`K`, then `Tab`), and there comments in the `skin:` section are kept.
+
 Small SDL3 tool to map front-panel button functions to button surfaces on a
 product photo and save the `skin:` section into a product's `config/<id>.yaml`.
 

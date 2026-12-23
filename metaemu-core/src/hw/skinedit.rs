@@ -1,11 +1,22 @@
 //! In-place edits of the `skin:` section and of `panel.encoders` in a
 //! `config/<id>.yaml`: only the lines of the panel assignments change, comments and layout are kept.
 
-use super::skin::Skin;
+use super::skin::{Skin, SkinButton, SkinLed, SkinRect, SkinRotary, SkinShape};
 use super::{EncoderCfg, PanelCfg};
 use anyhow::{anyhow, Result};
 
-/// One change to the config.
+/// An entry of one of the lists of the skin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Item { Button(usize), Knob(usize), Led(usize) }
+
+impl Item {
+    fn at(self) -> (&'static str, usize) {
+        match self { Item::Button(i) => ("buttons", i), Item::Knob(i) => ("rotary_buttons", i), Item::Led(i) => ("leds", i) }
+    }
+}
+
+/// One change to the config. A sequence is applied in order: indices count the
+/// entries as the previous changes left them.
 #[derive(Debug, Clone)]
 pub enum Edit {
     /// `panel:` of `buttons[i]`.
@@ -14,12 +25,22 @@ pub enum Edit {
     KnobPress(usize, Option<String>),
     /// `panel_encoder:` of `rotary_buttons[i]`.
     KnobEncoder(usize, Option<usize>),
-    /// `button_id:` of `buttons[i]`.
-    ButtonName(usize, String),
-    /// `label:` of `rotary_buttons[i]`.
-    KnobName(usize, String),
-    /// New round button: name, centre and radius (image pixels), panel action.
-    NewButton { id: String, cx: f32, cy: f32, r: f32, panel: String },
+    /// `button_id:` / `label:` / `id:`.
+    Name(Item, String),
+    /// Position and size (image pixels).
+    Shape(Item, SkinShape),
+    /// Keyboard key: `keycode:` of a button, `press_keycode:` of a knob.
+    Key(Item, String),
+    Delete(Item),
+    /// GPIO register and bit mask of an LED.
+    LedAddr(usize, u32, u32),
+    /// Display area, as fractions of the image.
+    Display(SkinRect),
+    NewButton { id: String, shape: SkinShape, panel: Option<String> },
+    NewKnob { label: String, cx: f32, cy: f32, r: f32 },
+    NewLed { id: String, addr: u32, shape: SkinShape },
+    /// Start a `skin:` section with this photo.
+    NewSkin(String),
     /// Direction (`invert:`) of the two encoders; the wiring is only written
     /// for the encoders the file does not list yet.
     Encoders([EncoderCfg; 2]),
@@ -75,25 +96,76 @@ fn comment(l: &str) -> &str {
     ""
 }
 
-fn set_field(lines: &mut Vec<String>, section: &str, list: &str, i: usize, key: &str, val: Option<String>) -> Result<()> {
-    let sk = lines.iter().position(|l| l.starts_with(&format!("{section}:"))).ok_or_else(|| anyhow!("no {section}: section"))?;
-    let h = find_key(lines, sk + 1, block_end(lines, sk), list).ok_or_else(|| anyhow!("no {list}: in the {section} section"))?;
-    let (s, e) = *items(lines, h).get(i).ok_or_else(|| anyhow!("{list}[{i}] not found"))?;
+fn section(lines: &[String], name: &str) -> Result<usize> {
+    lines.iter().position(|l| l.starts_with(&format!("{name}:"))).ok_or_else(|| anyhow!("no {name}: section"))
+}
+
+/// Lines of item `i` of `list`.
+fn item(lines: &[String], sect: &str, list: &str, i: usize) -> Result<(usize, usize)> {
+    let sk = section(lines, sect)?;
+    let h = find_key(lines, sk + 1, block_end(lines, sk), list).ok_or_else(|| anyhow!("no {list}: in the {sect} section"))?;
+    items(lines, h).get(i).copied().ok_or_else(|| anyhow!("{list}[{i}] not found"))
+}
+
+fn set_field(lines: &mut Vec<String>, sect: &str, list: &str, i: usize, key: &str, val: Option<String>) -> Result<()> {
+    let (s, e) = item(lines, sect, list, i)?;
+    let ind = indent(&lines[s]) + 2;
+    set_in(lines, s, e, ind, key, val)
+}
+
+/// Set `key` among the lines `s..e`; a new line is indented by `ind`.
+fn set_in(lines: &mut Vec<String>, s: usize, e: usize, ind: usize, key: &str, val: Option<String>) -> Result<()> {
     match (find_key(lines, s, e, key), val) {
         (Some(k), Some(v)) => {
-            let ind = " ".repeat(indent(&lines[k]));
             let dash = if lines[k].trim_start().starts_with("- ") { "- " } else { "" };
+            // A value written as an indented block goes with its key.
+            let col = indent(&lines[k]) + dash.len();
+            let end = (k + 1..e).find(|&n| is_text(&lines[n]) && indent(&lines[n]) <= col).unwrap_or(e);
             let tail = comment(&lines[k]).to_string();
-            lines[k] = format!("{ind}{dash}{key}: {v}{tail}");
+            lines[k] = format!("{}{dash}{key}: {v}{tail}", " ".repeat(indent(&lines[k])));
+            lines.drain(k + 1..end);
         }
         (Some(k), None) => {
             anyhow::ensure!(!lines[k].trim_start().starts_with("- "), "{key} is the first field of its item");
             lines.remove(k);
         }
-        (None, Some(v)) => lines.insert(e, format!("{}{key}: {v}", " ".repeat(indent(&lines[s]) + 2))),
+        (None, Some(v)) => lines.insert(e, format!("{}{key}: {v}", " ".repeat(ind))),
         (None, None) => {}
     }
     Ok(())
+}
+
+/// Append an item (its fields) to `list` in the skin section.
+fn add_item(lines: &mut Vec<String>, list: &str, fields: &[(&str, String)]) -> Result<()> {
+    let sk = section(lines, "skin")?;
+    let end = block_end(lines, sk);
+    let base = (sk + 1..end).find(|&k| is_text(&lines[k])).map_or(2, |k| indent(&lines[k]));
+    let (at, ind, head) = match find_key(lines, sk + 1, end, list) {
+        Some(h) => match items(lines, h).last() {
+            Some(&(s, e)) => (e, indent(&lines[s]), false),
+            None => (h + 1, base + 2, false),
+        },
+        None => (end, base + 2, true),
+    };
+    let mut new = Vec::new();
+    if head { new.push(format!("{}{list}:", " ".repeat(base))); }
+    for (n, (k, v)) in fields.iter().enumerate() { new.push(format!("{}{}{k}: {v}", " ".repeat(ind), if n == 0 { "- " } else { "  " })); }
+    lines.splice(at..at, new);
+    Ok(())
+}
+
+fn quoted(s: &str) -> String { format!("'{}'", s.replace('\'', "''")) }
+fn rounded(s: &SkinShape) -> SkinShape {
+    match *s {
+        SkinShape::Rect { x, y, w, h } => SkinShape::Rect { x: x.round(), y: y.round(), w: w.round(), h: h.round() },
+        SkinShape::Circle { cx, cy, r } => SkinShape::Circle { cx: cx.round(), cy: cy.round(), r: r.round() },
+    }
+}
+fn shape_text(s: &SkinShape) -> String {
+    match rounded(s) {
+        SkinShape::Rect { x, y, w, h } => format!("{{ x: {x:.0}, y: {y:.0}, w: {w:.0}, h: {h:.0} }}"),
+        SkinShape::Circle { cx, cy, r } => format!("{{ cx: {cx:.0}, cy: {cy:.0}, r: {r:.0} }}"),
+    }
 }
 
 fn encoder_line(ind: usize, e: &EncoderCfg) -> String {
@@ -161,20 +233,110 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String> {
             }
             continue;
         }
+        if let Edit::NewSkin(png) = ed {
+            anyhow::ensure!(skin.is_none(), "there is already a skin: section");
+            if lines.last().map_or(false, |l| !l.trim().is_empty()) { lines.push(String::new()); }
+            lines.push("skin:".into());
+            lines.push(format!("  source_file: {}", quoted(png)));
+            skin = Some(Skin { source_file: png.clone(), ..Default::default() });
+            continue;
+        }
         let want = skin.as_mut().ok_or_else(|| anyhow!("no skin: section"))?;
+        let gone = |it: Item| { let (l, i) = it.at(); anyhow!("{l}[{i}]") };
         match ed {
-            Edit::Encoders(_) => {}
+            Edit::Encoders(_) | Edit::NewSkin(_) => {}
             Edit::Button(i, v) => {
                 want.buttons.get_mut(*i).ok_or_else(|| anyhow!("buttons[{i}]"))?.panel = v.clone();
                 set_field(&mut lines, "skin", "buttons", *i, "panel", q(v))?;
             }
-            Edit::ButtonName(i, n) => {
-                want.buttons.get_mut(*i).ok_or_else(|| anyhow!("buttons[{i}]"))?.button_id = n.clone();
-                set_field(&mut lines, "skin", "buttons", *i, "button_id", Some(format!("'{}'", n.replace('\'', "''"))))?;
+            Edit::Name(it, n) => {
+                let (list, i) = it.at();
+                let key = match it {
+                    Item::Button(_) => { want.buttons.get_mut(i).ok_or_else(|| gone(*it))?.button_id = n.clone(); "button_id" }
+                    Item::Knob(_) => { want.rotary_buttons.get_mut(i).ok_or_else(|| gone(*it))?.label = n.clone(); "label" }
+                    Item::Led(_) => { want.leds.get_mut(i).ok_or_else(|| gone(*it))?.id = Some(n.clone()); "id" }
+                };
+                set_field(&mut lines, "skin", list, i, key, Some(quoted(n)))?;
             }
-            Edit::KnobName(i, n) => {
-                want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.label = n.clone();
-                set_field(&mut lines, "skin", "rotary_buttons", *i, "label", Some(format!("'{}'", n.replace('\'', "''"))))?;
+            Edit::Key(it, k) => {
+                let (list, i) = it.at();
+                let key = match it {
+                    Item::Button(_) => { want.buttons.get_mut(i).ok_or_else(|| gone(*it))?.keycode = k.clone(); "keycode" }
+                    Item::Knob(_) => { want.rotary_buttons.get_mut(i).ok_or_else(|| gone(*it))?.press_keycode = k.clone(); "press_keycode" }
+                    Item::Led(_) => continue,
+                };
+                set_field(&mut lines, "skin", list, i, key, Some(quoted(k)))?;
+            }
+            Edit::Shape(it, sh) => {
+                let (list, i) = it.at();
+                let sh = rounded(sh);
+                match (it, &sh) {
+                    (Item::Button(_), _) => want.buttons.get_mut(i).ok_or_else(|| gone(*it))?.shape = Some(sh.clone()),
+                    (Item::Led(_), _) => want.leds.get_mut(i).ok_or_else(|| gone(*it))?.shape = sh.clone(),
+                    (Item::Knob(_), SkinShape::Circle { cx, cy, r }) => {
+                        let k = want.rotary_buttons.get_mut(i).ok_or_else(|| gone(*it))?;
+                        (k.cx, k.cy, k.r) = (*cx, *cy, *r);
+                        for (key, v) in [("cx", cx), ("cy", cy), ("r", r)] { set_field(&mut lines, "skin", list, i, key, Some(format!("{v:.0}")))?; }
+                        continue;
+                    }
+                    (Item::Knob(_), _) => return Err(anyhow!("a knob is round")),
+                }
+                set_field(&mut lines, "skin", list, i, "shape", Some(shape_text(&sh)))?;
+            }
+            Edit::Delete(it) => {
+                let (list, i) = it.at();
+                let left = match it {
+                    Item::Button(_) if i < want.buttons.len() => { want.buttons.remove(i); want.buttons.len() }
+                    Item::Knob(_) if i < want.rotary_buttons.len() => { want.rotary_buttons.remove(i); want.rotary_buttons.len() }
+                    Item::Led(_) if i < want.leds.len() => { want.leds.remove(i); want.leds.len() }
+                    _ => return Err(gone(*it)),
+                };
+                let (s, e) = item(&lines, "skin", list, i)?;
+                lines.drain(s..e);
+                if left == 0 {
+                    // An empty list would read as null.
+                    let sk = section(&lines, "skin")?;
+                    if let Some(h) = find_key(&lines, sk + 1, lines.len(), list) { lines.remove(h); }
+                }
+            }
+            Edit::LedAddr(i, addr, mask) => {
+                let l = want.leds.get_mut(*i).ok_or_else(|| anyhow!("leds[{i}]"))?;
+                let a = format!("0x{addr:08X}");
+                l.address = serde_json::Value::from(a.clone());
+                l.mask = Some(serde_json::Value::from(*mask));
+                set_field(&mut lines, "skin", "leds", *i, "address", Some(quoted(&a)))?;
+                set_field(&mut lines, "skin", "leds", *i, "mask", Some(mask.to_string()))?;
+            }
+            Edit::Display(d) => {
+                let t = |v: f32| format!("{v:.4}");
+                let back = |v: f32| t(v).parse::<f32>().unwrap_or(v);
+                want.display_region = Some(SkinRect { x0: back(d.x0), y0: back(d.y0), x1: back(d.x1), y1: back(d.y1) });
+                let sk = section(&lines, "skin")?;
+                let first = (sk + 1..lines.len()).find(|&k| is_text(&lines[k])).ok_or_else(|| anyhow!("empty skin section"))?;
+                let ind = indent(&lines[first]);
+                let v = format!("{{ x0: {}, y0: {}, x1: {}, y1: {} }}", t(d.x0), t(d.y0), t(d.x1), t(d.y1));
+                // Right after the photo when it is new.
+                let end = block_end(&lines, sk);
+                match find_key(&lines, sk + 1, end, "display_region") {
+                    Some(k) => set_in(&mut lines, k, end, ind, "display_region", Some(v))?,
+                    None => lines.insert(first + 1, format!("{}display_region: {v}", " ".repeat(ind))),
+                }
+            }
+            Edit::NewButton { id, shape, panel } => {
+                let mut f = vec![("button_id", quoted(id)), ("keycode", "''".into()), ("shape", shape_text(shape))];
+                if let Some(p) = panel { f.push(("panel", format!("\"{p}\""))); }
+                add_item(&mut lines, "buttons", &f)?;
+                want.buttons.push(SkinButton { button_id: id.clone(), keycode: String::new(), panel: panel.clone(), shape: Some(rounded(shape)) });
+            }
+            Edit::NewKnob { label, cx, cy, r } => {
+                let (cx, cy, r) = (cx.round(), cy.round(), r.round());
+                add_item(&mut lines, "rotary_buttons", &[("label", quoted(label)), ("cx", format!("{cx:.0}")), ("cy", format!("{cy:.0}")), ("r", format!("{r:.0}"))])?;
+                want.rotary_buttons.push(SkinRotary { label: label.clone(), cx, cy, r, ..Default::default() });
+            }
+            Edit::NewLed { id, addr, shape } => {
+                let a = format!("0x{addr:08X}");
+                add_item(&mut lines, "leds", &[("id", quoted(id)), ("address", quoted(&a)), ("shape", shape_text(shape))])?;
+                want.leds.push(SkinLed { id: Some(id.clone()), address: a.into(), mask: None, active_high: None, color: None, blink_hz: None, shape: rounded(shape) });
             }
             Edit::KnobPress(i, v) => {
                 want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.panel_press = v.clone();
@@ -183,29 +345,6 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String> {
             Edit::KnobEncoder(i, v) => {
                 want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.panel_encoder = *v;
                 set_field(&mut lines, "skin", "rotary_buttons", *i, "panel_encoder", v.map(|n| n.to_string()))?;
-            }
-            Edit::NewButton { id, cx, cy, r, panel } => {
-                let sk = lines.iter().position(|l| l.starts_with("skin:")).ok_or_else(|| anyhow!("no skin: section"))?;
-                let end = block_end(&lines, sk);
-                let (at, ind, head) = match find_key(&lines, sk + 1, end, "buttons") {
-                    Some(h) => match items(&lines, h).last() {
-                        Some(&(s, e)) => (e, indent(&lines[s]), false),
-                        None => (h + 1, indent(&lines[h]) + 2, false),
-                    },
-                    None => (end, 4, true),
-                };
-                let p = " ".repeat(ind);
-                let mut new = Vec::new();
-                if head { new.push("  buttons:".to_string()); }
-                new.push(format!("{p}- button_id: '{}'", id.replace('\'', "''")));
-                new.push(format!("{p}  keycode: ''"));
-                new.push(format!("{p}  shape: {{ cx: {cx:.0}, cy: {cy:.0}, r: {r:.0} }}"));
-                new.push(format!("{p}  panel: \"{panel}\""));
-                lines.splice(at..at, new);
-                want.buttons.push(super::skin::SkinButton {
-                    button_id: id.clone(), keycode: String::new(), panel: Some(panel.clone()),
-                    shape: Some(super::skin::SkinShape::Circle { cx: cx.round(), cy: cy.round(), r: r.round() }),
-                });
             }
         }
     }
@@ -237,12 +376,37 @@ mod tests {
     #[test]
     fn renames() {
         let out = apply(Y, &[
-            Edit::ButtonName(0, "Radio's #1".into()), Edit::KnobName(0, "Volume".into()),
-            Edit::NewButton { id: "key 1:5".into(), cx: 1.0, cy: 2.0, r: 3.0, panel: "ladder:1:5".into() },
-            Edit::ButtonName(2, "Sleep".into()),
+            Edit::Name(Item::Button(0), "Radio's #1".into()), Edit::Name(Item::Knob(0), "Volume".into()),
+            Edit::NewButton { id: "key 1:5".into(), shape: SkinShape::Circle { cx: 1.0, cy: 2.0, r: 3.0 }, panel: Some("ladder:1:5".into()) },
+            Edit::Name(Item::Button(2), "Sleep".into()),
         ]).unwrap();
         assert!(out.contains("    - button_id: 'Radio''s #1'   # keep\n"), "{out}");
         assert!(out.contains("    - label: 'Volume'\n") && out.contains("- button_id: 'Sleep'\n") && !out.contains("key 1:5"));
+    }
+
+    #[test]
+    fn draws_a_skin_from_nothing() {
+        let c = |cx, cy, r| SkinShape::Circle { cx, cy, r };
+        let out = apply("id: '1'\n# end\n", &[
+            Edit::NewSkin("0001.png".into()),
+            Edit::Display(SkinRect { x0: 0.1, y0: 0.2, x1: 0.33333, y1: 0.4 }),
+            Edit::NewButton { id: "a".into(), shape: SkinShape::Rect { x: 1.0, y: 2.0, w: 30.0, h: 4.0 }, panel: None },
+            Edit::NewKnob { label: "vol".into(), cx: 5.0, cy: 6.0, r: 7.0 },
+            Edit::NewLed { id: "led".into(), addr: 0x0200_0004, shape: c(1.0, 2.0, 3.0) },
+            Edit::LedAddr(0, 0x0200_0008, 2),
+            Edit::NewButton { id: "b".into(), shape: c(9.0, 9.0, 9.0), panel: None },
+            Edit::Delete(Item::Button(0)), Edit::Key(Item::Button(0), "f5".into()),
+            Edit::Shape(Item::Knob(0), c(50.0, 60.0, 70.0)),
+        ]).unwrap();
+        assert!(out.starts_with("id: '1'\n# end\n\nskin:\n  source_file: '0001.png'\n  display_region: { x0: 0.1000, y0: 0.2000, x1: 0.3333, y1: 0.4000 }\n  buttons:\n    - button_id: 'b'\n      keycode: 'f5'\n"), "{out}");
+        assert!(out.contains("      cx: 50\n") && out.contains("address: '0x02000008'\n") && out.contains("mask: 2\n"), "{out}");
+    }
+
+    #[test]
+    fn moves_and_deletes_keep_the_rest() {
+        let block = Y.replace("      shape: { cx: 5, cy: 2, r: 3 }\n", "      shape: # s\n        cx: 5\n        cy: 2\n        r: 3\n      keycode: i\n");
+        let out = apply(&block, &[Edit::Shape(Item::Button(1), SkinShape::Rect { x: 1.0, y: 1.0, w: 8.0, h: 9.0 }), Edit::Delete(Item::Button(0)), Edit::Delete(Item::Knob(0))]).unwrap();
+        assert!(out.contains("  buttons:\n#    - button_id: Old\n    - button_id: Info\n      shape: { x: 1, y: 1, w: 8, h: 9 } # s\n      keycode: i\npanel:"), "{out}");
     }
 
     #[test]
@@ -267,7 +431,7 @@ mod tests {
     fn removes_and_adds_buttons() {
         let out = apply(Y, &[
             Edit::Button(0, None),
-            Edit::NewButton { id: "Sleep".into(), cx: 10.4, cy: 20.0, r: 8.0, panel: "ladder:2:5".into() },
+            Edit::NewButton { id: "Sleep".into(), shape: SkinShape::Circle { cx: 10.4, cy: 20.0, r: 8.0 }, panel: Some("ladder:2:5".into()) },
         ]).unwrap();
         assert!(!out.contains("ladder:1:4"));
         assert!(out.contains("shape: { cx: 10, cy: 20, r: 8 }\n      panel: \"ladder:2:5\"\n  rotary_buttons:"));
