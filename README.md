@@ -94,7 +94,9 @@ key code, name where the code tells it; `?` = probable). With the radio running:
 
 Right click clears a button, `A` gives the keys with a certain name to the free
 buttons of the same name, `S` writes `config/<id>.yaml` (only the assignment
-lines change, comments stay), `K` leaves. Orange = no key yet, green = done.
+lines change, comments stay), `K` leaves. If a knob turns the wrong way, click its
+`knob` row and press `I`: the direction changes at once and `S` stores it in
+`panel.encoders`. Orange = no key yet, green = done.
 Display area, LEDs and precise shapes are still drawn with `metaemu-skinmap`.
 
 ### Front-panel input mapping

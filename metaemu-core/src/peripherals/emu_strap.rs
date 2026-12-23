@@ -205,6 +205,18 @@ impl PhaseSrc {
         match p[0].trim() { "ladder" => Some(Self::Ladder(x, y as i32)), "gpio" if y < 32 => Some(Self::Gpio(x, y)), _ => None }
     }
 }
+impl std::fmt::Display for PhaseSrc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Self::Ladder(c, i) => write!(f, "ladder:{c}:{i}"), Self::Gpio(b, p) => write!(f, "gpio:{b}:{p}") }
+    }
+}
+/// Reverse the direction of encoder `enc` at run time.
+pub fn toggle_encoder_invert(enc: usize) { if enc < 2 { ENC_INVERT[enc].fetch_xor(true, Ordering::Relaxed); } }
+/// The encoders as they are now, in the form of `panel.encoders`.
+pub fn encoder_config() -> [crate::hw::EncoderCfg; 2] {
+    let w = *ENC_WIRING.read().unwrap();
+    [0, 1].map(|e| crate::hw::EncoderCfg { a: w[e][0].to_string(), b: w[e][1].to_string(), invert: ENC_INVERT[e].load(Ordering::Relaxed) })
+}
 static ENC_WIRING: std::sync::RwLock<[[PhaseSrc; 2]; 2]> = std::sync::RwLock::new([
     [PhaseSrc::Ladder(1, 4), PhaseSrc::Ladder(2, 4)],
     [PhaseSrc::Gpio(7, 8), PhaseSrc::Gpio(7, 9)],

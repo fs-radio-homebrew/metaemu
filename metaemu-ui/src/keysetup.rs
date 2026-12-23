@@ -8,7 +8,7 @@
 
 use crate::skin::{Src, SkinControl, SkinView};
 use metaemu_core::hw::{keytable, skinedit::{self, Edit}};
-use metaemu_core::peripherals::{panel_encoder, panel_ladder};
+use metaemu_core::peripherals::{encoder_config, panel_encoder, panel_ladder, toggle_encoder_invert};
 use sdl3::keyboard::Keycode;
 use sdl3::pixels::Color;
 use sdl3::rect::Rect;
@@ -36,6 +36,10 @@ pub struct KeySetup {
     scroll: usize,
     msg: String,
     edits: Vec<Edit>,
+    /// An encoder direction changed (I).
+    enc_dirty: bool,
+    /// Product config to save to.
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// "play-pause", "Play/Pause" -> "playpause"
@@ -188,14 +192,27 @@ impl KeySetup {
         self.msg = format!("{n} keys assigned by name");
     }
 
-    fn save(&mut self, skin: &SkinView) {
-        if self.edits.is_empty() { self.msg = "nothing to save".into(); return; }
-        let res = std::fs::read_to_string(&skin.path).map_err(anyhow::Error::from)
-            .and_then(|t| skinedit::apply(&t, &self.edits))
-            .and_then(|t| std::fs::write(&skin.path, t).map_err(anyhow::Error::from));
+    fn dirty(&self) -> bool { self.enc_dirty || !self.edits.is_empty() }
+
+    /// Reverse the encoder of the selected `knob` row.
+    fn invert(&mut self) {
+        let Some(Action::Encoder(e)) = self.rows.get(self.sel).map(|r| r.act) else { self.msg = "I: select a knob row first".into(); return };
+        toggle_encoder_invert(e);
+        self.enc_dirty = true;
+        self.msg = format!("encoder {e} direction reversed: try it");
+    }
+
+    fn save(&mut self) {
+        let Some(path) = self.path.clone() else { self.msg = "no config/<id>.yaml for this radio".into(); return };
+        let mut edits = self.edits.clone();
+        if self.enc_dirty { edits.push(Edit::Encoders(encoder_config())); }
+        if edits.is_empty() { self.msg = "nothing to save".into(); return; }
+        let res = std::fs::read_to_string(&path).map_err(anyhow::Error::from)
+            .and_then(|t| skinedit::apply(&t, &edits))
+            .and_then(|t| std::fs::write(&path, t).map_err(anyhow::Error::from));
         self.msg = match res {
-            Ok(()) => { self.edits.clear(); println!("[keys] saved to {}", skin.path.display()); format!("saved to {}", skin.path.display()) }
-            Err(e) => { eprintln!("[keys] {}: {e}", skin.path.display()); format!("NOT saved: {e}") }
+            Ok(()) => { self.edits.clear(); self.enc_dirty = false; println!("[keys] saved to {}", path.display()); format!("saved to {}", path.file_name().unwrap_or_default().to_string_lossy()) }
+            Err(e) => { eprintln!("[keys] {}: {e}", path.display()); format!("NOT saved: {e}") }
         };
     }
 
@@ -205,9 +222,10 @@ impl KeySetup {
             (Keycode::Down, _) => { self.sel = (self.sel + 1).min(self.rows.len().saturating_sub(1)); self.armed = false; }
             (Keycode::Space | Keycode::Return, _) => self.press(),
             (Keycode::A, Some(s)) => self.auto(s),
-            (Keycode::S, Some(s)) => self.save(s),
+            (Keycode::S, _) => self.save(),
+            (Keycode::I, _) => self.invert(),
             (Keycode::K | Keycode::Escape, s) => {
-                if !self.edits.is_empty() { self.msg.clear(); println!("[keys] {} changes not saved yet (K, then S)", self.edits.len()); }
+                if self.dirty() { println!("[keys] changes not saved yet (K, then S)"); }
                 self.toggle(s.as_deref());
             }
             _ => {}
@@ -241,10 +259,11 @@ impl KeySetup {
         let x = win_w.saturating_sub(PANEL_W) as f32;
         c.set_draw_color(Color::RGB(24, 26, 34));
         let _ = c.fill_rect(FRect::new(x, 0.0, PANEL_W as f32, win_h as f32));
-        text(c, x + 8.0, 8.0, &format!("KEY SETUP{}", if self.edits.is_empty() { "" } else { "  * not saved" }), Color::RGB(255, 255, 255));
-        let help = ["1 click a key here: watch the display", "2 click its button on the photo", "  (empty spot = new button)", "right click on the photo: clear", "arrows + space: try with the keyboard", "A: assign the known names  S: save", "K: leave"];
+        text(c, x + 8.0, 8.0, &format!("KEY SETUP{}", if !self.dirty() { "" } else { "  * not saved" }), Color::RGB(255, 255, 255));
+        let help = ["1 click a key here: watch the display", "2 click its button on the photo", "  (empty spot = new button)", "right click on the photo: clear", "arrows + space: try with the keyboard", "A: assign the known names  S: save", "I: reverse the selected knob  K: leave"];
         let foot = win_h as f32 - 12.0 * help.len() as f32 - 34.0;
         let vis = (((foot - LIST_Y) / ROW_H) as usize).max(1);
+        let enc = encoder_config();
         if self.rows.len() <= vis { self.scroll = 0; }
         for (n, r) in self.rows.iter().enumerate().skip(self.scroll).take(vis) {
             let y = LIST_Y + (n - self.scroll) as f32 * ROW_H;
@@ -258,7 +277,7 @@ impl KeySetup {
             }).map(|c| c.id.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             let left = match r.act {
                 Action::Ladder(ch, i) => format!("{ch}:{i} {} {}", r.code.map_or("  ".into(), |v| format!("{v:02X}")), r.name),
-                Action::Encoder(e) => format!("knob {e}  {}", r.name),
+                Action::Encoder(e) => format!("knob {e} {}{}", r.name, if enc[e].invert { " inv" } else { "" }),
             };
             let col = if !owner.is_empty() { Color::RGB(60, 220, 90) } else { Color::RGB(220, 220, 220) };
             text(c, x + 10.0, y, &left, col);

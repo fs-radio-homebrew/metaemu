@@ -1217,6 +1217,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
+    let cfg_id = skin_id.clone();
     let skin = resolve_skin(skin_id, skin_explicit);
     let skin = if no_skin { None } else { skin };
 
@@ -1301,6 +1302,10 @@ fn main() -> anyhow::Result<()> {
                 None => EmulatorApp::new_flash(path, scale)?,
             }
         }
+    };
+    app.keys.path = match app.skin.as_ref() {
+        Some(s) => Some(s.path.clone()),
+        None => cfg_id.and_then(|id| metaemu_core::hw::resolve_id(&id)).map(|(p, _)| p),
     };
     app.canvas.window_mut().set_title(&window_title(product.as_deref()))?;
     app.if_text = if_text;

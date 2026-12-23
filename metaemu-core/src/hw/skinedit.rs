@@ -1,11 +1,12 @@
-//! In-place edits of the `skin:` section of a `config/<id>.yaml`: only the
-//! lines of the panel assignments change, comments and layout are kept.
+//! In-place edits of the `skin:` section and of `panel.encoders` in a
+//! `config/<id>.yaml`: only the lines of the panel assignments change, comments and layout are kept.
 
 use super::skin::Skin;
+use super::{EncoderCfg, PanelCfg};
 use anyhow::{anyhow, Result};
 
-/// One change to the skin.
-#[derive(Debug, Clone, PartialEq)]
+/// One change to the config.
+#[derive(Debug, Clone)]
 pub enum Edit {
     /// `panel:` of `buttons[i]`.
     Button(usize, Option<String>),
@@ -15,6 +16,9 @@ pub enum Edit {
     KnobEncoder(usize, Option<usize>),
     /// New round button: name, centre and radius (image pixels), panel action.
     NewButton { id: String, cx: f32, cy: f32, r: f32, panel: String },
+    /// Direction (`invert:`) of the two encoders; the wiring is only written
+    /// for the encoders the file does not list yet.
+    Encoders([EncoderCfg; 2]),
 }
 
 fn indent(l: &str) -> usize { l.len() - l.trim_start().len() }
@@ -52,9 +56,9 @@ fn items(lines: &[String], h: usize) -> Vec<(usize, usize)> {
     }).collect()
 }
 
-fn set_field(lines: &mut Vec<String>, list: &str, i: usize, key: &str, val: Option<String>) -> Result<()> {
-    let sk = lines.iter().position(|l| l.starts_with("skin:")).ok_or_else(|| anyhow!("no skin: section"))?;
-    let h = find_key(lines, sk + 1, block_end(lines, sk), list).ok_or_else(|| anyhow!("no {list}: in the skin section"))?;
+fn set_field(lines: &mut Vec<String>, section: &str, list: &str, i: usize, key: &str, val: Option<String>) -> Result<()> {
+    let sk = lines.iter().position(|l| l.starts_with(&format!("{section}:"))).ok_or_else(|| anyhow!("no {section}: section"))?;
+    let h = find_key(lines, sk + 1, block_end(lines, sk), list).ok_or_else(|| anyhow!("no {list}: in the {section} section"))?;
     let (s, e) = *items(lines, h).get(i).ok_or_else(|| anyhow!("{list}[{i}] not found"))?;
     match (find_key(lines, s, e, key), val) {
         (Some(k), Some(v)) => {
@@ -72,30 +76,85 @@ fn set_field(lines: &mut Vec<String>, list: &str, i: usize, key: &str, val: Opti
     Ok(())
 }
 
+fn encoder_line(ind: usize, e: &EncoderCfg) -> String {
+    format!("{}- {{ a: \"{}\", b: \"{}\", invert: {} }}", " ".repeat(ind), e.a, e.b, e.invert)
+}
+
+fn set_encoders(lines: &mut Vec<String>, want: &[EncoderCfg; 2], have: &[EncoderCfg]) -> Result<()> {
+    let Some(p) = lines.iter().position(|l| l.starts_with("panel:")) else {
+        if lines.last().map_or(false, |l| !l.trim().is_empty()) { lines.push(String::new()); }
+        lines.push("# Front-panel encoders 0 and 1: phase inputs and direction.".into());
+        lines.push("panel:".into());
+        lines.push("  encoders:".into());
+        lines.extend(want.iter().map(|e| encoder_line(4, e)));
+        return Ok(());
+    };
+    let h = match find_key(lines, p + 1, block_end(lines, p), "encoders") {
+        Some(h) => h,
+        None => { lines.insert(p + 1, "  encoders:".into()); p + 1 }
+    };
+    for i in 0..2 {
+        let it = items(lines, h);
+        let Some(&(s, e)) = it.get(i) else {
+            let (at, ind) = it.last().map_or((h + 1, indent(&lines[h]) + 2), |&(s, e)| (e, indent(&lines[s])));
+            lines.insert(at, encoder_line(ind, &want[i]));
+            continue;
+        };
+        if have.get(i).map_or(false, |x| x.invert == want[i].invert) { continue; }
+        if e == s + 1 && lines[s].contains('{') {
+            // `- { a: .., b: .., invert: true }   # comment`
+            let l = &lines[s];
+            let close = l[..l.find('#').unwrap_or(l.len())].rfind('}').ok_or_else(|| anyhow!("encoders[{i}]: no closing brace"))?;
+            lines[s] = match l[..close].find("invert:") {
+                Some(k) => {
+                    let end = l[k..close].find(',').map_or(l[..close].trim_end().len(), |c| k + c);
+                    format!("{}invert: {}{}", &l[..k], want[i].invert, &l[end..])
+                }
+                None => format!("{}, invert: {} {}", l[..close].trim_end(), want[i].invert, &l[close..]),
+            };
+        } else {
+            set_field(lines, "panel", "encoders", i, "invert", Some(want[i].invert.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply `edits` to a config file text. Fails, changing nothing, unless the
 /// result parses back to exactly the requested skin.
 pub fn apply(text: &str, edits: &[Edit]) -> Result<String> {
     #[derive(serde::Deserialize)]
-    struct Wrap { skin: Option<Skin> }
-    let parse = |t: &str| -> Result<Skin> { serde_yaml_ng::from_str::<Wrap>(t)?.skin.ok_or_else(|| anyhow!("no skin: section")) };
+    struct Wrap { skin: Option<Skin>, panel: Option<PanelCfg> }
+    let parse = |t: &str| -> Result<(Option<Skin>, Vec<EncoderCfg>)> {
+        let w: Wrap = serde_yaml_ng::from_str(t)?;
+        Ok((w.skin, w.panel.map(|p| p.encoders).unwrap_or_default()))
+    };
 
     let crlf = text.contains("\r\n");
-    let mut want = parse(text)?;
+    let (mut skin, mut encoders) = parse(text)?;
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let q = |v: &Option<String>| v.as_ref().map(|s| format!("\"{s}\""));
     for ed in edits {
+        if let Edit::Encoders(e) = ed {
+            set_encoders(&mut lines, e, &encoders)?;
+            for (i, x) in e.iter().enumerate() {
+                match encoders.get_mut(i) { Some(h) => h.invert = x.invert, None => encoders.push(x.clone()) }
+            }
+            continue;
+        }
+        let want = skin.as_mut().ok_or_else(|| anyhow!("no skin: section"))?;
         match ed {
+            Edit::Encoders(_) => {}
             Edit::Button(i, v) => {
                 want.buttons.get_mut(*i).ok_or_else(|| anyhow!("buttons[{i}]"))?.panel = v.clone();
-                set_field(&mut lines, "buttons", *i, "panel", q(v))?;
+                set_field(&mut lines, "skin", "buttons", *i, "panel", q(v))?;
             }
             Edit::KnobPress(i, v) => {
                 want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.panel_press = v.clone();
-                set_field(&mut lines, "rotary_buttons", *i, "panel_press", q(v))?;
+                set_field(&mut lines, "skin", "rotary_buttons", *i, "panel_press", q(v))?;
             }
             Edit::KnobEncoder(i, v) => {
                 want.rotary_buttons.get_mut(*i).ok_or_else(|| anyhow!("rotary_buttons[{i}]"))?.panel_encoder = *v;
-                set_field(&mut lines, "rotary_buttons", *i, "panel_encoder", v.map(|n| n.to_string()))?;
+                set_field(&mut lines, "skin", "rotary_buttons", *i, "panel_encoder", v.map(|n| n.to_string()))?;
             }
             Edit::NewButton { id, cx, cy, r, panel } => {
                 let sk = lines.iter().position(|l| l.starts_with("skin:")).ok_or_else(|| anyhow!("no skin: section"))?;
@@ -125,7 +184,7 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String> {
     let mut out = lines.join(if crlf { "\r\n" } else { "\n" });
     if text.ends_with('\n') { out.push_str(if crlf { "\r\n" } else { "\n" }); }
     let got = parse(&out)?;
-    anyhow::ensure!(serde_json::to_value(&got)? == serde_json::to_value(&want)?, "the edited file does not read back as expected: not saved");
+    anyhow::ensure!(serde_json::to_value(&got)? == serde_json::to_value(&(skin, encoders))?, "the edited file does not read back as expected: not saved");
     Ok(out)
 }
 
@@ -145,6 +204,24 @@ mod tests {
         assert!(out.contains("      panel: \"ladder:2:2\"\n") && !out.contains("ladder:1:4"));
         assert!(out.contains("      r: 9\n      panel_press: \"ladder:1:7\"\n      panel_encoder: 1\npanel:\n"));
         assert_eq!(out.lines().count(), Y.lines().count() + 3);
+    }
+
+    #[test]
+    fn encoder_direction() {
+        let e = |a: &str, b: &str, invert| EncoderCfg { a: a.into(), b: b.into(), invert };
+        let y = "id: '1'\npanel:\n  encoders:\n    - { a: \"ladder:1:4\", b: \"ladder:2:4\" }\n    - { a: \"gpio:7:8\",   b: \"gpio:7:9\",   invert: true }   # raw\n\ndevices: []\n";
+        let w = |i0, i1| [Edit::Encoders([e("ladder:1:4", "ladder:2:4", i0), e("gpio:7:8", "gpio:7:9", i1)])];
+        let out = apply(y, &w(true, false)).unwrap();
+        assert!(out.contains("b: \"ladder:2:4\", invert: true }\n"), "{out}");
+        assert!(out.contains("b: \"gpio:7:9\",   invert: false }   # raw\n"), "{out}");
+        assert_eq!(apply(y, &w(false, true)).unwrap(), y);
+        // No section, an empty one, one encoder only, block style.
+        for t in [Y.split("panel:\n").next().unwrap(), "id: '1'\n", "panel: # x\nid: '1'\n",
+                  "panel:\n  encoders:\n    - { a: \"ladder:1:4\", b: \"ladder:2:4\" }\n",
+                  "panel:\n  encoders:\n  - a: \"ladder:1:4\"\n    b: \"ladder:2:4\"\n    invert: false # y\n  - a: \"gpio:7:8\"\n    b: \"gpio:7:9\"\nid: '1'\n"] {
+            let out = apply(t, &w(true, true)).unwrap();
+            assert_eq!(out.matches("invert: true").count(), 2, "{out}");
+        }
     }
 
     #[test]
